@@ -106,6 +106,17 @@ void CommHandle::Wait() {
   WaitTaskFunc(shared_from_this());
   return;
 }
+
+void CommHandle::ResetForReplay() {
+  MS_EXCEPTION_IF_NULL(device_ctx_);
+  if (event_ != nullptr && device_ctx_->device_res_manager_ != nullptr) {
+    device_ctx_->device_res_manager_->DestroyEvent(event_);
+  }
+  event_ = nullptr;
+  *task_id_on_stream_ = 0L;
+  *record_stream_id_ = 0;
+  (void)CreateEvent();
+}
 }  // namespace pyboost
 }  // namespace kernel
 }  // namespace mindspore

@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <tuple>
 #include <Python.h>
+#include <type_traits>
 #include "pynative/utils/base.h"
 #include "include/pynative/utils/pynative_execute.h"
 #include "include/pynative/utils/pyboost/op_runner.h"
@@ -134,8 +135,90 @@ struct DataConvert {
 };
 
 struct PyBoost {
+  class MintApiScopeGuard {
+   public:
+    explicit MintApiScopeGuard(const PyboostOpRunInfoPtr &op_run_info)
+        : old_state_(PyNativeExecutor::IsCurrentPyBoostMintApi()) {
+      const bool is_mint_api = (op_run_info != nullptr && op_run_info->is_mint_api);
+      PyNativeExecutor::SetCurrentPyBoostMintApi(is_mint_api);
+    }
+    ~MintApiScopeGuard() { PyNativeExecutor::SetCurrentPyBoostMintApi(old_state_); }
+
+   private:
+    bool old_state_{false};
+  };
+
+  class ExplicitReplayOpScopeGuard {
+   public:
+    explicit ExplicitReplayOpScopeGuard(const PyboostOpRunInfoPtr &op_run_info) {
+      if (op_run_info == nullptr) {
+        return;
+      }
+      const auto &pynative_executor = Common::GetPyNativeExecutor();
+      if (pynative_executor == nullptr) {
+        return;
+      }
+      active_ = true;
+      pynative_executor->EnterLazySchedulerReplayOp(op_run_info);
+    }
+
+    ~ExplicitReplayOpScopeGuard() {
+      if (!active_) {
+        return;
+      }
+      const auto &pynative_executor = Common::GetPyNativeExecutor();
+      if (pynative_executor != nullptr) {
+        pynative_executor->ExitLazySchedulerReplayOp();
+      }
+    }
+
+   private:
+    bool active_{false};
+  };
+
   static PyboostOpRunInfoPtr Init_Pyboost(const PrimitivePtr &prim);
   static FrontendOpRunInfoPtr Init(const PrimitivePtr &prim);
+  template <typename... OutputArgs, typename... InputArgs>
+  static void PrepareLazySchedulerNode(const PyboostOpRunInfoPtr &op_run_info,
+                                       const std::tuple<OutputArgs...> &output_stubs, const InputArgs &... inputs) {
+    if (op_run_info == nullptr) {
+      return;
+    }
+    const auto &pynative_executor = Common::GetPyNativeExecutor();
+    if (pynative_executor == nullptr || !pynative_executor->NeedPrepareLazySchedulerNode()) {
+      return;
+    }
+    ResetLazySchedulerMetadata(op_run_info);
+    abstract::AbstractBasePtrList input_abs;
+    (CollectLazySchedulerInput(op_run_info, inputs), ...);
+    (AppendLazySchedulerInputAbstract(&input_abs, inputs), ...);
+    std::vector<stub::StubNodePtr> output_stub_nodes;
+    std::apply([&op_run_info, &output_stub_nodes](const auto &... stub_node) {
+      (CollectLazyOutputStub(op_run_info, stub_node, &output_stub_nodes), ...);
+    }, output_stubs);
+    op_run_info->lazy_output_stub_count = output_stub_nodes.size();
+    PrepareLazyOutputStubAbstracts(op_run_info, output_stub_nodes, input_abs);
+    pynative_executor->PrepareLazySchedulerNode(op_run_info);
+  }
+  static void MaybeCaptureLazySchedulerReplayNode(const PyboostOpRunInfoPtr &op_run_info,
+                                                  const std::function<void(const PyboostOpRunInfoPtr &)> &run_func,
+                                                  const std::function<void()> &set_exception_func) {
+    if (op_run_info == nullptr) {
+      return;
+    }
+    const auto &pynative_executor = Common::GetPyNativeExecutor();
+    if (pynative_executor == nullptr) {
+      return;
+    }
+    pynative_executor->MaybeCaptureLazySchedulerReplayNode(op_run_info, run_func, set_exception_func);
+  }
+  static void MarkLazySchedulerBackendReplayUnsupported(const std::string &reason) {
+    const auto &pynative_executor = Common::GetPyNativeExecutor();
+    if (pynative_executor == nullptr) {
+      return;
+    }
+    pynative_executor->MarkLazySchedulerBackendReplayUnsupported(reason);
+  }
   static void DoGrad(const kernel::pyboost::OpPtr &op, const OpGradInfoPtr &grad_info, const AsyncStatus &async_status);
   static void DoGrad(const OpGradInfoPtr &grad_info, const AsyncStatus &async_status);
   PYNATIVE_EXPORT static void MarkSideEffect(PyObject *arg);
@@ -198,6 +281,92 @@ struct PyBoost {
   }
 
  private:
+  static void ResetLazySchedulerMetadata(const PyboostOpRunInfoPtr &op_run_info);
+  static void CollectLazySchedulerInputByAbstract(const PyboostOpRunInfoPtr &op_run_info,
+                                                  const AbstractBasePtr &input_abs);
+  static void CollectLazySchedulerInput(const PyboostOpRunInfoPtr &op_run_info, const ValuePtr &value);
+  static void CollectLazySchedulerInput(const PyboostOpRunInfoPtr &op_run_info, const tensor::TensorPtr &tensor);
+  static void PrepareLazyOutputStubAbstracts(const PyboostOpRunInfoPtr &op_run_info,
+                                             const std::vector<stub::StubNodePtr> &output_stub_nodes,
+                                             const abstract::AbstractBasePtrList &input_abs);
+  static void AppendLazySchedulerInputAbstract(abstract::AbstractBasePtrList *input_abs, const ValuePtr &value);
+  static void AppendLazySchedulerInputAbstract(abstract::AbstractBasePtrList *input_abs,
+                                               const tensor::TensorPtr &tensor);
+  static void CollectLazyOutputStub(const PyboostOpRunInfoPtr &op_run_info, const stub::StubNodePtr &stub_node,
+                                    std::vector<stub::StubNodePtr> *output_stub_nodes);
+  template <typename T>
+  static void CollectLazySchedulerInput(const PyboostOpRunInfoPtr &op_run_info, const std::optional<T> &input) {
+    if (input.has_value()) {
+      CollectLazySchedulerInput(op_run_info, input.value());
+    }
+  }
+  template <typename T>
+  static void CollectLazySchedulerInput(const PyboostOpRunInfoPtr &op_run_info, const std::vector<T> &inputs) {
+    for (const auto &input : inputs) {
+      CollectLazySchedulerInput(op_run_info, input);
+    }
+  }
+  template <typename T>
+  static void CollectLazySchedulerInput(const PyboostOpRunInfoPtr &op_run_info, const std::shared_ptr<T> &input) {
+    if constexpr (std::is_base_of_v<Value, T>) {
+      CollectLazySchedulerInput(op_run_info, std::static_pointer_cast<Value>(input));
+    }
+  }
+  template <typename T>
+  static void AppendLazySchedulerInputAbstract(abstract::AbstractBasePtrList *input_abs, const std::optional<T> &input) {
+    MS_EXCEPTION_IF_NULL(input_abs);
+    input_abs->push_back(input.has_value() ? BuildLazySchedulerInputAbstract(input.value()) : kNone->ToAbstract());
+  }
+  template <typename T>
+  static void AppendLazySchedulerInputAbstract(abstract::AbstractBasePtrList *input_abs, const std::vector<T> &inputs) {
+    MS_EXCEPTION_IF_NULL(input_abs);
+    abstract::AbstractBasePtrList sequence_abs;
+    sequence_abs.reserve(inputs.size());
+    for (const auto &input : inputs) {
+      sequence_abs.emplace_back(BuildLazySchedulerInputAbstract(input));
+    }
+    input_abs->push_back(std::make_shared<abstract::AbstractTuple>(sequence_abs));
+  }
+  template <typename T>
+  static void AppendLazySchedulerInputAbstract(abstract::AbstractBasePtrList *input_abs, const std::shared_ptr<T> &input) {
+    MS_EXCEPTION_IF_NULL(input_abs);
+    input_abs->push_back(BuildLazySchedulerInputAbstract(input));
+  }
+  template <typename T>
+  static void CollectLazySchedulerInput(const PyboostOpRunInfoPtr &, const T &) {}
+  template <typename T>
+  static void AppendLazySchedulerInputAbstract(abstract::AbstractBasePtrList *input_abs, const T &) {
+    MS_EXCEPTION_IF_NULL(input_abs);
+    input_abs->push_back(nullptr);
+  }
+  template <typename T>
+  static void CollectLazyOutputStub(const PyboostOpRunInfoPtr &, const T &, std::vector<stub::StubNodePtr> *) {}
+  static abstract::AbstractBasePtr BuildLazySchedulerInputAbstract(const ValuePtr &value);
+  static abstract::AbstractBasePtr BuildLazySchedulerInputAbstract(const tensor::TensorPtr &tensor);
+  template <typename T>
+  static abstract::AbstractBasePtr BuildLazySchedulerInputAbstract(const std::optional<T> &input) {
+    return input.has_value() ? BuildLazySchedulerInputAbstract(input.value()) : kNone->ToAbstract();
+  }
+  template <typename T>
+  static abstract::AbstractBasePtr BuildLazySchedulerInputAbstract(const std::vector<T> &inputs) {
+    abstract::AbstractBasePtrList sequence_abs;
+    sequence_abs.reserve(inputs.size());
+    for (const auto &input : inputs) {
+      sequence_abs.emplace_back(BuildLazySchedulerInputAbstract(input));
+    }
+    return std::make_shared<abstract::AbstractTuple>(sequence_abs);
+  }
+  template <typename T>
+  static abstract::AbstractBasePtr BuildLazySchedulerInputAbstract(const std::shared_ptr<T> &input) {
+    if constexpr (std::is_base_of_v<Value, T>) {
+      return BuildLazySchedulerInputAbstract(std::static_pointer_cast<Value>(input));
+    }
+    return nullptr;
+  }
+  template <typename T>
+  static abstract::AbstractBasePtr BuildLazySchedulerInputAbstract(const T &) {
+    return nullptr;
+  }
   template <std::size_t... Is, typename Tuple>
   static std::vector<ValuePtr> UnpackTuple(const Tuple &t, std::index_sequence<Is...>) {
     return {std::get<Is>(t)...};

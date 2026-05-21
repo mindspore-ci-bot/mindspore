@@ -24,7 +24,10 @@
 #include <set>
 #include <tuple>
 #include "utils/convert_utils.h"
+#include <type_traits>
+#include "include/utils/tensor_future.h"
 #include "include/pynative/utils/runtime/op_executor.h"
+#include "include/pynative/utils/runtime/task/device_task.h"
 #include "view/view_strides_calculator.h"
 #include "include/backend/common/device_address_utils.h"
 #include "include/utils/operator/primitive_utils.h"
@@ -41,12 +44,96 @@ namespace pyboost {
 using AbstractConverter = pynative::AbstractConverter;
 using AddressInfoPair = std::pair<std::vector<kernel::KernelTensor *>, std::vector<kernel::KernelTensorPtr>>;
 using Tensor = tensor::Tensor;
+class OpRunner;
 
 class PYBOOST_API PyBoostUtils {
  public:
+  struct ReplayDispatchContext {
+    std::shared_ptr<OpRunner> op{nullptr};
+    PrimitivePtr primitive{nullptr};
+    std::vector<tensor::TensorPtr> outputs{};
+    const device::DeviceContext *device_context{nullptr};
+    size_t default_stream_id{kDefaultStreamIndex};
+    std::function<void(size_t)> set_stream_id_func{nullptr};
+    std::vector<ValuePtr> input_values{};
+  };
+
+  class ReplayDispatchContextGuard {
+   public:
+    ReplayDispatchContextGuard(const ReplayDispatchContextGuard &) = delete;
+    ReplayDispatchContextGuard &operator=(const ReplayDispatchContextGuard &) = delete;
+
+    template <typename... Args>
+    explicit ReplayDispatchContextGuard(const std::shared_ptr<OpRunner> &op, const Args &... args) {
+      if (op == nullptr) {
+        return;
+      }
+      ReplayDispatchContext context;
+      context.op = op;
+      (CollectDispatchInputValues(&context.input_values, args), ...);
+      PushReplayDispatchContext(std::move(context));
+      active_ = true;
+    }
+
+    template <typename... Args>
+    ReplayDispatchContextGuard(const PrimitivePtr &prim, const std::vector<tensor::TensorPtr> &outputs,
+                               const device::DeviceContext *device_context, size_t default_stream_id,
+                               const std::function<void(size_t)> &set_stream_id_func, const Args &... args) {
+      ReplayDispatchContext context;
+      context.primitive = prim;
+      context.outputs = outputs;
+      context.device_context = device_context;
+      context.default_stream_id = default_stream_id;
+      context.set_stream_id_func = set_stream_id_func;
+      (CollectDispatchInputValues(&context.input_values, args), ...);
+      PushReplayDispatchContext(std::move(context));
+      active_ = true;
+    }
+
+    ~ReplayDispatchContextGuard() {
+      if (!active_) {
+        return;
+      }
+      PopReplayDispatchContext();
+    }
+
+   private:
+    bool active_{false};
+  };
+
   static AbstractBasePtr InferByOpDef(const PrimitivePtr &prim, const std::vector<AbstractBasePtr> &input_abs);
+  static bool EnableMintInferCache();
+  static bool TryGetInferCache(const PrimitivePtr &prim, const std::vector<AbstractBasePtr> &input_abs,
+                               AbstractBasePtr *output_abs);
+  static void UpdateInferCache(const PrimitivePtr &prim, const std::vector<AbstractBasePtr> &input_abs,
+                               const AbstractBasePtr &output_abs);
 
   static void DispatchRun(const std::shared_ptr<runtime::PyBoostDeviceTask> &task);
+  static runtime::PyBoostDeviceTask::PyBoostDispatchMeta BuildDispatchMeta(
+    const PrimitivePtr &prim, const std::vector<ValuePtr> &input_values, const std::vector<tensor::TensorPtr> &outputs,
+    const device::DeviceContext *device_context, size_t default_stream_id,
+    const std::function<void(size_t)> &set_stream_id_func);
+  static runtime::PyBoostDeviceTask::PyBoostDispatchMeta BuildDispatchMeta(
+    const PrimitivePtr &prim, const std::vector<ValuePtr> &input_values, const std::vector<tensor::TensorPtr> &outputs,
+    const device::DeviceContext *device_context, const std::function<void(size_t)> &set_stream_id_func);
+  template <typename... Args>
+  static runtime::PyBoostDeviceTask::PyBoostDispatchMeta BuildDispatchMeta(
+    const PrimitivePtr &prim, const std::vector<tensor::TensorPtr> &outputs,
+    const device::DeviceContext *device_context, size_t default_stream_id,
+    const std::function<void(size_t)> &set_stream_id_func, const Args &... args) {
+    std::vector<ValuePtr> input_values;
+    (CollectDispatchInputValues(&input_values, args), ...);
+    return BuildDispatchMeta(prim, input_values, outputs, device_context, default_stream_id, set_stream_id_func);
+  }
+  template <typename... Args>
+  static runtime::PyBoostDeviceTask::PyBoostDispatchMeta BuildDispatchMeta(
+    const PrimitivePtr &prim, const std::vector<tensor::TensorPtr> &outputs,
+    const device::DeviceContext *device_context, const std::function<void(size_t)> &set_stream_id_func,
+    const Args &... args) {
+    std::vector<ValuePtr> input_values;
+    (CollectDispatchInputValues(&input_values, args), ...);
+    return BuildDispatchMeta(prim, input_values, outputs, device_context, set_stream_id_func);
+  }
 
   static DeviceAddressPtr MakeContiguousDeviceAddress(const tensor::TensorPtr &input_tensor);
 
@@ -358,6 +445,44 @@ class PYBOOST_API PyBoostUtils {
   static void GetConstInputToAttr(const PrimitivePtr &op_prim, const std::string &op_name,
                                   device::DeviceType device_type, bool is_dynamic_shape,
                                   mindspore::HashSet<size_t> *input_to_attr_index);
+
+ private:
+  static void PushReplayDispatchContext(ReplayDispatchContext context);
+  static void PopReplayDispatchContext();
+  static void MaybeAttachDispatchMetaFromContext(const std::shared_ptr<runtime::PyBoostDeviceTask> &task);
+  static void CollectDispatchInputValues(std::vector<ValuePtr> *inputs, const ValuePtr &value) {
+    if (inputs == nullptr || value == nullptr) {
+      return;
+    }
+    inputs->push_back(value);
+  }
+  static void CollectDispatchInputValues(std::vector<ValuePtr> *inputs, const tensor::TensorPtr &tensor) {
+    if (inputs == nullptr || tensor == nullptr) {
+      return;
+    }
+    inputs->push_back(tensor);
+  }
+  template <typename T>
+  static void CollectDispatchInputValues(std::vector<ValuePtr> *inputs, const std::optional<T> &value) {
+    if (value.has_value()) {
+      CollectDispatchInputValues(inputs, value.value());
+    }
+  }
+  template <typename T>
+  static void CollectDispatchInputValues(std::vector<ValuePtr> *inputs, const std::vector<T> &values) {
+    for (const auto &value : values) {
+      CollectDispatchInputValues(inputs, value);
+    }
+  }
+  template <typename T>
+  static void CollectDispatchInputValues(std::vector<ValuePtr> *inputs, const std::shared_ptr<T> &value) {
+    if constexpr (std::is_base_of_v<Value, T>) {
+      CollectDispatchInputValues(inputs, std::static_pointer_cast<Value>(value));
+    }
+  }
+  template <typename T>
+  static void CollectDispatchInputValues(std::vector<ValuePtr> *, const T &) {}
+  inline static uint32_t cur_stream_id_ = kDefaultStreamIndex;
 };
 
 template <typename T>

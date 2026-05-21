@@ -36,6 +36,7 @@ class PYNATIVE_EXPORT PyboostTask : public runtime::AsyncTask {
   ~PyboostTask() override = default;
   void Run() override;
   void SetException(const std::exception_ptr &e) override;
+  const PyboostOpRunInfoPtr &op_run_info() const { return op_run_info_; }
 
  private:
   std::function<void(const PyboostOpRunInfoPtr &op_run_info)> run_func_;
@@ -46,12 +47,25 @@ class PYNATIVE_EXPORT FrontendTask : public runtime::AsyncTask {
  public:
   FrontendTask(std::function<void(const FrontendOpRunInfoPtr &op_run_info)> run_func, FrontendOpRunInfoPtr op_run_info)
       : AsyncTask(runtime::kFrontendTask), run_func_(std::move(run_func)), op_run_info_(std::move(op_run_info)) {}
+  FrontendTask(std::function<void(const FrontendOpRunInfoPtr &op_run_info)> run_infer_func,
+               std::function<void(const FrontendOpRunInfoPtr &op_run_info)> run_dispatch_func,
+               FrontendOpRunInfoPtr op_run_info)
+      : AsyncTask(runtime::kFrontendTask),
+        run_infer_func_(std::move(run_infer_func)),
+        run_dispatch_func_(std::move(run_dispatch_func)),
+        op_run_info_(std::move(op_run_info)) {}
   ~FrontendTask() override = default;
   void Run() override;
+  virtual void RunInferOnly();
+  virtual void RunDispatchOnly();
   void SetException(const std::exception_ptr &e) override;
+  const FrontendOpRunInfoPtr &op_run_info() const { return op_run_info_; }
+  bool is_split_runnable() const { return run_infer_func_ != nullptr && run_dispatch_func_ != nullptr; }
 
  protected:
   std::function<void(const FrontendOpRunInfoPtr &op_run_info)> run_func_;
+  std::function<void(const FrontendOpRunInfoPtr &op_run_info)> run_infer_func_;
+  std::function<void(const FrontendOpRunInfoPtr &op_run_info)> run_dispatch_func_;
   FrontendOpRunInfoPtr op_run_info_;
 };
 
@@ -103,6 +117,25 @@ class PYNATIVE_EXPORT ViewPyboostPromiseTask : public runtime::AsyncTask {
  private:
   std::function<void(void)> run_func_;
   std::function<void()> set_exception_func_;
+};
+
+class PYNATIVE_EXPORT CapturedPyboostReplayTask : public runtime::AsyncTask {
+ public:
+  CapturedPyboostReplayTask(std::function<void(const PyboostOpRunInfoPtr &op_run_info)> run_func,
+                            std::function<void()> set_exception_func, PyboostOpRunInfoPtr op_run_info)
+      : AsyncTask(runtime::kFrontendTask),
+        run_func_(std::move(run_func)),
+        set_exception_func_(std::move(set_exception_func)),
+        op_run_info_(std::move(op_run_info)) {}
+  ~CapturedPyboostReplayTask() override = default;
+  void Run() override;
+  void SetException(const std::exception_ptr &e) override;
+  const PyboostOpRunInfoPtr &op_run_info() const { return op_run_info_; }
+
+ private:
+  std::function<void(const PyboostOpRunInfoPtr &op_run_info)> run_func_;
+  std::function<void()> set_exception_func_;
+  PyboostOpRunInfoPtr op_run_info_;
 };
 
 class PYNATIVE_EXPORT FrontendPromiseTask : public FrontendTask {

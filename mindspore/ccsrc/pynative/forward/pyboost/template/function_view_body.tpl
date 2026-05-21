@@ -19,6 +19,15 @@ inline static ${return_type} ${op_name}_inner(${call_args_with_type}) {
   // Create device address for input tensors
   PyBoostUtils::PrepareOpInputs(device_context, cur_stream_id, ${call_tensors});
   PyBoostUtils::CreateOutputTensor(device_context, ${input}, view_info, &outputs);
+  PyBoostUtils::ReplayDispatchContextGuard replay_dispatch_context_guard(
+    prim::kPrim${class_name}, outputs, device_context, cur_stream_id,
+    [device_context](size_t stream_id) {
+      if (device_context != nullptr && device_context->device_res_manager_ != nullptr) {
+        device_context->device_res_manager_->SetCurrentStreamId(stream_id);
+      }
+      CurrentStream::set_id(static_cast<uint32_t>(stream_id));
+    },
+    ${call_tensors});
 
   // Async
   PyBoostUtils::DispatchRun(

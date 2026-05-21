@@ -21,7 +21,11 @@
 #include <vector>
 #include <memory>
 #include <future>
+#include <cstdint>
+#include <functional>
+#include <unordered_set>
 
+#include "include/utils/stream_util.h"
 #include "runtime/pipeline/task/task.h"
 #include "include/backend/common/kernel_graph/session_basic.h"
 #include "include/pynative/utils/runtime/op_compiler.h"
@@ -71,23 +75,81 @@ class PYNATIVE_UTILS_EXPORT DeviceOpTask : public AsyncTask {
 class PYNATIVE_UTILS_EXPORT DeviceOpRunTask : public DeviceOpTask {
  public:
   DeviceOpRunTask(std::shared_ptr<OpTaskContext> context,
-                  std::function<void(const std::shared_ptr<OpTaskContext> &context)> run_func);
+                  std::function<void(const std::shared_ptr<OpTaskContext> &context)> run_func,
+                  bool persistent = false, bool manage_compiler_status = true);
   ~DeviceOpRunTask() override;
   void Run() override;
+  std::shared_ptr<DeviceOpRunTask> ClonePersistent() const;
+  std::shared_ptr<DeviceOpRunTask> CloneForReplay() const;
+  void SetReplayPrepareFunc(std::function<void(const std::shared_ptr<OpTaskContext> &context)> prepare_func) {
+    prepare_func_ = std::move(prepare_func);
+  }
+  void SetReplayRunFunc(std::function<void(const std::shared_ptr<OpTaskContext> &context)> replay_run_func) {
+    replay_run_func_ = std::move(replay_run_func);
+  }
+  void PrepareForReplay() const;
 
  private:
   std::function<void(const std::shared_ptr<OpTaskContext> &context)> run_func_;
+  std::function<void(const std::shared_ptr<OpTaskContext> &context)> prepare_func_{nullptr};
+  std::function<void(const std::shared_ptr<OpTaskContext> &context)> replay_run_func_{nullptr};
+  bool persistent_{false};
+  bool manage_compiler_status_{true};
 };
 
 class PYNATIVE_UTILS_EXPORT PyBoostDeviceTask : public AsyncTask {
  public:
-  explicit PyBoostDeviceTask(std::function<void()> run_func) : AsyncTask(kPyBoostOpTask), run_func_(run_func) {}
+  struct PyBoostDispatchMeta {
+    bool is_mint_api{false};
+    bool backend_replay_supported{false};
+    bool has_side_effect{true};
+    bool has_inplace_or_view{true};
+    bool has_unknown_risk{true};
+    bool has_valid_resources{false};
+    size_t default_stream_id{kDefaultStreamIndex};
+    std::unordered_set<uint64_t> read_resources{};
+    std::unordered_set<uint64_t> write_resources{};
+    std::function<void(size_t)> set_stream_id_func{nullptr};
+    std::function<size_t()> current_stream_id_func{nullptr};
+    std::function<bool(size_t *)> create_stream_func{nullptr};
+    std::function<void(size_t)> destroy_stream_func{nullptr};
+    std::function<void()> prepare_replay_func{nullptr};
+  };
+
+  explicit PyBoostDeviceTask(std::function<void()> run_func)
+      : AsyncTask(kPyBoostOpTask),
+        run_func_(std::move(run_func)),
+        persistent_(false),
+        dispatch_meta_(PyBoostDispatchMeta()) {}
+  explicit PyBoostDeviceTask(std::function<void()> run_func, PyBoostDispatchMeta dispatch_meta)
+      : AsyncTask(kPyBoostOpTask),
+        run_func_(std::move(run_func)),
+        persistent_(false),
+        dispatch_meta_(std::move(dispatch_meta)) {}
+  PyBoostDeviceTask(std::function<void()> run_func, PyBoostDispatchMeta dispatch_meta, bool persistent)
+      : AsyncTask(kPyBoostOpTask),
+        run_func_(std::move(run_func)),
+        persistent_(persistent),
+        dispatch_meta_(std::move(dispatch_meta)) {}
   ~PyBoostDeviceTask() = default;
 
   void Run() override;
+  const PyBoostDispatchMeta &dispatch_meta() const { return dispatch_meta_; }
+  void set_dispatch_meta(PyBoostDispatchMeta dispatch_meta) { dispatch_meta_ = std::move(dispatch_meta); }
+  std::shared_ptr<PyBoostDeviceTask> ClonePersistent() const;
+  void OverrideStreamId(size_t stream_id) const {
+    if (dispatch_meta_.set_stream_id_func != nullptr) {
+      dispatch_meta_.set_stream_id_func(stream_id);
+    }
+  }
+  void PrepareForReplay() const;
+  void ResetToDefaultStream() const;
+  bool persistent() const { return persistent_; }
 
  private:
   std::function<void()> run_func_;
+  bool persistent_{false};
+  PyBoostDispatchMeta dispatch_meta_;
 };
 
 class PYNATIVE_UTILS_EXPORT DeviceLaunchTask : public AsyncTask {

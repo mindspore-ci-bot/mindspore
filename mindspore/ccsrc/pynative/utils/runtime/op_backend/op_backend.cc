@@ -29,6 +29,7 @@
 #include "include/runtime/pipeline/pipeline.h"
 #include "pybind_api/gil_scoped_long_running.h"
 #include "include/runtime/memory/mem_pool/mem_tracker.h"
+#include "include/pynative/utils/pynative_execute.h"
 #include "ir/tensor_new.h"
 #include "ir/dtype/tensor_type.h"
 #include "utils/stream_guard.h"
@@ -60,6 +61,79 @@ void WaitTasksFinish() {
   GilReleaseWithCheck gil_release;
   runtime::Pipeline::Get().backend_stage()->Wait();
   runtime::Pipeline::Get().launch_stage()->Wait();
+}
+
+void RebindStaticOutputDeviceAddress(const OpCompilerInfoPtr &op_compiler_info,
+                                     const session::BackendOpRunInfoPtr &op_run_info) {
+  MS_EXCEPTION_IF_NULL(op_compiler_info);
+  MS_EXCEPTION_IF_NULL(op_run_info);
+  const auto &output_nodes = op_compiler_info->graph_output_nodes_;
+  const auto &output_tensors = op_run_info->base_op_run_info.output_tensors;
+  if (output_nodes.size() != output_tensors.size()) {
+    return;
+  }
+  for (size_t i = 0; i < output_nodes.size(); ++i) {
+    const auto &output_tensor = output_tensors[i];
+    if (output_tensor == nullptr) {
+      continue;
+    }
+    auto device_address = std::dynamic_pointer_cast<device::DeviceAddress>(output_tensor->device_address());
+    if (device_address == nullptr) {
+      continue;
+    }
+    const auto &output_node = output_nodes[i].first;
+    const auto output_index = output_nodes[i].second;
+    MS_EXCEPTION_IF_NULL(output_node);
+    device_address->SetNodeIndex(output_node, output_index);
+    AnfAlgo::SetOutputAddr(device_address, output_index, output_node);
+  }
+}
+
+void RebindDynamicOutputDeviceAddress(const OpCompilerInfoPtr &op_compiler_info,
+                                      const session::BackendOpRunInfoPtr &op_run_info) {
+  MS_EXCEPTION_IF_NULL(op_compiler_info);
+  MS_EXCEPTION_IF_NULL(op_run_info);
+  const auto &output_edges = op_compiler_info->simple_graph_->outputs_;
+  const auto &output_tensors = op_run_info->base_op_run_info.output_tensors;
+  if (output_edges.size() != output_tensors.size()) {
+    return;
+  }
+  for (size_t i = 0; i < output_edges.size(); ++i) {
+    const auto &edge = output_edges[i];
+    const auto &output_tensor = output_tensors[i];
+    if (edge == nullptr || output_tensor == nullptr) {
+      continue;
+    }
+    auto output_address = std::dynamic_pointer_cast<device::DeviceAddress>(output_tensor->device_address());
+    if (output_address == nullptr) {
+      continue;
+    }
+    const auto &origin_kernel_tensor = edge->origin_kernel_tensor_;
+    MS_EXCEPTION_IF_NULL(origin_kernel_tensor);
+    auto rebound_kernel_tensor = origin_kernel_tensor->CloneKernelTensor();
+    MS_EXCEPTION_IF_NULL(rebound_kernel_tensor);
+    rebound_kernel_tensor->SetShapeVector(output_tensor->shape());
+    rebound_kernel_tensor->set_device_address(output_address);
+    rebound_kernel_tensor->set_stream_id(op_run_info->base_op_run_info.stream_id);
+    edge->kernel_tensor_ = rebound_kernel_tensor;
+  }
+}
+
+void PrepareDeviceOpRunTaskForReplay(const std::shared_ptr<runtime::OpTaskContext> &context) {
+  MS_EXCEPTION_IF_NULL(context);
+  const auto &op_run_info = context->op_run_info();
+  MS_EXCEPTION_IF_NULL(op_run_info);
+  const auto &op_compiler_info = context->op_compiler_info();
+  MS_EXCEPTION_IF_NULL(op_compiler_info);
+  const auto input_tensors = runtime::OpRunner::GetTensorWithoutValueMask(op_run_info);
+  const auto stream_id = op_run_info->base_op_run_info.stream_id;
+  if (op_run_info->base_op_run_info.use_dynamic_shape_process) {
+    runtime::DynamicOpRunner::UpdateInputDeviceAddress(op_compiler_info, input_tensors, true, stream_id);
+    RebindDynamicOutputDeviceAddress(op_compiler_info, op_run_info);
+    return;
+  }
+  runtime::OpRunner::UpdateDeviceAddress(context->graph(), input_tensors, context->device_context(), false, stream_id);
+  RebindStaticOutputDeviceAddress(op_compiler_info, op_run_info);
 }
 
 std::vector<KernelTensorPtr> CreateGraphOutputKernelTensor(const OpCompilerInfoPtr &op_compiler_info,
@@ -119,6 +193,21 @@ std::vector<KernelTensorPtr> CreateGraphOutputKernelTensor(const OpCompilerInfoP
     edge->kernel_tensor_ = new_kernel_tensor;
   }
   return output_kernel_tensor_list;
+}
+
+void UpdateRunInfoOutputTensors(const VectorRef &outputs, const session::BackendOpRunInfoPtr &op_run_info) {
+  MS_EXCEPTION_IF_NULL(op_run_info);
+  auto &output_tensors = op_run_info->base_op_run_info.output_tensors;
+  output_tensors.clear();
+  for (const auto &output : outputs) {
+    if (!utils::isa<tensor::TensorPtr>(output)) {
+      continue;
+    }
+    const auto &output_tensor = utils::cast<tensor::TensorPtr>(output);
+    if (output_tensor != nullptr) {
+      output_tensors.emplace_back(output_tensor);
+    }
+  }
 }
 }  // namespace
 
@@ -265,6 +354,7 @@ void OpBackend::DispatchOpTask(bool single_op_cache_hit, VectorRef *outputs, con
                                          op_run_info->base_op_run_info.stream_id);
   // Create output tensor
   post_run_.UpdateOutput(op_compiler_info->graph_output_nodes_, outputs);
+  UpdateRunInfoOutputTensors(*outputs, op_run_info);
 
   auto ms_context = MsContext::GetInstance();
   MS_EXCEPTION_IF_NULL(ms_context);
@@ -279,7 +369,18 @@ void OpBackend::DispatchOpTask(bool single_op_cache_hit, VectorRef *outputs, con
 
   auto run_task = std::make_shared<runtime::DeviceOpRunTask>(
     run_op_context, [this](const std::shared_ptr<runtime::OpTaskContext> &ctx) { OpRunCallback(ctx); });
+  run_task->SetReplayPrepareFunc(PrepareDeviceOpRunTaskForReplay);
+  run_task->SetReplayRunFunc([](const std::shared_ptr<runtime::OpTaskContext> &ctx) {
+    auto ms_context = MsContext::GetInstance();
+    MS_EXCEPTION_IF_NULL(ms_context);
+    auto infer_flag = ms_context->get_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER);
+    ms_context->set_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER, ctx->is_pynative_infer());
+    runtime::OpRunner::RunSingleOpGraph(ctx->op_run_info(), ctx->op_compiler_info(),
+                                        runtime::OpRunner::GetTensorWithoutValueMask(ctx->op_run_info()));
+    ms_context->set_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER, infer_flag);
+  });
   runtime::ProfilerAnalyzer::GetInstance().RecordFlowData(run_task->task_id());
+  pynative::PyNativeExecutor::GetInstance()->MaybeCaptureLazySchedulerReplayBackendTask(run_task);
   op_executor.PushOpRunTask(run_task);
 }
 
@@ -310,6 +411,7 @@ void OpBackend::DispatchOpTaskDynamic(VectorRef *outputs, const OpCompilerInfoPt
   MS_EXCEPTION_IF_NULL(op_compiler_info);
   const auto &graph = op_compiler_info->graph_;
   MS_EXCEPTION_IF_NULL(graph);
+  UpdateRunInfoOutputTensors(*outputs, op_run_info);
 
   auto ms_context = MsContext::GetInstance();
   MS_EXCEPTION_IF_NULL(ms_context);
@@ -320,7 +422,18 @@ void OpBackend::DispatchOpTaskDynamic(VectorRef *outputs, const OpCompilerInfoPt
   auto &op_executor = runtime::OpExecutor::GetInstance();
   auto task = std::make_shared<runtime::DeviceOpRunTask>(
     run_op_context, [this](const std::shared_ptr<runtime::OpTaskContext> &ctx) { OpRunCallbackDynamic(ctx); });
+  task->SetReplayPrepareFunc(PrepareDeviceOpRunTaskForReplay);
+  task->SetReplayRunFunc([](const std::shared_ptr<runtime::OpTaskContext> &ctx) {
+    auto ms_context = MsContext::GetInstance();
+    MS_EXCEPTION_IF_NULL(ms_context);
+    auto infer_flag = ms_context->get_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER);
+    ms_context->set_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER, ctx->is_pynative_infer());
+    runtime::DynamicOpRunner::RunSingleOpGraph(ctx->op_run_info(), ctx->op_compiler_info(),
+                                               runtime::OpRunner::GetTensorWithoutValueMask(ctx->op_run_info()));
+    ms_context->set_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER, infer_flag);
+  });
   runtime::ProfilerAnalyzer::GetInstance().RecordFlowData(task->task_id());
+  pynative::PyNativeExecutor::GetInstance()->MaybeCaptureLazySchedulerReplayBackendTask(task);
   op_executor.PushOpRunTask(task);
 }
 

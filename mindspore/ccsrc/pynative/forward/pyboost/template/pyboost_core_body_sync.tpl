@@ -2,6 +2,7 @@ PyObject* ${func_name}_OP(const PrimitivePtr &prim, const std::vector<ops::OP_DT
   MS_LOG(DEBUG) << "Run ${func_name} start";
   auto op_run_info = PyNativeAlgo::PyBoost::Init_Pyboost(prim);
   op_run_info->source_type = source_type;
+  PyNativeAlgo::PyBoost::MintApiScopeGuard mint_api_scope_guard(op_run_info);
 
   // TODO: Not support multi-thread yet.
   {

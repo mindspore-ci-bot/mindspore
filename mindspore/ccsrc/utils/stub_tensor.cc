@@ -104,10 +104,29 @@ void StubNode::SetException(const std::exception_ptr &e_ptr) {
   cond_var_.notify_all();
 }
 
+void StubNode::SetPreWaitFlushCallback(const PreWaitFlushCallback &callback) {
+  std::lock_guard<std::mutex> lock(pre_wait_callback_mutex_);
+  pre_wait_flush_callback_ = callback;
+}
+
+void StubNode::InvokePreWaitFlushCallback() {
+  PreWaitFlushCallback callback = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(pre_wait_callback_mutex_);
+    callback = pre_wait_flush_callback_;
+  }
+  if (callback != nullptr) {
+    callback();
+  }
+}
+
 ValuePtr StubNode::WaitValue() {
   runtime::ProfilerStageRecorder recorder(runtime::ProfilerStage::kWaitPipeline);
   // cppcheck-suppress unreadVariable
   GilReleaseWithCheck gil_release;
+
+  InvokePreWaitFlushCallback();
+
   std::unique_lock<std::mutex> lock(mutex_);
   cond_var_.wait(lock, [this] { return value_.get() != nullptr || e_ptr_ != nullptr; });
   if (e_ptr_ != nullptr) {
@@ -122,6 +141,9 @@ void StubNode::WaitPipeline() {
   runtime::ProfilerStageRecorder recorder(runtime::ProfilerStage::kWaitPipeline);
   // cppcheck-suppress unreadVariable
   GilReleaseWithCheck gil_release;
+
+  InvokePreWaitFlushCallback();
+
   std::unique_lock<std::mutex> lock(mutex_);
   cond_var_.wait(lock, [this] {
     return abstract_.get() != nullptr || output_value_simple_info_.get() != nullptr || e_ptr_ != nullptr;

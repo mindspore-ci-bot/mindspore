@@ -33,6 +33,7 @@ class RUNTIME_PIPELINE_EXPORT Pipeline {
   const AsyncRQueuePtr &launch_stage() const { return launch_stage_; }
   const AsyncRQueuePtr &stress_detect() const { return stress_detect_; }
 
+  void UpdateFrontendStage(AsyncRQueuePtr frontend_stage) { frontend_stage_ = std::move(frontend_stage); }
   void UpdateBackendStage(AsyncRQueuePtr backend_stage) { backend_stage_ = std::move(backend_stage); }
 
   void SetSpin(bool spin);

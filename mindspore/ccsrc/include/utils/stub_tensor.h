@@ -18,6 +18,7 @@
 #define MINDSPORE_CCSRC_UTILS_STUB_TENSOR_PY_H_
 #include <memory>
 #include <atomic>
+#include <functional>
 #include <vector>
 #include <utility>
 #include <exception>
@@ -45,6 +46,8 @@ using abstract::AbstractBasePtr;
 
 class COMMON_EXPORT StubNode : public Value {
  public:
+  using PreWaitFlushCallback = std::function<void()>;
+
   StubNode() = default;
   virtual ~StubNode() = default;
   MS_DECLARE_PARENT(StubNode, Value);
@@ -56,17 +59,24 @@ class COMMON_EXPORT StubNode : public Value {
   ValuePtr WaitValue();
   virtual bool SetValueSimpleInfo(const ValueSimpleInfoPtr &output_value_simple_info);
   void WaitPipeline();
+  static void SetPreWaitFlushCallback(const PreWaitFlushCallback &callback);
 
   AbstractBasePtr ToAbstract() override;
   bool operator==(const Value &other) const override { return other.isa<StubNode>() && &other == this; }
 
  protected:
+  static void InvokePreWaitFlushCallback();
+
   AbstractBasePtr abstract_;
   ValueSimpleInfoPtr output_value_simple_info_;
   ValuePtr value_;
   std::condition_variable cond_var_;
   std::mutex mutex_;
   std::exception_ptr e_ptr_{};
+
+ private:
+  inline static std::mutex pre_wait_callback_mutex_;
+  inline static PreWaitFlushCallback pre_wait_flush_callback_{nullptr};
 };
 
 class COMMON_EXPORT TensorNode : public StubNode {

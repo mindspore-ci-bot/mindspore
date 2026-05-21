@@ -17,10 +17,12 @@
 #ifndef MINDSPORE_CCSRC_PIPELINE_PYNATIVE_BASE_H_
 #define MINDSPORE_CCSRC_PIPELINE_PYNATIVE_BASE_H_
 
+#include <cstddef>
 #include <utility>
 #include <vector>
 #include <string>
 #include <memory>
+#include <unordered_set>
 
 #include "abstract/abstract_value.h"
 #include "include/utils/stub_tensor.h"
@@ -30,10 +32,13 @@
 #include "ops/op_def.h"
 #include "include/pynative/utils/pyboost/functions/base.h"
 #include "include/utils/utils.h"
+#include "mindapi/base/shape_vector.h"
 
 namespace mindspore {
 namespace pynative {
 namespace py = pybind11;
+class LazySchedulerReplayHandle;
+
 constexpr size_t kDefaultContainerSize = 5000;
 enum class SensType { kNormal = 0, kTuple = 1, kDict = 2 };
 
@@ -168,6 +173,24 @@ struct PyboostOpRunInfo {
   size_t stream_id{kDefaultStreamIndex};
   int mix_type{0};
   bool requires_grad = false;
+  bool is_mint_api{false};
+  bool lazy_is_candidate{false};
+  bool lazy_replay_enabled{false};
+  std::vector<ShapeVector> lazy_input_shapes{};
+  std::vector<std::string> lazy_input_dtypes{};
+  std::vector<ShapeVector> lazy_external_input_shapes{};
+  std::vector<std::string> lazy_external_input_dtypes{};
+  std::unordered_set<uint64_t> lazy_input_stub_ids{};
+  std::unordered_set<uint64_t> lazy_output_stub_ids{};
+  std::string lazy_primitive_attr_signature{};
+  double lazy_cpu_us{0.0};
+  double lazy_npu_us{0.0};
+  size_t lazy_output_stub_count{0};
+  size_t lazy_plan_node_id{SIZE_MAX};
+  size_t lazy_plan_segment_id{SIZE_MAX};
+  bool lazy_replay_supported{false};
+  size_t lazy_replay_capture_id{SIZE_MAX};
+  std::weak_ptr<LazySchedulerReplayHandle> lazy_replay_handle{};
 };
 using PyboostOpRunInfoPtr = std::shared_ptr<PyboostOpRunInfo>;
 

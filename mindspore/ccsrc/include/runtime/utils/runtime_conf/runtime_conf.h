@@ -36,6 +36,14 @@ const char kOpThreadsNumConf[] = "OpThreadsNumConf";
 const char kLaunchBlocking[] = "launch_blocking";
 const char kThreadBindCore[] = "thread_bind_core";
 const char kKernelLaunchGroupConf[] = "KernelLaunchGroupConf";
+const char kPyNativeDispatchOptConf[] = "PyNativeDispatchOptConf";
+const char kPyNativeDispatchParallelWorkersConf[] = "PyNativeDispatchParallelWorkersConf";
+const char kPyNativeDispatchWindowSizeConf[] = "PyNativeDispatchWindowSizeConf";
+const char kPyNativeFrontendInferCacheConf[] = "PyNativeFrontendInferCacheConf";
+const char kPyNativeFrontendParallelInferConf[] = "PyNativeFrontendParallelInferConf";
+const char kPyNativeLazySchedulerConf[] = "PyNativeLazySchedulerConf";
+const char kPyNativeLazySchedulerWindowSizeConf[] = "PyNativeLazySchedulerWindowSizeConf";
+const char kPyNativeLazySchedulerVerboseConf[] = "PyNativeLazySchedulerVerboseConf";
 const char kSimulationLevelKey[] = "MS_SIMULATION_LEVEL";
 constexpr auto kMsDevLaunchBlocking = "MS_DEV_LAUNCH_BLOCKING";
 
@@ -65,6 +73,54 @@ class RUNTIME_UTILS_EXPORT RuntimeConf {
     return launch_blocking_ || ms_context->get_param<bool>(MS_CTX_ENABLE_PYNATIVE_SYNCHRONIZE);
   }
   bool IsSetLaunchBlocking() { return conf_status_.count(kLaunchBlocking); }
+
+  void set_pynative_dispatch_opt_enabled(bool enabled) {
+    conf_status_[kPyNativeDispatchOptConf] = true;
+    pynative_dispatch_opt_enabled_ = enabled;
+  }
+  bool pynative_dispatch_opt_enabled() const { return pynative_dispatch_opt_enabled_; }
+
+  void set_pynative_dispatch_parallel_workers(uint32_t workers) {
+    conf_status_[kPyNativeDispatchParallelWorkersConf] = true;
+    pynative_dispatch_parallel_workers_ = workers;
+  }
+  uint32_t pynative_dispatch_parallel_workers() const { return pynative_dispatch_parallel_workers_; }
+
+  void set_pynative_dispatch_window_size(uint32_t window_size) {
+    conf_status_[kPyNativeDispatchWindowSizeConf] = true;
+    pynative_dispatch_window_size_ = (window_size == 0 ? 1 : window_size);
+  }
+  uint32_t pynative_dispatch_window_size() const { return pynative_dispatch_window_size_; }
+
+  void set_pynative_frontend_infer_cache_enabled(bool enabled) {
+    conf_status_[kPyNativeFrontendInferCacheConf] = true;
+    pynative_frontend_infer_cache_enabled_ = enabled;
+  }
+  bool pynative_frontend_infer_cache_enabled() const { return pynative_frontend_infer_cache_enabled_; }
+
+  void set_pynative_frontend_parallel_infer_enabled(bool enabled) {
+    conf_status_[kPyNativeFrontendParallelInferConf] = true;
+    pynative_frontend_parallel_infer_enabled_ = enabled;
+  }
+  bool pynative_frontend_parallel_infer_enabled() const { return pynative_frontend_parallel_infer_enabled_; }
+
+  void set_pynative_lazy_scheduler_enabled(bool enabled) {
+    conf_status_[kPyNativeLazySchedulerConf] = true;
+    pynative_lazy_scheduler_enabled_ = enabled;
+  }
+  bool pynative_lazy_scheduler_enabled() const { return pynative_lazy_scheduler_enabled_; }
+
+  void set_pynative_lazy_scheduler_window_size(uint32_t window_size) {
+    conf_status_[kPyNativeLazySchedulerWindowSizeConf] = true;
+    pynative_lazy_scheduler_window_size_ = (window_size == 0 ? 1 : window_size);
+  }
+  uint32_t pynative_lazy_scheduler_window_size() const { return pynative_lazy_scheduler_window_size_; }
+
+  void set_pynative_lazy_scheduler_verbose(bool verbose) {
+    conf_status_[kPyNativeLazySchedulerVerboseConf] = true;
+    pynative_lazy_scheduler_verbose_ = verbose;
+  }
+  bool pynative_lazy_scheduler_verbose() const { return pynative_lazy_scheduler_verbose_; }
 
   void set_dispatch_threads_num(uint32_t threads_num) {
     dispatch_threads_num_ = threads_num;
@@ -148,10 +204,18 @@ class RUNTIME_UTILS_EXPORT RuntimeConf {
 
   bool launch_blocking_;
   bool is_sim_level_three_ = (common::GetEnv(kSimulationLevelKey) == "3");
+  bool pynative_dispatch_opt_enabled_;
+  bool pynative_frontend_infer_cache_enabled_;
+  bool pynative_frontend_parallel_infer_enabled_;
+  bool pynative_lazy_scheduler_enabled_;
+  bool pynative_lazy_scheduler_verbose_;
   uint32_t dispatch_threads_num_;
   uint32_t op_threads_num_;
   uint32_t group_launch_thread_num_;
   uint32_t kernel_group_num_;
+  uint32_t pynative_dispatch_parallel_workers_;
+  uint32_t pynative_dispatch_window_size_;
+  uint32_t pynative_lazy_scheduler_window_size_;
 
   float mem_init_size_;
   float mem_block_increase_size_;

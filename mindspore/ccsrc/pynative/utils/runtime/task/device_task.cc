@@ -28,20 +28,59 @@ constexpr auto kPassthroughNoWaitNamePyboost = "passthrough_no_wait";
 }  // namespace
 
 DeviceOpRunTask::DeviceOpRunTask(std::shared_ptr<OpTaskContext> context,
-                                 std::function<void(const std::shared_ptr<OpTaskContext> &context)> run_func)
-    : DeviceOpTask(std::move(context), kDeviceOpTask), run_func_(std::move(run_func)) {
-  context_->op_compiler_info()->UpdateStatus(false);
+                                 std::function<void(const std::shared_ptr<OpTaskContext> &context)> run_func,
+                                 bool persistent, bool manage_compiler_status)
+    : DeviceOpTask(std::move(context), kDeviceOpTask),
+      run_func_(std::move(run_func)),
+      persistent_(persistent),
+      manage_compiler_status_(manage_compiler_status) {
+  if (manage_compiler_status_ && context_ != nullptr && context_->op_compiler_info() != nullptr) {
+    context_->op_compiler_info()->UpdateStatus(false);
+  }
 }
 
-DeviceOpRunTask::~DeviceOpRunTask() { context_->op_compiler_info()->UpdateStatus(true); }
+DeviceOpRunTask::~DeviceOpRunTask() {
+  if (manage_compiler_status_ && context_ != nullptr && context_->op_compiler_info() != nullptr) {
+    context_->op_compiler_info()->UpdateStatus(true);
+  }
+}
 
 void DeviceOpRunTask::Run() {
   runtime::ProfilerRecorder profiler(runtime::ProfilerModule::kPynative, runtime::ProfilerEvent::kPyNativeDeviceTask,
                                      context_->op_run_info()->base_op_run_info.op_name, false, false, task_id_);
   Pipeline::Get().launch_stage()->Wait();
+  PrepareForReplay();
   MS_EXCEPTION_IF_NULL(run_func_);
   run_func_(context_);
-  run_func_ = nullptr;
+  if (!persistent_) {
+    run_func_ = nullptr;
+  }
+}
+
+void DeviceOpRunTask::PrepareForReplay() const {
+  if (prepare_func_ != nullptr) {
+    prepare_func_(context_);
+  }
+}
+
+std::shared_ptr<DeviceOpRunTask> DeviceOpRunTask::ClonePersistent() const {
+  if (run_func_ == nullptr) {
+    return nullptr;
+  }
+  auto task = std::make_shared<DeviceOpRunTask>(context_, run_func_, true, false);
+  task->SetReplayPrepareFunc(prepare_func_);
+  task->SetReplayRunFunc(replay_run_func_);
+  return task;
+}
+
+std::shared_ptr<DeviceOpRunTask> DeviceOpRunTask::CloneForReplay() const {
+  if (run_func_ == nullptr) {
+    return nullptr;
+  }
+  auto effective_run_func = (replay_run_func_ != nullptr) ? replay_run_func_ : run_func_;
+  auto task = std::make_shared<DeviceOpRunTask>(context_, effective_run_func);
+  task->SetReplayPrepareFunc(prepare_func_);
+  return task;
 }
 
 void DeviceLaunchTask::Run() {
@@ -63,7 +102,29 @@ void PyBoostDeviceTask::Run() {
   } else {
     MS_LOG(EXCEPTION) << "No run function!";
   }
-  run_func_ = nullptr;
+  if (!persistent_) {
+    run_func_ = nullptr;
+  }
+}
+
+std::shared_ptr<PyBoostDeviceTask> PyBoostDeviceTask::ClonePersistent() const {
+  if (run_func_ == nullptr) {
+    return nullptr;
+  }
+  return std::make_shared<PyBoostDeviceTask>(run_func_, dispatch_meta_, true);
+}
+
+void PyBoostDeviceTask::PrepareForReplay() const {
+  if (dispatch_meta_.prepare_replay_func != nullptr) {
+    dispatch_meta_.prepare_replay_func();
+  }
+  ResetToDefaultStream();
+}
+
+void PyBoostDeviceTask::ResetToDefaultStream() const {
+  if (dispatch_meta_.set_stream_id_func != nullptr) {
+    dispatch_meta_.set_stream_id_func(dispatch_meta_.default_stream_id);
+  }
 }
 
 void PassthroughDeviceTask::Run() {

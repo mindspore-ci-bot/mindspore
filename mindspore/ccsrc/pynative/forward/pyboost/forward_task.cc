@@ -42,7 +42,25 @@ void FrontendTask::Run() {
   runtime::ProfilerRecorder profiler(runtime::ProfilerModule::kPynative, runtime::ProfilerEvent::kPyNativeFrontendTask,
                                      op_run_info_ != nullptr ? op_run_info_->base_op_run_info.op_name : "Others", false,
                                      false, task_id_);
-  run_func_(op_run_info_);
+  if (run_func_) {
+    run_func_(op_run_info_);
+  } else if (run_infer_func_ && run_dispatch_func_) {
+    run_infer_func_(op_run_info_);
+    run_dispatch_func_(op_run_info_);
+  }
+  op_run_info_ = nullptr;
+}
+
+void FrontendTask::RunInferOnly() {
+  if (run_infer_func_) {
+    run_infer_func_(op_run_info_);
+  }
+}
+
+void FrontendTask::RunDispatchOnly() {
+  if (run_dispatch_func_) {
+    run_dispatch_func_(op_run_info_);
+  }
   op_run_info_ = nullptr;
 }
 
@@ -76,6 +94,21 @@ void ViewPyboostPromiseTask::Run() {
 }
 
 void ViewPyboostPromiseTask::SetException(const std::exception_ptr &e) {
+  if (set_exception_func_ == nullptr) {
+    MS_LOG(ERROR) << "set_exception_func_ is null";
+    return;
+  }
+  set_exception_func_();
+}
+
+void CapturedPyboostReplayTask::Run() {
+  runtime::ProfilerRecorder profiler(runtime::ProfilerModule::kPynative, runtime::ProfilerEvent::kPyNativeFrontendTask,
+                                     op_run_info_ != nullptr ? op_run_info_->op_prim->name() : "Others", false, false,
+                                     task_id_);
+  run_func_(op_run_info_);
+}
+
+void CapturedPyboostReplayTask::SetException(const std::exception_ptr &e) {
   if (set_exception_func_ == nullptr) {
     MS_LOG(ERROR) << "set_exception_func_ is null";
     return;

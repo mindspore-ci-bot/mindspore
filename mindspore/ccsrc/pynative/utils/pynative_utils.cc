@@ -40,6 +40,7 @@
 #include "include/utils/pynative/common_utils.h"
 #include "include/utils/stub_tensor.h"
 #include "pynative/backward/jit_grad/jit_grad.h"
+#include "include/pynative/utils/pyboost/pyboost_utils.h"
 #include "primitive/sequence_op_name.h"
 #include "primitive/structure_ops.h"
 #include "primitive/other_ops.h"
@@ -48,7 +49,6 @@
 #include "include/runtime/pipeline/pipeline.h"
 #include "include/utils/pynative/abstract_converter.h"
 #include "include/utils/operator/primitive_utils.h"
-#include "include/pynative/utils/pyboost/pyboost_utils.h"
 #include "pynative/backward/grad_utils.h"
 #include "include/utils/tensor_py.h"
 #include "mindspore/ccsrc/include/utils/pynative/py_parse.h"
@@ -972,6 +972,7 @@ PyboostOpRunInfoPtr PyBoost::Init_Pyboost(const PrimitivePtr &prim) {
   const auto &forward_executor = pynative_executor->forward_executor();
   const auto &op_run_info = std::make_shared<PyboostOpRunInfo>();
   op_run_info->op_prim = prim;
+  op_run_info->is_mint_api = pynative_executor->IsInMintApiScope();
   pynative_executor->StoreAsyncStatus(op_run_info);
   forward_executor->InitOpRunInfo(op_run_info);
   return op_run_info;
@@ -986,6 +987,201 @@ FrontendOpRunInfoPtr PyBoost::Init(const PrimitivePtr &prim) {
   pynative_executor->StoreAsyncStatus(op_run_info);
   forward_executor->InitOpRunInfo(op_run_info);
   return op_run_info;
+}
+
+namespace {
+constexpr int64_t kDynamicDim = -1;
+
+ShapeVector NormalizeLazyInputShape(const ShapeVector &shape) {
+  ShapeVector normalized_shape;
+  normalized_shape.reserve(shape.size());
+  for (const auto dim : shape) {
+    normalized_shape.push_back(dim < 0 ? kDynamicDim : dim);
+  }
+  return normalized_shape;
+}
+
+std::string NormalizeLazyInputDtype(const TypePtr &dtype) {
+  return dtype == nullptr ? "Unknown" : dtype->ToString();
+}
+
+void FlattenLazySchedulerOutputAbstract(const AbstractBasePtr &output_abs, std::vector<AbstractBasePtr> *flat_output_abs) {
+  MS_EXCEPTION_IF_NULL(flat_output_abs);
+  if (output_abs == nullptr) {
+    return;
+  }
+  if (output_abs->isa<abstract::AbstractSequence>()) {
+    const auto &sequence_abs = output_abs->cast<abstract::AbstractSequencePtr>();
+    MS_EXCEPTION_IF_NULL(sequence_abs);
+    for (const auto &element_abs : sequence_abs->elements()) {
+      FlattenLazySchedulerOutputAbstract(element_abs, flat_output_abs);
+    }
+    return;
+  }
+  flat_output_abs->push_back(output_abs);
+}
+}  // namespace
+
+void PyBoost::ResetLazySchedulerMetadata(const PyboostOpRunInfoPtr &op_run_info) {
+  if (op_run_info == nullptr) {
+    return;
+  }
+  op_run_info->lazy_is_candidate = false;
+  op_run_info->lazy_replay_enabled = false;
+  op_run_info->lazy_replay_supported = false;
+  op_run_info->lazy_replay_capture_id = SIZE_MAX;
+  op_run_info->lazy_input_shapes.clear();
+  op_run_info->lazy_input_dtypes.clear();
+  op_run_info->lazy_external_input_shapes.clear();
+  op_run_info->lazy_external_input_dtypes.clear();
+  op_run_info->lazy_input_stub_ids.clear();
+  op_run_info->lazy_output_stub_ids.clear();
+  op_run_info->lazy_primitive_attr_signature.clear();
+  op_run_info->lazy_cpu_us = 0.0;
+  op_run_info->lazy_npu_us = 0.0;
+  op_run_info->lazy_output_stub_count = 0;
+  op_run_info->lazy_plan_node_id = SIZE_MAX;
+  op_run_info->lazy_plan_segment_id = SIZE_MAX;
+  op_run_info->lazy_replay_handle.reset();
+}
+
+void PyBoost::CollectLazySchedulerInput(const PyboostOpRunInfoPtr &op_run_info, const tensor::TensorPtr &tensor) {
+  if (op_run_info == nullptr || tensor == nullptr) {
+    return;
+  }
+  const auto normalized_shape = NormalizeLazyInputShape(tensor->shape());
+  const auto normalized_dtype = NormalizeLazyInputDtype(tensor->Dtype());
+  op_run_info->lazy_input_shapes.push_back(normalized_shape);
+  op_run_info->lazy_input_dtypes.push_back(normalized_dtype);
+  op_run_info->lazy_external_input_shapes.push_back(normalized_shape);
+  op_run_info->lazy_external_input_dtypes.push_back(normalized_dtype);
+}
+
+void PyBoost::CollectLazySchedulerInputByAbstract(const PyboostOpRunInfoPtr &op_run_info, const AbstractBasePtr &input_abs) {
+  if (op_run_info == nullptr || input_abs == nullptr) {
+    return;
+  }
+  if (input_abs->isa<abstract::AbstractRefTensor>()) {
+    const auto &ref_abs = input_abs->cast<abstract::AbstractRefPtr>();
+    MS_EXCEPTION_IF_NULL(ref_abs);
+    CollectLazySchedulerInputByAbstract(op_run_info, ref_abs->CloneAsTensor());
+    return;
+  }
+  if (input_abs->isa<abstract::AbstractTensor>()) {
+    const auto &shape = input_abs->BuildShape();
+    const auto &type = input_abs->BuildType();
+    auto tensor_type = type == nullptr ? nullptr : type->cast<TensorTypePtr>();
+    const auto &element_type = tensor_type == nullptr ? nullptr : tensor_type->element();
+    auto shape_vector = std::vector<int64_t>{};
+    if (shape != nullptr && shape->isa<abstract::Shape>()) {
+      shape_vector = shape->cast<abstract::ShapePtr>()->shape();
+    }
+    op_run_info->lazy_input_shapes.push_back(NormalizeLazyInputShape(shape_vector));
+    op_run_info->lazy_input_dtypes.push_back(NormalizeLazyInputDtype(element_type));
+    return;
+  }
+  if (input_abs->isa<abstract::AbstractSequence>()) {
+    const auto &sequence_abs = input_abs->cast<abstract::AbstractSequencePtr>();
+    MS_EXCEPTION_IF_NULL(sequence_abs);
+    for (const auto &element_abs : sequence_abs->elements()) {
+      CollectLazySchedulerInputByAbstract(op_run_info, element_abs);
+    }
+  }
+}
+
+void PyBoost::CollectLazySchedulerInput(const PyboostOpRunInfoPtr &op_run_info, const ValuePtr &value) {
+  if (op_run_info == nullptr || value == nullptr) {
+    return;
+  }
+  if (value->isa<stub::StubNode>()) {
+    auto stub_node = value->cast<stub::StubNodePtr>();
+    op_run_info->lazy_input_stub_ids.insert(reinterpret_cast<uint64_t>(stub_node.get()));
+    CollectLazySchedulerInputByAbstract(op_run_info, stub_node->ToAbstract());
+    return;
+  }
+  if (value->isa<tensor::Tensor>()) {
+    CollectLazySchedulerInput(op_run_info, value->cast<tensor::TensorPtr>());
+    return;
+  }
+  if (value->isa<ValueSequence>()) {
+    const auto &seq = value->cast<ValueSequencePtr>();
+    MS_EXCEPTION_IF_NULL(seq);
+    for (const auto &item : seq->value()) {
+      CollectLazySchedulerInput(op_run_info, item);
+    }
+    return;
+  }
+  if (value->isa<ValueDictionary>()) {
+    const auto &dict_value = value->cast<ValueDictionaryPtr>();
+    MS_EXCEPTION_IF_NULL(dict_value);
+    for (const auto &item : dict_value->value()) {
+      CollectLazySchedulerInput(op_run_info, item.second);
+    }
+  }
+}
+
+void PyBoost::AppendLazySchedulerInputAbstract(abstract::AbstractBasePtrList *input_abs, const tensor::TensorPtr &tensor) {
+  MS_EXCEPTION_IF_NULL(input_abs);
+  input_abs->push_back(tensor == nullptr ? nullptr : tensor->ToAbstract());
+}
+
+void PyBoost::AppendLazySchedulerInputAbstract(abstract::AbstractBasePtrList *input_abs, const ValuePtr &value) {
+  MS_EXCEPTION_IF_NULL(input_abs);
+  input_abs->push_back(value == nullptr ? nullptr : value->ToAbstract());
+}
+
+abstract::AbstractBasePtr PyBoost::BuildLazySchedulerInputAbstract(const tensor::TensorPtr &tensor) {
+  return tensor == nullptr ? nullptr : tensor->ToAbstract();
+}
+
+abstract::AbstractBasePtr PyBoost::BuildLazySchedulerInputAbstract(const ValuePtr &value) {
+  return value == nullptr ? nullptr : value->ToAbstract();
+}
+
+void PyBoost::PrepareLazyOutputStubAbstracts(const PyboostOpRunInfoPtr &op_run_info,
+                                             const std::vector<stub::StubNodePtr> &output_stub_nodes,
+                                             const abstract::AbstractBasePtrList &input_abs) {
+  if (op_run_info == nullptr || op_run_info->op_prim == nullptr || output_stub_nodes.empty()) {
+    return;
+  }
+  if (std::any_of(input_abs.begin(), input_abs.end(), [](const auto &abs) { return abs == nullptr; })) {
+    return;
+  }
+
+  try {
+    AbstractBasePtr output_abs;
+    if (!kernel::pyboost::PyBoostUtils::TryGetInferCache(op_run_info->op_prim, input_abs, &output_abs)) {
+      output_abs = kernel::pyboost::PyBoostUtils::InferByOpDef(op_run_info->op_prim, input_abs);
+      kernel::pyboost::PyBoostUtils::UpdateInferCache(op_run_info->op_prim, input_abs, output_abs);
+    }
+    if (output_abs == nullptr) {
+      return;
+    }
+    std::vector<AbstractBasePtr> flat_output_abs;
+    FlattenLazySchedulerOutputAbstract(output_abs, &flat_output_abs);
+    if (flat_output_abs.size() != output_stub_nodes.size()) {
+      return;
+    }
+    for (size_t i = 0; i < output_stub_nodes.size(); ++i) {
+      if (output_stub_nodes[i] != nullptr && flat_output_abs[i] != nullptr) {
+        (void)output_stub_nodes[i]->SetAbstract(flat_output_abs[i]);
+      }
+    }
+  } catch (const std::exception &e) {
+    MS_LOG(DEBUG) << "Skip lazy output stub abstract seed for " << op_run_info->op_prim->name()
+                  << ", reason: " << e.what();
+  }
+}
+
+void PyBoost::CollectLazyOutputStub(const PyboostOpRunInfoPtr &op_run_info, const stub::StubNodePtr &stub_node,
+                                    std::vector<stub::StubNodePtr> *output_stub_nodes) {
+  if (op_run_info == nullptr || stub_node == nullptr) {
+    return;
+  }
+  op_run_info->lazy_output_stub_ids.insert(reinterpret_cast<uint64_t>(stub_node.get()));
+  if (output_stub_nodes != nullptr) {
+    output_stub_nodes->push_back(stub_node);
+  }
 }
 
 void PyBoost::UpdateStubOutput(const kernel::pyboost::OpPtr &op, const stub::StubNodePtr &stub_output,
@@ -1467,13 +1663,22 @@ void RegOpCall(const py::module *m) {
 }
 
 void DispatchOp(const std::shared_ptr<runtime::AsyncTask> &task) {
+  const auto &pynative_executor = PyNativeAlgo::Common::GetPyNativeExecutor();
+  MS_EXCEPTION_IF_NULL(pynative_executor);
+  if (pynative_executor->TryEnqueueLazyTask(task)) {
+    return;
+  }
+  pynative_executor->FlushLazyPendingAll();
+
   GilReleaseWithCheck no_gil;
   static bool need_sync = runtime::OpExecutor::NeedSync();
   if (need_sync && !runtime::OpExecutor::GetInstance().async_for_graph()) {
     MS_LOG(INFO) << "PyBoost sync run frontend task";
     runtime::Pipeline::Get().WaitForward();
+    pynative_executor->RecordLazySchedulerReplayDispatch(task);
     task->Run();
   } else {
+    pynative_executor->RecordLazySchedulerReplayDispatch(task);
     runtime::ProfilerAnalyzer::GetInstance().RecordFlowData(task->task_id());
     runtime::Pipeline::Get().frontend_stage()->Push(task);
   }

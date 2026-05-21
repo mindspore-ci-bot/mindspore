@@ -14,13 +14,347 @@
 # ============================================================================
 
 """Executor manager interfaces."""
-from mindspore._c_expression import RuntimeConf
+import inspect
+from mindspore._c_expression import RuntimeConf, PyNativeExecutor_
 from mindspore.runtime.thread_bind_core import _get_cpu_affinity_strategy, _validate_affinity_cpu_list, \
     _validate_module_cpu_index, _adapt_to_dict
 from mindspore._checkparam import args_type_check
 from mindspore import _checkparam as Validator
 from mindspore import log as logger
 
+
+
+class _DispatchOptimizationCtx:
+    """Context manager for temporary pynative dispatch optimization."""
+
+    def __init__(self, workers, window_size, infer_cache, frontend_parallel_infer):
+        self._workers = workers
+        self._window_size = window_size
+        self._infer_cache = infer_cache
+        self._frontend_parallel_infer = frontend_parallel_infer
+        self._prev_state = None
+
+    def __enter__(self):
+        runtime_conf = RuntimeConf.get_instance()
+        self._prev_state = (
+            runtime_conf.get_pynative_dispatch_opt_enabled(),
+            runtime_conf.get_pynative_dispatch_parallel_workers(),
+            runtime_conf.get_pynative_dispatch_window_size(),
+            runtime_conf.get_pynative_frontend_infer_cache_enabled(),
+            runtime_conf.get_pynative_frontend_parallel_infer_enabled(),
+        )
+        runtime_conf.set_pynative_dispatch_opt_enabled(True)
+        workers = 0 if self._workers == "auto" else self._workers
+        runtime_conf.set_pynative_dispatch_parallel_workers(workers)
+        runtime_conf.set_pynative_dispatch_window_size(self._window_size)
+        runtime_conf.set_pynative_frontend_infer_cache_enabled(self._infer_cache)
+        runtime_conf.set_pynative_frontend_parallel_infer_enabled(self._frontend_parallel_infer)
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self._prev_state is None:
+            return False
+        runtime_conf = RuntimeConf.get_instance()
+        runtime_conf.set_pynative_dispatch_opt_enabled(self._prev_state[0])
+        runtime_conf.set_pynative_dispatch_parallel_workers(self._prev_state[1])
+        runtime_conf.set_pynative_dispatch_window_size(self._prev_state[2])
+        runtime_conf.set_pynative_frontend_infer_cache_enabled(self._prev_state[3])
+        runtime_conf.set_pynative_frontend_parallel_infer_enabled(self._prev_state[4])
+        self._prev_state = None
+        return False
+
+
+class _LazySchedulerCtx:
+    """Context manager for lazy scheduler scope."""
+
+    def __init__(self, window_size, verbose):
+        self._window_size = window_size
+        self._verbose = verbose
+        self._prev_state = None
+        self._scope_key = ""
+        self._captured_workload = None
+        self._captured_args = ()
+        self._captured_kwargs = {}
+        self._captured_output = None
+        self._replay_handle = PyNativeExecutor_.get_instance().create_lazy_scheduler_replay_handle()
+
+    def __enter__(self):
+        runtime_conf = RuntimeConf.get_instance()
+        self._prev_state = (
+            runtime_conf.get_pynative_lazy_scheduler_enabled(),
+            runtime_conf.get_pynative_lazy_scheduler_window_size(),
+            runtime_conf.get_pynative_lazy_scheduler_verbose(),
+        )
+        self._scope_key = _build_lazy_scheduler_scope_key()
+        runtime_conf.set_pynative_lazy_scheduler_enabled(True)
+        runtime_conf.set_pynative_lazy_scheduler_window_size(self._window_size)
+        runtime_conf.set_pynative_lazy_scheduler_verbose(self._verbose)
+        PyNativeExecutor_.get_instance().lazy_scheduler_scope_enter(self._scope_key)
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self._prev_state is None:
+            return False
+        runtime_conf = RuntimeConf.get_instance()
+        try:
+            PyNativeExecutor_.get_instance().lazy_scheduler_scope_exit(self._scope_key)
+        finally:
+            runtime_conf.set_pynative_lazy_scheduler_enabled(self._prev_state[0])
+            runtime_conf.set_pynative_lazy_scheduler_window_size(self._prev_state[1])
+            runtime_conf.set_pynative_lazy_scheduler_verbose(self._prev_state[2])
+            self._prev_state = None
+            self._scope_key = ""
+        return False
+
+    def capture(self, workload, *static_args, **static_kwargs):
+        """Capture a replayable lazy-scheduler queue for one callable invocation."""
+        if not callable(workload):
+            raise TypeError(
+                f"For 'lazy_scheduler.capture', 'workload' should be callable, but got {type(workload)}."
+            )
+        self._captured_workload = workload
+        self._captured_args = static_args
+        self._captured_kwargs = static_kwargs
+        self._captured_output = None
+        self._replay_handle.begin_capture(static_args, static_kwargs)
+        try:
+            with self:
+                output = workload(*static_args, **static_kwargs)
+        except Exception:
+            self._replay_handle.cancel_capture()
+            raise
+        self._captured_output = output
+        self._replay_handle.finish_capture(output)
+        if self._replay_handle.requires_backend_replay() and not self._replay_handle.is_replayable():
+            reason = self._replay_handle.last_invalid_reason()
+            raise RuntimeError(
+                "LazyScheduler explicit capture requires a reusable Ascend backend replay queue"
+                + (f": {reason}" if reason else ".")
+            )
+        if self._verbose and not self._replay_handle.is_replayable():
+            reason = self._replay_handle.last_invalid_reason()
+            if reason:
+                logger.info("LazyScheduler explicit capture finished without replay support: %s", reason)
+        return self._captured_output
+
+    def replay(self):
+        """Replay a captured lazy-scheduler queue or fall back to normal Python execution."""
+        if self._captured_workload is None:
+            raise RuntimeError("The 'lazy_scheduler.replay' can only be called after 'capture'.")
+        if self._replay_handle.requires_backend_replay():
+            if not self._replay_handle.is_replayable():
+                reason = self._replay_handle.last_invalid_reason()
+                raise RuntimeError(
+                    "LazyScheduler explicit replay requires a valid Ascend backend replay queue"
+                    + (f": {reason}" if reason else ".")
+                )
+            if self._replay_handle.replay():
+                return self._captured_output
+            reason = self._replay_handle.last_invalid_reason()
+            raise RuntimeError(
+                "LazyScheduler explicit replay requires a valid Ascend backend replay queue"
+                + (f": {reason}" if reason else ".")
+            )
+        if self._replay_handle.is_replayable():
+            if self._replay_handle.replay():
+                return self._captured_output
+        if self._verbose:
+            reason = self._replay_handle.last_invalid_reason()
+            if reason:
+                logger.info("LazyScheduler explicit replay falls back to Python workload: %s", reason)
+        output = self._captured_workload(*self._captured_args, **self._captured_kwargs)
+        if self._captured_output is None:
+            self._captured_output = output
+        elif not self._replay_handle.update_fallback_output(output):
+            self._captured_output = output
+        return self._captured_output
+
+
+def _build_lazy_scheduler_scope_key():
+    """Build a stable internal scope key for lazy-scheduler replay."""
+    frame = inspect.currentframe()
+    try:
+        caller = frame.f_back.f_back if frame is not None and frame.f_back is not None else None
+        if caller is None:
+            return "<unknown>:0:<unknown>"
+        code = caller.f_code
+        return f"{code.co_filename}:{caller.f_lineno}:{code.co_name}"
+    finally:
+        del frame
+
+
+def dispatch_optimization(workers="auto", window_size=64, infer_cache=True, frontend_parallel_infer=False):
+    """
+    Enable temporary pynative dispatch optimization in a ``with`` block.
+
+    Args:
+        workers (Union[str, int], optional): Number of backend stream lanes for dispatch optimization.
+            Use ``"auto"`` to let runtime choose a conservative value. Default: ``"auto"``.
+        window_size (int, optional): Dependency detection sliding window size. Default: ``64``.
+        infer_cache (bool, optional): Enable frontend infer cache extension. Default: ``True``.
+        frontend_parallel_infer (bool, optional): Enable experimental parallel frontend infer in the dispatch
+            optimization queue. Default: ``False``.
+
+    Returns:
+        Context manager object.
+
+    Note:
+        Dispatch optimization in this rollout is applied to mint-tagged PyBoost ops only.
+
+    Examples:
+        >>> import mindspore as ms
+        >>> with ms.runtime.dispatch_optimization(workers="auto", window_size=64, infer_cache=True):
+        ...     # optimization applies to mint-tagged PyBoost ops
+        ...     pass
+    """
+    if workers != "auto":
+        if isinstance(workers, bool) or not isinstance(workers, int):
+            raise TypeError(f"For 'dispatch_optimization', 'workers' should be 'auto' or int, but got {type(workers)}.")
+        workers = Validator.check_positive_int(workers, "workers")
+    if isinstance(window_size, bool) or not isinstance(window_size, int):
+        raise TypeError(
+            f"For 'dispatch_optimization', 'window_size' should be int, but got {type(window_size)}."
+        )
+    window_size = Validator.check_positive_int(window_size, "window_size")
+    if not isinstance(infer_cache, bool):
+        raise TypeError(
+            f"For 'dispatch_optimization', 'infer_cache' should be bool, but got {type(infer_cache)}."
+        )
+    if not isinstance(frontend_parallel_infer, bool):
+        raise TypeError(
+            f"For 'dispatch_optimization', 'frontend_parallel_infer' should be bool, "
+            f"but got {type(frontend_parallel_infer)}."
+        )
+    return _DispatchOptimizationCtx(
+        workers=workers,
+        window_size=window_size,
+        infer_cache=infer_cache,
+        frontend_parallel_infer=frontend_parallel_infer
+    )
+
+
+def lazy_scheduler(window_size=64, verbose=False):
+    """
+    Create a LazyScheduler controller for legacy scope scheduling or explicit queue replay.
+
+    Note:
+        LazyScheduler is applied only to mint-tagged PyBoost ops (``mindspore.mint.*`` path). Legacy
+        ``run_op_async`` path keeps eager submission behavior.
+        ``with ms.runtime.lazy_scheduler(...):`` keeps the existing metadata scheduling behavior.
+        ``lazy_scheduler.capture(workload, *static_args, **static_kwargs)`` captures a replayable C++ queue,
+        and ``lazy_scheduler.replay()`` replays that queue directly from runtime when the captured workload
+        remains valid.
+
+    Args:
+        window_size (int, optional): Sliding window size for op reorder. Default: ``64``.
+        verbose (bool, optional): Print runtime LazyScheduler stage logs. Default: ``False``.
+
+    Returns:
+        Context manager object.
+
+    Examples:
+        >>> import mindspore as ms
+        >>> with ms.runtime.lazy_scheduler(window_size=64, verbose=True):
+        ...     # your pynative workload
+        ...     pass
+        >>> scheduler = ms.runtime.lazy_scheduler(window_size=64, verbose=True)
+        >>> static_output = scheduler.capture(workload, static_input, static_target)
+        >>> static_input.copy_(next_input)
+        >>> static_target.copy_(next_target)
+        >>> static_output = scheduler.replay()
+    """
+    if isinstance(window_size, bool) or not isinstance(window_size, int):
+        raise TypeError(f"For 'lazy_scheduler', 'window_size' should be int, but got {type(window_size)}.")
+    window_size = Validator.check_positive_int(window_size, "window_size")
+    if not isinstance(verbose, bool):
+        raise TypeError(f"For 'lazy_scheduler', 'verbose' should be bool, but got {type(verbose)}.")
+    return _LazySchedulerCtx(window_size=window_size, verbose=verbose)
+
+
+def _normalize_lazy_scheduler_shapes(input_shapes):
+    if not isinstance(input_shapes, (list, tuple)):
+        raise TypeError(f"For lazy scheduler registration, 'input_shapes' should be list/tuple, got {type(input_shapes)}.")
+    normalized_shapes = []
+    for shape in input_shapes:
+        if not isinstance(shape, (list, tuple)):
+            raise TypeError(f"For lazy scheduler registration, each shape should be list/tuple, got {type(shape)}.")
+        normalized_shape = []
+        for dim in shape:
+            if isinstance(dim, bool) or not isinstance(dim, int):
+                raise TypeError(f"For lazy scheduler registration, each dim should be int, got {type(dim)}.")
+            normalized_shape.append(int(dim))
+        normalized_shapes.append(normalized_shape)
+    return normalized_shapes
+
+
+def _normalize_lazy_scheduler_dtypes(input_dtypes):
+    if not isinstance(input_dtypes, (list, tuple)):
+        raise TypeError(f"For lazy scheduler registration, 'input_dtypes' should be list/tuple, got {type(input_dtypes)}.")
+    normalized_dtypes = []
+    for dtype in input_dtypes:
+        if isinstance(dtype, str):
+            dtype_str = dtype
+        else:
+            dtype_str = str(dtype)
+        if not dtype_str:
+            raise ValueError("For lazy scheduler registration, dtype string should not be empty.")
+        normalized_dtypes.append(dtype_str)
+    return normalized_dtypes
+
+
+def register_lazy_scheduler_op_cost(op_name, input_shapes, input_dtypes, cpu_us, npu_us):
+    """
+    Register LazyScheduler cost for one op signature in mint-tagged PyBoost path.
+
+    Args:
+        op_name (str): Primitive name.
+        input_shapes (Sequence[Sequence[int]]): Tensor input shapes.
+        input_dtypes (Sequence[Union[str, object]]): Tensor input dtypes.
+        cpu_us (float): CPU stage duration in microseconds.
+        npu_us (float): NPU stage duration in microseconds.
+    """
+    if not isinstance(op_name, str):
+        raise TypeError(f"For 'register_lazy_scheduler_op_cost', 'op_name' should be str, got {type(op_name)}.")
+    if not op_name:
+        raise ValueError("For 'register_lazy_scheduler_op_cost', 'op_name' should not be empty.")
+    shapes = _normalize_lazy_scheduler_shapes(input_shapes)
+    dtypes = _normalize_lazy_scheduler_dtypes(input_dtypes)
+    if len(shapes) != len(dtypes):
+        raise ValueError("For 'register_lazy_scheduler_op_cost', shape and dtype counts should be equal.")
+    if isinstance(cpu_us, bool) or not isinstance(cpu_us, (int, float)):
+        raise TypeError(f"For 'register_lazy_scheduler_op_cost', 'cpu_us' should be number, got {type(cpu_us)}.")
+    if isinstance(npu_us, bool) or not isinstance(npu_us, (int, float)):
+        raise TypeError(f"For 'register_lazy_scheduler_op_cost', 'npu_us' should be number, got {type(npu_us)}.")
+    cpu_us = Validator.check_positive_float(float(cpu_us), "cpu_us")
+    npu_us = Validator.check_positive_float(float(npu_us), "npu_us")
+    return PyNativeExecutor_.get_instance().register_lazy_scheduler_op_cost(op_name, shapes, dtypes, cpu_us, npu_us)
+
+
+def register_lazy_scheduler_op_costs(records, clear=False):
+    """
+    Batch register LazyScheduler op costs.
+
+    Args:
+        records (Union[list, tuple]): Each item should be a dict with keys
+            ``op_name``, ``input_shapes``, ``input_dtypes``, ``cpu_us``, ``npu_us``.
+        clear (bool): Clear old records before registering.
+    """
+    if not isinstance(clear, bool):
+        raise TypeError(f"For 'register_lazy_scheduler_op_costs', 'clear' should be bool, got {type(clear)}.")
+    if clear:
+        clear_lazy_scheduler_op_costs()
+    if not isinstance(records, (list, tuple)):
+        raise TypeError(f"For 'register_lazy_scheduler_op_costs', 'records' should be list/tuple, got {type(records)}.")
+    for idx, record in enumerate(records):
+        if not isinstance(record, dict):
+            raise TypeError(f"For 'register_lazy_scheduler_op_costs', record[{idx}] should be dict, got {type(record)}.")
+        register_lazy_scheduler_op_cost(record.get("op_name"), record.get("input_shapes"), record.get("input_dtypes"),
+                                        record.get("cpu_us"), record.get("npu_us"))
+
+
+def clear_lazy_scheduler_op_costs():
+    """Clear all LazyScheduler op cost records."""
+    return PyNativeExecutor_.get_instance().clear_lazy_scheduler_op_costs()
 
 
 def launch_blocking():

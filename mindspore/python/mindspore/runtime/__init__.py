@@ -18,6 +18,10 @@ The runtime interface.
 """
 
 from mindspore.runtime.executor import launch_blocking, dispatch_threads_num, set_cpu_affinity,\
+                                    dispatch_optimization,\
+                                    lazy_scheduler,\
+                                    register_lazy_scheduler_op_cost, register_lazy_scheduler_op_costs, \
+                                    clear_lazy_scheduler_op_costs, \
                                     set_kernel_launch_group, set_kernel_launch_capture
 from mindspore.runtime.memory import set_memory, memory_stats, memory_reserved, max_memory_reserved, empty_cache,\
                                  memory_replay, reset_peak_memory_stats, memory_summary, memory_allocated,\
@@ -33,7 +37,8 @@ from .executor import launch_blocking
 
 
 __all__ = [
-    "launch_blocking", "dispatch_threads_num", "set_cpu_affinity",
+    "launch_blocking", "dispatch_threads_num", "set_cpu_affinity", "dispatch_optimization", "lazy_scheduler",
+    "register_lazy_scheduler_op_cost", "register_lazy_scheduler_op_costs", "clear_lazy_scheduler_op_costs",
     "set_kernel_launch_group", "set_kernel_launch_capture",
     "Stream", "communication_stream", "synchronize", "set_cur_stream", "current_stream", "default_stream", "StreamCtx",
     "set_memory", "memory_stats", "memory_reserved", "max_memory_reserved", "empty_cache", "memory_replay",

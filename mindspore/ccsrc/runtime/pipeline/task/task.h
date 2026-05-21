@@ -39,6 +39,7 @@ enum TaskType {
 };
 
 enum class KernelTaskType { kNORMAL_VIEW_TASK = 0, kCONTIGUOUS_TASK, kCOPY_TASK };
+enum class ReplayTaskStage : uint8_t { kNone = 0, kPyBoostTask, kDeviceTask };
 
 class AsyncTask {
  public:
@@ -51,11 +52,14 @@ class AsyncTask {
   TaskType task_type() const { return task_type_; }
   uint64_t task_id() const { return task_id_; }
   void set_task_id(uint64_t task_id) { task_id_ = task_id; }
+  ReplayTaskStage replay_stage() const { return replay_stage_; }
+  void set_replay_stage(ReplayTaskStage replay_stage) { replay_stage_ = replay_stage; }
   static uint64_t MakeId() { return last_id_.fetch_add(1, std::memory_order_relaxed); }
 
  protected:
   TaskType task_type_;
   uint64_t task_id_{MakeId()};
+  ReplayTaskStage replay_stage_{ReplayTaskStage::kNone};
   inline static std::atomic<uint64_t> last_id_{1};
 };
 
