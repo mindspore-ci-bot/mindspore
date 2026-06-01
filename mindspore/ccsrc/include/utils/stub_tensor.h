@@ -61,6 +61,7 @@ class COMMON_EXPORT StubNode : public Value {
   void WaitPipeline();
   static void SetPreWaitFlushCallback(const PreWaitFlushCallback &callback);
 
+  AbstractBasePtr TryGetAbstract();
   AbstractBasePtr ToAbstract() override;
   bool operator==(const Value &other) const override { return other.isa<StubNode>() && &other == this; }
 

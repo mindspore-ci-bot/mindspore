@@ -1096,7 +1096,15 @@ void PyBoost::CollectLazySchedulerInput(const PyboostOpRunInfoPtr &op_run_info, 
   if (value->isa<stub::StubNode>()) {
     auto stub_node = value->cast<stub::StubNodePtr>();
     op_run_info->lazy_input_stub_ids.insert(reinterpret_cast<uint64_t>(stub_node.get()));
-    CollectLazySchedulerInputByAbstract(op_run_info, stub_node->ToAbstract());
+    auto abs = stub_node->TryGetAbstract();
+    if (abs != nullptr) {
+      CollectLazySchedulerInputByAbstract(op_run_info, abs);
+    } else {
+      auto val = stub_node->WaitValue();
+      if (val != nullptr && val->isa<tensor::Tensor>()) {
+        CollectLazySchedulerInput(op_run_info, val->cast<tensor::TensorPtr>());
+      }
+    }
     return;
   }
   if (value->isa<tensor::Tensor>()) {
@@ -1127,7 +1135,22 @@ void PyBoost::AppendLazySchedulerInputAbstract(abstract::AbstractBasePtrList *in
 
 void PyBoost::AppendLazySchedulerInputAbstract(abstract::AbstractBasePtrList *input_abs, const ValuePtr &value) {
   MS_EXCEPTION_IF_NULL(input_abs);
-  input_abs->push_back(value == nullptr ? nullptr : value->ToAbstract());
+  if (value == nullptr) {
+    input_abs->push_back(nullptr);
+    return;
+  }
+  if (value->isa<stub::StubNode>()) {
+    auto stub_node = value->cast<stub::StubNodePtr>();
+    auto abs = stub_node->TryGetAbstract();
+    if (abs != nullptr) {
+      input_abs->push_back(abs);
+    } else {
+      auto val = stub_node->WaitValue();
+      input_abs->push_back(val == nullptr ? nullptr : val->ToAbstract());
+    }
+    return;
+  }
+  input_abs->push_back(BuildLazySchedulerInputAbstract(value));
 }
 
 abstract::AbstractBasePtr PyBoost::BuildLazySchedulerInputAbstract(const tensor::TensorPtr &tensor) {
@@ -1135,7 +1158,36 @@ abstract::AbstractBasePtr PyBoost::BuildLazySchedulerInputAbstract(const tensor:
 }
 
 abstract::AbstractBasePtr PyBoost::BuildLazySchedulerInputAbstract(const ValuePtr &value) {
-  return value == nullptr ? nullptr : value->ToAbstract();
+  if (value == nullptr) {
+    return nullptr;
+  }
+  if (value->isa<stub::StubNode>()) {
+    auto stub_node = value->cast<stub::StubNodePtr>();
+    auto abs = stub_node->TryGetAbstract();
+    if (abs != nullptr) {
+      return abs;
+    }
+    auto val = stub_node->WaitValue();
+    return val == nullptr ? nullptr : val->ToAbstract();
+  }
+  if (value->isa<ValueSequence>()) {
+    const auto &seq = value->cast<ValueSequencePtr>();
+    const auto &elements = seq->value();
+    bool has_stub = std::any_of(elements.begin(), elements.end(),
+                                [](const ValuePtr &v) { return v != nullptr && v->isa<stub::StubNode>(); });
+    if (has_stub) {
+      abstract::AbstractBasePtrList abs_list;
+      abs_list.reserve(elements.size());
+      for (const auto &ele : elements) {
+        abs_list.push_back(BuildLazySchedulerInputAbstract(ele));
+      }
+      if (value->isa<ValueTuple>()) {
+        return std::make_shared<abstract::AbstractTuple>(abs_list);
+      }
+      return std::make_shared<abstract::AbstractList>(abs_list);
+    }
+  }
+  return value->ToAbstract();
 }
 
 void PyBoost::PrepareLazyOutputStubAbstracts(const PyboostOpRunInfoPtr &op_run_info,

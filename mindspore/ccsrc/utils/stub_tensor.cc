@@ -155,6 +155,11 @@ void StubNode::WaitPipeline() {
   }
 }
 
+AbstractBasePtr StubNode::TryGetAbstract() {
+  std::unique_lock<std::mutex> lock(mutex_);
+  return abstract_;
+}
+
 AbstractBasePtr StubNode::ToAbstract() {
   WaitPipeline();
   if (output_value_simple_info_ == nullptr) {
