@@ -447,13 +447,30 @@ bool LazySchedulerReplayHandle::CaptureBackendTask(const PyboostOpRunInfoPtr &op
   if (can_upgrade_frontend) {
     auto &entry = replay_queue_[capture_id];
     persistent_task->set_replay_stage(runtime::ReplayTaskStage::kDeviceTask);
-    entry.replay_task = persistent_task;
-    if (LazySchedulerReplayVerboseEnabled()) {
-      MS_LOG(INFO) << "[LazySchedulerReplay] upgrade replay entry to backend task"
-                   << ", op=" << entry.debug_name << ", capture_id=" << capture_id
-                   << ", replay_stage=" << static_cast<int>(runtime::ReplayTaskStage::kDeviceTask)
-                   << ", read_resources=" << dispatch_meta.read_resources.size()
-                   << ", write_resources=" << dispatch_meta.write_resources.size();
+    if (entry.replay_task != nullptr &&
+        entry.replay_task->replay_stage() == runtime::ReplayTaskStage::kDeviceTask) {
+      ReplayQueueEntry new_entry;
+      new_entry.capture_id = replay_queue_.size();
+      new_entry.debug_name = entry.debug_name;
+      new_entry.replay_task = persistent_task;
+      replay_queue_.push_back(new_entry);
+      if (LazySchedulerReplayVerboseEnabled()) {
+        MS_LOG(INFO) << "[LazySchedulerReplay] append additional backend task for op"
+                     << ", op=" << new_entry.debug_name << ", original_capture_id=" << capture_id
+                     << ", new_capture_id=" << new_entry.capture_id
+                     << ", replay_stage=" << static_cast<int>(runtime::ReplayTaskStage::kDeviceTask)
+                     << ", read_resources=" << dispatch_meta.read_resources.size()
+                     << ", write_resources=" << dispatch_meta.write_resources.size();
+      }
+    } else {
+      entry.replay_task = persistent_task;
+      if (LazySchedulerReplayVerboseEnabled()) {
+        MS_LOG(INFO) << "[LazySchedulerReplay] upgrade replay entry to backend task"
+                     << ", op=" << entry.debug_name << ", capture_id=" << capture_id
+                     << ", replay_stage=" << static_cast<int>(runtime::ReplayTaskStage::kDeviceTask)
+                     << ", read_resources=" << dispatch_meta.read_resources.size()
+                     << ", write_resources=" << dispatch_meta.write_resources.size();
+      }
     }
     return true;
   }
