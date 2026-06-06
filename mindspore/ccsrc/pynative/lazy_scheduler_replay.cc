@@ -17,6 +17,7 @@
 #include "pynative/lazy_scheduler_replay.h"
 
 #include <algorithm>
+#include <set>
 #include <utility>
 #include "frontend/jit/ps/parse/data_converter.h"
 #include "include/utils/tensor_utils.h"
@@ -686,9 +687,32 @@ bool LazySchedulerReplayHandle::ReplayCapturedQueue() {
   // replayed tasks can reacquire it if needed.
   GilReleaseWithCheck no_gil;
   runtime::Pipeline::Get().WaitAll();
+  for (const auto &entry : replay_queue_) {
+    ClearDeviceOpRunTaskEdges(entry.replay_task);
+  }
+  // Trace: count unique OpCompilerInfo pointers vs total DeviceOpRunTask count
+  if (LazySchedulerReplayVerboseEnabled()) {
+    std::set<void *> unique_oci;
+    size_t device_op_count = 0;
+    for (const auto &entry : replay_queue_) {
+      const auto backend_op_task = std::dynamic_pointer_cast<runtime::DeviceOpRunTask>(entry.replay_task);
+      if (backend_op_task != nullptr && backend_op_task->context() != nullptr) {
+        device_op_count++;
+        unique_oci.insert(backend_op_task->context()->op_compiler_info().get());
+      }
+    }
+    MS_LOG(INFO) << "[LazySchedulerReplay] ReplayCapturedQueue: device_op_tasks=" << device_op_count
+                 << " unique_op_compiler_infos=" << unique_oci.size()
+                 << " sharing_ratio=" << (unique_oci.empty() ? 0.0 : (double)device_op_count / unique_oci.size());
+  }
   static const bool need_sync = runtime::OpExecutor::NeedSync();
   auto &executor = runtime::OpExecutor::GetInstance();
   bool has_pending_backend_tasks = false;
+  // Track which OpCompilerInfo instances have pending (not-yet-executed) tasks.
+  // PrepareForReplay mutates shared edge data in OpCompilerInfo, so we must
+  // flush all pending tasks before preparing a new task that uses the same
+  // OpCompilerInfo, otherwise the earlier task reads corrupted edge pointers.
+  std::unordered_set<void *> pending_op_compiler_infos;
   for (const auto &entry : replay_queue_) {
     const auto &replay_task = entry.replay_task;
     if (replay_task == nullptr) {
@@ -720,19 +744,39 @@ bool LazySchedulerReplayHandle::ReplayCapturedQueue() {
           return false;
         }
         runnable_task->set_task_id(runtime::AsyncTask::MakeId());
-        if (!PrepareBackendReplayTask(runnable_task)) {
-          DisableBackendReplay("backend replay task table is inconsistent");
-          return false;
-        }
         if (need_sync && !executor.async_for_graph()) {
+          if (!PrepareBackendReplayTask(runnable_task)) {
+            DisableBackendReplay("backend replay task table is inconsistent");
+            return false;
+          }
           runnable_task->Run();
         } else {
+          // Check if this task's OpCompilerInfo has a pending async task.
+          // If so, flush before PrepareForReplay to avoid edge data corruption.
+          const auto backend_op_task = std::dynamic_pointer_cast<runtime::DeviceOpRunTask>(runnable_task);
+          void *oci_ptr = nullptr;
+          if (backend_op_task != nullptr && backend_op_task->context() != nullptr &&
+              backend_op_task->context()->op_compiler_info() != nullptr) {
+            oci_ptr = backend_op_task->context()->op_compiler_info().get();
+          }
+          if (oci_ptr != nullptr && pending_op_compiler_infos.count(oci_ptr) > 0) {
+            runtime::Pipeline::Get().WaitAll();
+            has_pending_backend_tasks = false;
+            pending_op_compiler_infos.clear();
+          }
+          if (!PrepareBackendReplayTask(runnable_task)) {
+            DisableBackendReplay("backend replay task table is inconsistent");
+            return false;
+          }
           runtime::ProfilerAnalyzer::GetInstance().RecordFlowData(runnable_task->task_id());
           if (!PushBackendReplayTask(runnable_task, &executor)) {
             DisableBackendReplay("backend replay task table is inconsistent");
             return false;
           }
           has_pending_backend_tasks = true;
+          if (oci_ptr != nullptr) {
+            pending_op_compiler_infos.insert(oci_ptr);
+          }
         }
         break;
       }
