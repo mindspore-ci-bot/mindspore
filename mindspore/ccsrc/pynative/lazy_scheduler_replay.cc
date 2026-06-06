@@ -191,6 +191,22 @@ bool PushBackendReplayTask(const std::shared_ptr<runtime::AsyncTask> &replay_tas
   executor->PushOpRunTask(backend_op_task);
   return true;
 }
+
+void ClearDeviceOpRunTaskEdges(const std::shared_ptr<runtime::AsyncTask> &replay_task) {
+  const auto backend_op_task = std::dynamic_pointer_cast<runtime::DeviceOpRunTask>(replay_task);
+  if (backend_op_task == nullptr || backend_op_task->context() == nullptr) {
+    return;
+  }
+  const auto &op_compiler_info = backend_op_task->context()->op_compiler_info();
+  if (op_compiler_info == nullptr || op_compiler_info->simple_graph_ == nullptr) {
+    return;
+  }
+  for (const auto &edge : op_compiler_info->simple_graph_->all_edges_) {
+    if (edge != nullptr && edge->type_ != pynative::EdgeType::kValueNodeEdge) {
+      edge->kernel_tensor_ = nullptr;
+    }
+  }
+}
 }  // namespace
 
 void LazySchedulerReplayHandle::BeginCapture(const py::tuple &static_args, const py::dict &static_kwargs) {
@@ -727,6 +743,9 @@ bool LazySchedulerReplayHandle::ReplayCapturedQueue() {
   }
   if (has_pending_backend_tasks) {
     runtime::Pipeline::Get().WaitAll();
+  }
+  for (const auto &entry : replay_queue_) {
+    ClearDeviceOpRunTaskEdges(entry.replay_task);
   }
   last_invalid_reason_.clear();
   return true;
