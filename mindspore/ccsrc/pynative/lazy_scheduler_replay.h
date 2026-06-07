@@ -75,6 +75,7 @@ class PYNATIVE_EXPORT LazySchedulerReplayHandle : public std::enable_shared_from
   bool ValidateReplayInputs();
   bool SetFallbackOutput(const py::object &output);
   bool ReplayCapturedQueue();
+  void ReleaseIntermediateDeviceMemory();
   void DisableBackendReplay(const std::string &reason);
   void DisableFrontendReplay(const std::string &reason);
   bool HasFrontendReplayEntries() const;

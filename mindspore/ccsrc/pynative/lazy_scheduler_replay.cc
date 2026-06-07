@@ -29,6 +29,7 @@
 #include "include/runtime/utils/runtime_conf/runtime_conf.h"
 #include "tools/profiler/profiler.h"
 #include "utils/ms_context.h"
+#include "ir/tensor.h"
 
 namespace mindspore::pynative {
 namespace {
@@ -294,6 +295,14 @@ void LazySchedulerReplayHandle::FinishCapture(const py::object &output) {
   }
   state_ = State::kCaptured;
   RefreshLastInvalidReason();
+  // Flush the async pipeline and release device memory held by intermediate
+  // output tensors. This ensures memory usage stays close to eager mode
+  // between capture() and the first replay().
+  {
+    GilReleaseWithCheck no_gil;
+    runtime::Pipeline::Get().WaitAll();
+    ReleaseIntermediateDeviceMemory();
+  }
   if (LazySchedulerReplayVerboseEnabled()) {
     MS_LOG(INFO) << "[LazySchedulerReplay] finish capture done"
                  << ", state=" << static_cast<int>(state_) << ", replay_queue_entries=" << replay_queue_.size()
@@ -690,6 +699,10 @@ bool LazySchedulerReplayHandle::ReplayCapturedQueue() {
   for (const auto &entry : replay_queue_) {
     ClearDeviceOpRunTaskEdges(entry.replay_task);
   }
+  // Release device memory of intermediate tensors from the previous execution
+  // (capture or prior replay). This ensures replay does not hold onto memory
+  // that eager mode would have freed, keeping peak usage close to eager.
+  ReleaseIntermediateDeviceMemory();
   // Trace: count unique OpCompilerInfo pointers vs total DeviceOpRunTask count
   if (LazySchedulerReplayVerboseEnabled()) {
     std::set<void *> unique_oci;
@@ -791,8 +804,77 @@ bool LazySchedulerReplayHandle::ReplayCapturedQueue() {
   for (const auto &entry : replay_queue_) {
     ClearDeviceOpRunTaskEdges(entry.replay_task);
   }
+  // Release device memory of intermediate tensors allocated during this replay.
+  // This keeps memory usage close to eager mode between replays.
+  ReleaseIntermediateDeviceMemory();
   last_invalid_reason_.clear();
   return true;
+}
+
+void LazySchedulerReplayHandle::ReleaseIntermediateDeviceMemory() {
+  // Collect device addresses that belong to the final user-visible output.
+  // These must NOT be freed because the user may read them directly.
+  std::unordered_set<const void *> final_output_addresses;
+  for (const auto &stub : captured_output_stubs_) {
+    if (stub == nullptr) {
+      continue;
+    }
+    auto value = stub->WaitValue();
+    if (value == nullptr) {
+      continue;
+    }
+    std::vector<tensor::TensorPtr> output_tensors;
+    tensor::FlattenOutputs(value, &output_tensors);
+    for (const auto &t : output_tensors) {
+      if (t == nullptr) {
+        continue;
+      }
+      auto addr = t->device_address();
+      if (addr != nullptr) {
+        final_output_addresses.insert(addr.get());
+      }
+    }
+  }
+
+  // Also protect user-provided static input tensors from being freed.
+  // These are referenced via expanded_input_values in the first tasks,
+  // but since we only clear output_tensors, inputs are safe by default.
+
+  // Release device memory of intermediate output tensors in DeviceOpRunTasks.
+  size_t released_count = 0;
+  for (const auto &entry : replay_queue_) {
+    if (entry.replay_task == nullptr) {
+      continue;
+    }
+    const auto backend_op_task = std::dynamic_pointer_cast<runtime::DeviceOpRunTask>(entry.replay_task);
+    if (backend_op_task == nullptr || backend_op_task->context() == nullptr) {
+      continue;
+    }
+    const auto &op_run_info = backend_op_task->context()->op_run_info();
+    if (op_run_info == nullptr) {
+      continue;
+    }
+    auto &output_tensors = op_run_info->base_op_run_info.output_tensors;
+    for (const auto &tensor : output_tensors) {
+      if (tensor == nullptr) {
+        continue;
+      }
+      auto device_address = tensor->device_address();
+      if (device_address == nullptr || device_address->GetPtr() == nullptr) {
+        continue;
+      }
+      // Skip final output tensors that the user holds references to.
+      if (final_output_addresses.count(device_address.get()) > 0) {
+        continue;
+      }
+      device_address->ClearDeviceMemory();
+      ++released_count;
+    }
+  }
+  if (LazySchedulerReplayVerboseEnabled() && released_count > 0) {
+    MS_LOG(INFO) << "[LazySchedulerReplay] Released device memory for " << released_count
+                 << " intermediate output tensors";
+  }
 }
 
 void LazySchedulerReplayHandle::DisableBackendReplay(const std::string &reason) {
