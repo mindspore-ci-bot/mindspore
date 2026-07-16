@@ -180,7 +180,7 @@ struct PyBoost {
   static FrontendOpRunInfoPtr Init(const PrimitivePtr &prim);
   template <typename... OutputArgs, typename... InputArgs>
   static void PrepareLazySchedulerNode(const PyboostOpRunInfoPtr &op_run_info,
-                                       const std::tuple<OutputArgs...> &output_stubs, const InputArgs &... inputs) {
+                                       const std::tuple<OutputArgs...> &output_stubs, const InputArgs &...inputs) {
     if (op_run_info == nullptr) {
       return;
     }
@@ -193,9 +193,12 @@ struct PyBoost {
     (CollectLazySchedulerInput(op_run_info, inputs), ...);
     (AppendLazySchedulerInputAbstract(&input_abs, inputs), ...);
     std::vector<stub::StubNodePtr> output_stub_nodes;
-    std::apply([&op_run_info, &output_stub_nodes](const auto &... stub_node) {
-      (CollectLazyOutputStub(op_run_info, stub_node, &output_stub_nodes), ...);
-    }, output_stubs);
+    std::apply(
+      [&op_run_info, &output_stub_nodes](const auto &...stub_node) {
+        (CollectLazyOutputStub(op_run_info, stub_node, &output_stub_nodes), ...);
+      },
+      output_stubs);
+    op_run_info->lazy_output_stubs = output_stub_nodes;
     op_run_info->lazy_output_stub_count = output_stub_nodes.size();
     PrepareLazyOutputStubAbstracts(op_run_info, output_stub_nodes, input_abs);
     pynative_executor->PrepareLazySchedulerNode(op_run_info);
@@ -313,7 +316,8 @@ struct PyBoost {
     }
   }
   template <typename T>
-  static void AppendLazySchedulerInputAbstract(abstract::AbstractBasePtrList *input_abs, const std::optional<T> &input) {
+  static void AppendLazySchedulerInputAbstract(abstract::AbstractBasePtrList *input_abs,
+                                               const std::optional<T> &input) {
     MS_EXCEPTION_IF_NULL(input_abs);
     input_abs->push_back(input.has_value() ? BuildLazySchedulerInputAbstract(input.value()) : kNone->ToAbstract());
   }
@@ -328,7 +332,8 @@ struct PyBoost {
     input_abs->push_back(std::make_shared<abstract::AbstractTuple>(sequence_abs));
   }
   template <typename T>
-  static void AppendLazySchedulerInputAbstract(abstract::AbstractBasePtrList *input_abs, const std::shared_ptr<T> &input) {
+  static void AppendLazySchedulerInputAbstract(abstract::AbstractBasePtrList *input_abs,
+                                               const std::shared_ptr<T> &input) {
     MS_EXCEPTION_IF_NULL(input_abs);
     input_abs->push_back(BuildLazySchedulerInputAbstract(input));
   }

@@ -54,6 +54,9 @@ class COMMON_EXPORT StubNode : public Value {
 
   virtual bool SetAbstract(const AbstractBasePtr &abs);
   virtual void SetValue(const ValuePtr &val);
+  // Release a completed asynchronous value while retaining the reusable stub
+  // descriptor. A later replay may populate the same stub again.
+  void ClearValue();
   virtual void SetException(const std::exception_ptr &e_ptr);
 
   ValuePtr WaitValue();

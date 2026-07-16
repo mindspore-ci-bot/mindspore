@@ -49,11 +49,16 @@ mindspore::tensor::TensorPtr reshape_impl(const mindspore::tensor::TensorPtr &in
     kernel::pyboost::PyBoostUtils::CreateOutputTensor(device_context, input, storage_info, &outputs);
 
     // Async
-    kernel::pyboost::PyBoostUtils::DispatchRun(std::make_shared<runtime::PyBoostDeviceTask>([input, device_context]() {
-      MS_LOG(DEBUG) << "View device task Reshape start";
-      kernel::pyboost::PyBoostUtils::MallocOpInputsForView(device_context, input);
-      MS_LOG(DEBUG) << "View device task Reshape end";
-    }));
+    static const auto reshape_prim = std::make_shared<Primitive>("Reshape");
+    auto dispatch_meta = kernel::pyboost::PyBoostUtils::BuildDispatchMeta(
+      reshape_prim, {input, MakeValue(shape)}, outputs, device_context, cur_stream_id, [](size_t) {});
+    kernel::pyboost::PyBoostUtils::DispatchRun(std::make_shared<runtime::PyBoostDeviceTask>(
+      [input, device_context]() {
+        MS_LOG(DEBUG) << "View device task Reshape start";
+        kernel::pyboost::PyBoostUtils::MallocOpInputsForView(device_context, input);
+        MS_LOG(DEBUG) << "View device task Reshape end";
+      },
+      std::move(dispatch_meta)));
 
     static auto reshape_grad_func = AutoGradFactory::Get().ops_auto_grad_registers().ReshapeGradFuncObj;
     reshape_grad_func(outputs[0], input, shape);

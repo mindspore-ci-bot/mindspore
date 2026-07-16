@@ -23,6 +23,7 @@
 #include <future>
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <unordered_set>
 
 #include "include/utils/stream_util.h"
@@ -75,8 +76,8 @@ class PYNATIVE_UTILS_EXPORT DeviceOpTask : public AsyncTask {
 class PYNATIVE_UTILS_EXPORT DeviceOpRunTask : public DeviceOpTask {
  public:
   DeviceOpRunTask(std::shared_ptr<OpTaskContext> context,
-                  std::function<void(const std::shared_ptr<OpTaskContext> &context)> run_func,
-                  bool persistent = false, bool manage_compiler_status = true);
+                  std::function<void(const std::shared_ptr<OpTaskContext> &context)> run_func, bool persistent = false,
+                  bool manage_compiler_status = true);
   ~DeviceOpRunTask() override;
   void Run() override;
   std::shared_ptr<DeviceOpRunTask> ClonePersistent() const;
@@ -99,16 +100,29 @@ class PYNATIVE_UTILS_EXPORT DeviceOpRunTask : public DeviceOpTask {
 
 class PYNATIVE_UTILS_EXPORT PyBoostDeviceTask : public AsyncTask {
  public:
+  struct TensorMetadata {
+    uint64_t resource_id{0};
+    ShapeVector shape{};
+    std::string dtype{};
+    std::weak_ptr<tensor::Tensor> tensor{};
+  };
+
   struct PyBoostDispatchMeta {
+    std::string op_name{};
     bool is_mint_api{false};
     bool backend_replay_supported{false};
     bool has_side_effect{true};
     bool has_inplace_or_view{true};
+    bool is_inplace{false};
+    bool is_view{false};
     bool has_unknown_risk{true};
+    bool shape_value_dependent{true};
     bool has_valid_resources{false};
     size_t default_stream_id{kDefaultStreamIndex};
     std::unordered_set<uint64_t> read_resources{};
     std::unordered_set<uint64_t> write_resources{};
+    std::vector<TensorMetadata> input_tensors{};
+    std::vector<TensorMetadata> output_tensors{};
     std::function<void(size_t)> set_stream_id_func{nullptr};
     std::function<size_t()> current_stream_id_func{nullptr};
     std::function<bool(size_t *)> create_stream_func{nullptr};

@@ -14,6 +14,11 @@
  * limitations under the License.
  */
 #include "include/utils/stub_tensor.h"
+
+#include <memory>
+#include <utility>
+#include <vector>
+
 #include "utils/ms_exception.h"
 #include "include/utils/convert_utils_py.h"
 #include "utils/convert_utils.h"
@@ -95,6 +100,12 @@ void StubNode::SetValue(const ValuePtr &val) {
   std::unique_lock<std::mutex> lock(mutex_);
   value_ = val;
   cond_var_.notify_all();
+}
+
+void StubNode::ClearValue() {
+  std::unique_lock<std::mutex> lock(mutex_);
+  value_ = nullptr;
+  e_ptr_ = nullptr;
 }
 
 void StubNode::SetException(const std::exception_ptr &e_ptr) {

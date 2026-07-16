@@ -1001,11 +1001,10 @@ ShapeVector NormalizeLazyInputShape(const ShapeVector &shape) {
   return normalized_shape;
 }
 
-std::string NormalizeLazyInputDtype(const TypePtr &dtype) {
-  return dtype == nullptr ? "Unknown" : dtype->ToString();
-}
+std::string NormalizeLazyInputDtype(const TypePtr &dtype) { return dtype == nullptr ? "Unknown" : dtype->ToString(); }
 
-void FlattenLazySchedulerOutputAbstract(const AbstractBasePtr &output_abs, std::vector<AbstractBasePtr> *flat_output_abs) {
+void FlattenLazySchedulerOutputAbstract(const AbstractBasePtr &output_abs,
+                                        std::vector<AbstractBasePtr> *flat_output_abs) {
   MS_EXCEPTION_IF_NULL(flat_output_abs);
   if (output_abs == nullptr) {
     return;
@@ -1034,8 +1033,10 @@ void PyBoost::ResetLazySchedulerMetadata(const PyboostOpRunInfoPtr &op_run_info)
   op_run_info->lazy_input_dtypes.clear();
   op_run_info->lazy_external_input_shapes.clear();
   op_run_info->lazy_external_input_dtypes.clear();
+  op_run_info->lazy_direct_input_tensors.clear();
   op_run_info->lazy_input_stub_ids.clear();
   op_run_info->lazy_output_stub_ids.clear();
+  op_run_info->lazy_output_stubs.clear();
   op_run_info->lazy_primitive_attr_signature.clear();
   op_run_info->lazy_cpu_us = 0.0;
   op_run_info->lazy_npu_us = 0.0;
@@ -1055,9 +1056,11 @@ void PyBoost::CollectLazySchedulerInput(const PyboostOpRunInfoPtr &op_run_info, 
   op_run_info->lazy_input_dtypes.push_back(normalized_dtype);
   op_run_info->lazy_external_input_shapes.push_back(normalized_shape);
   op_run_info->lazy_external_input_dtypes.push_back(normalized_dtype);
+  op_run_info->lazy_direct_input_tensors.push_back(tensor);
 }
 
-void PyBoost::CollectLazySchedulerInputByAbstract(const PyboostOpRunInfoPtr &op_run_info, const AbstractBasePtr &input_abs) {
+void PyBoost::CollectLazySchedulerInputByAbstract(const PyboostOpRunInfoPtr &op_run_info,
+                                                  const AbstractBasePtr &input_abs) {
   if (op_run_info == nullptr || input_abs == nullptr) {
     return;
   }
@@ -1128,7 +1131,8 @@ void PyBoost::CollectLazySchedulerInput(const PyboostOpRunInfoPtr &op_run_info, 
   }
 }
 
-void PyBoost::AppendLazySchedulerInputAbstract(abstract::AbstractBasePtrList *input_abs, const tensor::TensorPtr &tensor) {
+void PyBoost::AppendLazySchedulerInputAbstract(abstract::AbstractBasePtrList *input_abs,
+                                               const tensor::TensorPtr &tensor) {
   MS_EXCEPTION_IF_NULL(input_abs);
   input_abs->push_back(tensor == nullptr ? nullptr : tensor->ToAbstract());
 }
@@ -1196,7 +1200,9 @@ void PyBoost::PrepareLazyOutputStubAbstracts(const PyboostOpRunInfoPtr &op_run_i
   if (op_run_info == nullptr || op_run_info->op_prim == nullptr || output_stub_nodes.empty()) {
     return;
   }
-  if (std::any_of(input_abs.begin(), input_abs.end(), [](const auto &abs) { return abs == nullptr; })) {
+  const auto has_null_abstract =
+    std::any_of(input_abs.begin(), input_abs.end(), [](const auto &abs) { return abs == nullptr; });
+  if (has_null_abstract) {
     return;
   }
 

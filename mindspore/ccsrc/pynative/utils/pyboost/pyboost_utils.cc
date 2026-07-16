@@ -15,6 +15,7 @@
  */
 
 #include "include/pynative/utils/pyboost/pyboost_utils.h"
+#include <cctype>
 #include <string>
 #include <memory>
 #include <vector>
@@ -36,6 +37,7 @@
 #include "ops/ops_frontend_func_impl.h"
 #include "ops/infer_info/infer_info_utils.h"
 #include "ops/op_def.h"
+#include "ops/op_def_utils.h"
 #include "include/pynative/utils/runtime/op_executor.h"
 #include "include/runtime/pipeline/pipeline.h"
 #include "pybind_api/gil_scoped_long_running.h"
@@ -105,12 +107,96 @@ void CollectValueResourceIds(const ValuePtr &value, std::unordered_set<uint64_t>
   }
 }
 
+void CollectTensorMetadata(const ValuePtr &value, std::vector<runtime::PyBoostDeviceTask::TensorMetadata> *metadata) {
+  MS_EXCEPTION_IF_NULL(metadata);
+  if (value == nullptr) {
+    return;
+  }
+  const auto &materialized = value;
+  if (materialized == nullptr) {
+    return;
+  }
+  if (materialized->isa<tensor::Tensor>()) {
+    const auto &tensor = materialized->cast<tensor::TensorPtr>();
+    MS_EXCEPTION_IF_NULL(tensor);
+    runtime::PyBoostDeviceTask::TensorMetadata item;
+    item.resource_id = static_cast<uint64_t>(tensor->id());
+    item.shape = tensor->shape();
+    item.dtype = tensor->Dtype() == nullptr ? "Unknown" : tensor->Dtype()->ToString();
+    item.tensor = tensor;
+    metadata->push_back(std::move(item));
+    return;
+  }
+  if (materialized->isa<ValueSequence>()) {
+    const auto &sequence = materialized->cast<ValueSequencePtr>();
+    MS_EXCEPTION_IF_NULL(sequence);
+    for (const auto &item : sequence->value()) {
+      CollectTensorMetadata(item, metadata);
+    }
+    return;
+  }
+  if (materialized->isa<ValueDictionary>()) {
+    const auto &dictionary = materialized->cast<ValueDictionaryPtr>();
+    MS_EXCEPTION_IF_NULL(dictionary);
+    for (const auto &item : dictionary->value()) {
+      CollectTensorMetadata(item.second, metadata);
+    }
+  }
+}
+
 constexpr size_t kInferCacheMaxSize = 4096;
 constexpr size_t kInferCacheEvictSize = 1024;
 std::unordered_map<std::string, AbstractBasePtr> g_mint_infer_cache;
 std::deque<std::string> g_mint_infer_cache_order;
 std::shared_mutex g_mint_infer_cache_mutex;
 thread_local std::vector<PyBoostUtils::ReplayDispatchContext> g_replay_dispatch_context_stack;
+
+bool ContainsTensor(const ValuePtr &value) {
+  if (value == nullptr) {
+    return false;
+  }
+  if (value->isa<tensor::Tensor>()) {
+    return true;
+  }
+  if (value->isa<ValueSequence>()) {
+    const auto &sequence = value->cast<ValueSequencePtr>();
+    return sequence != nullptr && std::any_of(sequence->value().begin(), sequence->value().end(), ContainsTensor);
+  }
+  if (value->isa<ValueDictionary>()) {
+    const auto &dictionary = value->cast<ValueDictionaryPtr>();
+    return dictionary != nullptr && std::any_of(dictionary->value().begin(), dictionary->value().end(),
+                                                [](const auto &item) { return ContainsTensor(item.second); });
+  }
+  return false;
+}
+
+bool IsValueDependentOutputShape(const PrimitivePtr &prim, const std::vector<ValuePtr> &input_values) {
+  if (prim == nullptr) {
+    return true;
+  }
+  if (ops::GetOpDef(prim->name()) == nullptr && !abstract::GetPrimitiveInferImpl(prim).has_value()) {
+    // Without registered inference metadata, a concrete observation cannot
+    // prove that output shape is independent of tensor values.
+    return true;
+  }
+  auto name = prim->name();
+  std::transform(name.begin(), name.end(), name.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  static const std::vector<std::string> value_dependent_ops = {
+    "unique", "nonzero", "maskedselect", "bincount", "listdiff", "segment", "ragged", "dynamicbroadcastgradient"};
+  if (std::any_of(value_dependent_ops.begin(), value_dependent_ops.end(),
+                  [&name](const auto &token) { return name.find(token) != std::string::npos; })) {
+    return true;
+  }
+  const auto value_depend_indices = ops::GetInputDependValueList(prim);
+  return std::any_of(value_depend_indices.begin(), value_depend_indices.end(), [&input_values](int64_t index) {
+    if (index < 0) {
+      return std::any_of(input_values.begin(), input_values.end(), ContainsTensor);
+    }
+    const auto input_index = static_cast<size_t>(index);
+    return input_index < input_values.size() && ContainsTensor(input_values[input_index]);
+  });
+}
 
 void CollectWriteResourcesForSpecialMintOp(const std::vector<ValuePtr> &input_values,
                                            std::unordered_set<uint64_t> *write_resources) {
@@ -675,17 +761,22 @@ runtime::PyBoostDeviceTask::PyBoostDispatchMeta PyBoostUtils::BuildDispatchMeta(
   const device::DeviceContext *device_context, size_t default_stream_id,
   const std::function<void(size_t)> &set_stream_id_func) {
   runtime::PyBoostDeviceTask::PyBoostDispatchMeta meta;
+  meta.op_name = prim == nullptr ? "Unknown" : prim->name();
+  meta.shape_value_dependent = IsValueDependentOutputShape(prim, input_values);
   meta.set_stream_id_func = set_stream_id_func;
   meta.default_stream_id = default_stream_id;
   meta.is_mint_api = pynative::PyNativeExecutor::IsCurrentPyBoostMintApi();
   if (prim != nullptr) {
     meta.has_side_effect = prim->HasAttr(GRAPH_FLAG_SIDE_EFFECT_MEM) || prim->HasAttr(GRAPH_FLAG_SIDE_EFFECT_IO) ||
                            prim->HasAttr(GRAPH_FLAG_SIDE_EFFECT_HIDDEN);
-    meta.has_inplace_or_view = prim->inplace_prim() || prim->graph_view_prim();
+    meta.is_inplace = prim->inplace_prim();
+    meta.is_view = prim->graph_view_prim();
+    meta.has_inplace_or_view = meta.is_inplace || meta.is_view;
   }
 
   for (const auto &input_value : input_values) {
     CollectValueResourceIds(input_value, &meta.read_resources);
+    CollectTensorMetadata(input_value, &meta.input_tensors);
   }
   if (meta.has_side_effect || meta.has_inplace_or_view) {
     CollectWriteResourcesForSpecialMintOp(input_values, &meta.write_resources);
@@ -693,17 +784,26 @@ runtime::PyBoostDeviceTask::PyBoostDispatchMeta PyBoostUtils::BuildDispatchMeta(
   for (const auto &output : outputs) {
     if (output != nullptr) {
       meta.write_resources.insert(static_cast<uint64_t>(output->id()));
+      runtime::PyBoostDeviceTask::TensorMetadata item;
+      item.resource_id = static_cast<uint64_t>(output->id());
+      item.shape = output->shape();
+      item.dtype = output->Dtype() == nullptr ? "Unknown" : output->Dtype()->ToString();
+      item.tensor = output;
+      meta.output_tensors.push_back(std::move(item));
     }
   }
   meta.has_valid_resources = !meta.read_resources.empty() || !meta.write_resources.empty();
   meta.has_unknown_risk = !meta.has_valid_resources;
-  meta.backend_replay_supported = meta.has_valid_resources && !meta.has_unknown_risk && meta.set_stream_id_func != nullptr;
+  meta.backend_replay_supported =
+    meta.has_valid_resources && !meta.has_unknown_risk && meta.set_stream_id_func != nullptr;
   if (!meta.is_mint_api && meta.backend_replay_supported && !g_replay_dispatch_context_stack.empty()) {
     meta.is_mint_api = true;
   }
 
   if (device_context != nullptr && device_context->device_res_manager_ != nullptr) {
-    meta.current_stream_id_func = [device_context]() { return device_context->device_res_manager_->GetCurrentStreamId(); };
+    meta.current_stream_id_func = [device_context]() {
+      return device_context->device_res_manager_->GetCurrentStreamId();
+    };
     meta.create_stream_func = [device_context](size_t *stream_id) {
       if (stream_id == nullptr) {
         return false;
@@ -769,17 +869,15 @@ void PyBoostUtils::MaybeAttachDispatchMetaFromContext(const std::shared_ptr<runt
   }
   runtime::PyBoostDeviceTask::PyBoostDispatchMeta dispatch_meta;
   if (context.op != nullptr) {
-    dispatch_meta =
-      BuildDispatchMeta(context.op->primitive(), context.input_values, context.op->outputs(), context.op->device_context(),
-                        context.op->stream_id(),
-                        [op = context.op](size_t stream_id) { op->set_stream_id(stream_id); });
+    dispatch_meta = BuildDispatchMeta(context.op->primitive(), context.input_values, context.op->outputs(),
+                                      context.op->device_context(), context.op->stream_id(),
+                                      [op = context.op](size_t stream_id) { op->set_stream_id(stream_id); });
     MaybeAttachCommReplayPreparation(context.op, &dispatch_meta);
     task->set_dispatch_meta(std::move(dispatch_meta));
     if (LazySchedulerReplayVerboseEnabled()) {
       const auto &attached_meta = task->dispatch_meta();
       MS_LOG(INFO) << "[LazySchedulerReplay] attach backend dispatch meta from op context"
-                   << ", op=" << context.op->primitive()->name()
-                   << ", inputs=" << context.input_values.size()
+                   << ", op=" << context.op->primitive()->name() << ", inputs=" << context.input_values.size()
                    << ", outputs=" << context.op->outputs().size()
                    << ", backend_replay_supported=" << attached_meta.backend_replay_supported
                    << ", has_side_effect=" << attached_meta.has_side_effect
@@ -803,8 +901,7 @@ void PyBoostUtils::MaybeAttachDispatchMetaFromContext(const std::shared_ptr<runt
     const auto &attached_meta = task->dispatch_meta();
     MS_LOG(INFO) << "[LazySchedulerReplay] attach backend dispatch meta from primitive context"
                  << ", op=" << (context.primitive == nullptr ? std::string("null") : context.primitive->name())
-                 << ", inputs=" << context.input_values.size()
-                 << ", outputs=" << context.outputs.size()
+                 << ", inputs=" << context.input_values.size() << ", outputs=" << context.outputs.size()
                  << ", backend_replay_supported=" << attached_meta.backend_replay_supported
                  << ", has_side_effect=" << attached_meta.has_side_effect
                  << ", has_inplace_or_view=" << attached_meta.has_inplace_or_view

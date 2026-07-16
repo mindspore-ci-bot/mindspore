@@ -180,8 +180,10 @@ struct PyboostOpRunInfo {
   std::vector<std::string> lazy_input_dtypes{};
   std::vector<ShapeVector> lazy_external_input_shapes{};
   std::vector<std::string> lazy_external_input_dtypes{};
+  std::vector<std::weak_ptr<tensor::Tensor>> lazy_direct_input_tensors{};
   std::unordered_set<uint64_t> lazy_input_stub_ids{};
   std::unordered_set<uint64_t> lazy_output_stub_ids{};
+  std::vector<stub::StubNodePtr> lazy_output_stubs{};
   std::string lazy_primitive_attr_signature{};
   double lazy_cpu_us{0.0};
   double lazy_npu_us{0.0};
