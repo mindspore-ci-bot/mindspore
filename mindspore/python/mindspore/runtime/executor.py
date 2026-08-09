@@ -14,7 +14,9 @@
 # ============================================================================
 
 """Executor manager interfaces."""
+from collections import OrderedDict
 import inspect
+import time
 from mindspore._c_expression import RuntimeConf, PyNativeExecutor_
 from mindspore.runtime.thread_bind_core import _get_cpu_affinity_strategy, _validate_affinity_cpu_list, \
     _validate_module_cpu_index, _adapt_to_dict
@@ -22,6 +24,43 @@ from mindspore._checkparam import args_type_check
 from mindspore import _checkparam as Validator
 from mindspore import log as logger
 
+
+
+_LAZY_SCHEDULER_PLAN_CACHE_LIMIT = 4
+
+
+def _lazy_scheduler_value_signature(value):
+    """Build a hashable, identity-safe signature for an explicit replay input."""
+    if hasattr(value, "shape") and hasattr(value, "dtype"):
+        try:
+            shape = tuple(value.shape)
+        except TypeError:
+            shape = str(value.shape)
+        return ("tensor", id(value), shape, str(value.dtype))
+    if isinstance(value, dict):
+        items = ((_lazy_scheduler_value_signature(key), _lazy_scheduler_value_signature(item))
+                 for key, item in value.items())
+        return ("dict", tuple(sorted(items, key=lambda item: repr(item[0]))))
+    if isinstance(value, (tuple, list)):
+        return (type(value).__name__, tuple(_lazy_scheduler_value_signature(item) for item in value))
+    if isinstance(value, (str, bytes, int, float, bool, type(None))):
+        return (type(value).__name__, value)
+    return (type(value).__module__, type(value).__qualname__, id(value))
+
+
+def _lazy_scheduler_callable_scope_key(workload):
+    """Build a process-local scope key that distinguishes explicit workloads."""
+    target = getattr(workload, "__func__", workload)
+    owner = getattr(workload, "__self__", None)
+    code = getattr(target, "__code__", None)
+    module = getattr(target, "__module__", type(workload).__module__)
+    qualname = getattr(target, "__qualname__", type(workload).__qualname__)
+    if code is None:
+        location = f"{module}:{qualname}"
+    else:
+        location = f"{code.co_filename}:{code.co_firstlineno}:{qualname}"
+    identity = f"{id(target)}" if owner is None else f"{id(target)}:{id(owner)}"
+    return f"explicit:{location}:{identity}"
 
 
 class _DispatchOptimizationCtx:
@@ -76,6 +115,19 @@ class _LazySchedulerCtx:
         self._captured_args = ()
         self._captured_kwargs = {}
         self._captured_output = None
+        self._plan_cache = OrderedDict()
+        self._scope_key_hint = None
+        self._timing_counters = {
+            "cache_lookup_ns": 0,
+            "cache_lookup_calls": 0,
+            "cache_hits": 0,
+            "cache_misses": 0,
+            "initial_capture_ns": 0,
+            "initial_capture_calls": 0,
+            "fallback_calls": 0,
+            "replanning_ns": 0,
+            "replanning_calls": 0,
+        }
         self._replay_handle = PyNativeExecutor_.get_instance().create_lazy_scheduler_replay_handle()
 
     def __enter__(self):
@@ -85,7 +137,7 @@ class _LazySchedulerCtx:
             runtime_conf.get_pynative_lazy_scheduler_window_size(),
             runtime_conf.get_pynative_lazy_scheduler_verbose(),
         )
-        self._scope_key = _build_lazy_scheduler_scope_key()
+        self._scope_key = self._scope_key_hint or _build_lazy_scheduler_scope_key()
         runtime_conf.set_pynative_lazy_scheduler_enabled(True)
         runtime_conf.set_pynative_lazy_scheduler_window_size(self._window_size)
         runtime_conf.set_pynative_lazy_scheduler_verbose(self._verbose)
@@ -106,68 +158,229 @@ class _LazySchedulerCtx:
             self._scope_key = ""
         return False
 
-    def capture(self, workload, *static_args, **static_kwargs):
-        """Capture a replayable lazy-scheduler queue for one callable invocation."""
+    @staticmethod
+    def _plan_cache_key(workload, static_args, static_kwargs):
+        return (
+            id(workload),
+            _lazy_scheduler_value_signature(static_args),
+            _lazy_scheduler_value_signature(static_kwargs),
+        )
+
+    def _store_active_plan(self, cache_key):
+        plan = {
+            "workload": self._captured_workload,
+            "args": self._captured_args,
+            "kwargs": self._captured_kwargs,
+            "output": self._captured_output,
+            "handle": self._replay_handle,
+        }
+        self._plan_cache.pop(cache_key, None)
+        self._plan_cache[cache_key] = plan
+        while len(self._plan_cache) > _LAZY_SCHEDULER_PLAN_CACHE_LIMIT:
+            self._plan_cache.popitem(last=False)
+
+    def _activate_plan(self, plan):
+        self._captured_workload = plan["workload"]
+        self._captured_args = plan["args"]
+        self._captured_kwargs = plan["kwargs"]
+        self._captured_output = plan["output"]
+        self._replay_handle = plan["handle"]
+
+    def _capture_plan(self, workload, static_args, static_kwargs, cache_key, strict, is_replanning):
+        """Execute once under capture, resolve replay levels, and cache the resulting plan."""
         if not callable(workload):
             raise TypeError(
                 f"For 'lazy_scheduler.capture', 'workload' should be callable, but got {type(workload)}."
             )
         self._captured_workload = workload
         self._captured_args = static_args
-        self._captured_kwargs = static_kwargs
+        self._captured_kwargs = dict(static_kwargs)
         self._captured_output = None
-        self._replay_handle.begin_capture(static_args, static_kwargs)
+        self._replay_handle = PyNativeExecutor_.get_instance().create_lazy_scheduler_replay_handle()
+        capture_start = time.perf_counter_ns()
+        capture_started = False
         try:
-            with self:
-                output = workload(*static_args, **static_kwargs)
-        except Exception:
-            self._replay_handle.cancel_capture()
+            self._replay_handle.begin_capture(static_args, static_kwargs)
+            capture_started = True
+            self._scope_key_hint = _lazy_scheduler_callable_scope_key(workload)
+            try:
+                with self:
+                    output = workload(*static_args, **static_kwargs)
+            finally:
+                self._scope_key_hint = None
+            self._captured_output = output
+            self._replay_handle.finish_capture(output)
+            capture_started = False
+        except BaseException:
+            if capture_started:
+                try:
+                    self._replay_handle.cancel_capture()
+                except BaseException as cancel_error:  # pylint: disable=broad-except
+                    logger.warning("LazyScheduler failed to clean up an interrupted capture: %s", cancel_error)
             raise
-        self._captured_output = output
-        self._replay_handle.finish_capture(output)
+        capture_ns = time.perf_counter_ns() - capture_start
+        if not is_replanning:
+            self._timing_counters["initial_capture_ns"] += capture_ns
+            self._timing_counters["initial_capture_calls"] += 1
         if self._replay_handle.requires_backend_replay() and not self._replay_handle.is_replayable():
             reason = self._replay_handle.last_invalid_reason()
-            raise RuntimeError(
-                "LazyScheduler explicit capture requires a reusable Ascend backend replay queue"
-                + (f": {reason}" if reason else ".")
-            )
+            if strict:
+                raise RuntimeError(
+                    "LazyScheduler explicit capture requires a reusable Ascend backend replay queue"
+                    + (f": {reason}" if reason else ".")
+                )
+            return self._captured_output
         if self._verbose and not self._replay_handle.is_replayable():
             reason = self._replay_handle.last_invalid_reason()
             if reason:
                 logger.info("LazyScheduler explicit capture finished without replay support: %s", reason)
+        if self._replay_handle.is_replayable():
+            self._store_active_plan(cache_key)
         return self._captured_output
 
-    def replay(self):
-        """Replay a captured lazy-scheduler queue or fall back to normal Python execution."""
+    def capture(self, workload, *static_args, **static_kwargs):
+        """Capture a replayable lazy-scheduler queue for one callable invocation."""
+        cache_key = self._plan_cache_key(workload, static_args, static_kwargs)
+        return self._capture_plan(workload, static_args, static_kwargs, cache_key, strict=True, is_replanning=False)
+
+    def _lookup_plan(self, workload, static_args, static_kwargs):
+        lookup_start = time.perf_counter_ns()
+        cache_key = self._plan_cache_key(workload, static_args, static_kwargs)
+        plan = self._plan_cache.get(cache_key)
+        if plan is not None:
+            self._plan_cache.move_to_end(cache_key)
+        self._timing_counters["cache_lookup_ns"] += time.perf_counter_ns() - lookup_start
+        self._timing_counters["cache_lookup_calls"] += 1
+        if plan is None:
+            self._timing_counters["cache_misses"] += 1
+        else:
+            self._timing_counters["cache_hits"] += 1
+        return cache_key, plan
+
+    def _replan(self, cache_key, static_args, static_kwargs, reason):
+        """Use the eager capture execution as fallback and install its newly resolved plan."""
+        PyNativeExecutor_.get_instance().sync()
+        replanning_start = time.perf_counter_ns()
+        self._timing_counters["fallback_calls"] += 1
+        self._timing_counters["replanning_calls"] += 1
+        try:
+            return self._capture_plan(
+                self._captured_workload,
+                static_args,
+                static_kwargs,
+                cache_key,
+                strict=False,
+                is_replanning=True,
+            )
+        finally:
+            self._timing_counters["replanning_ns"] += time.perf_counter_ns() - replanning_start
+            if self._verbose:
+                logger.info("[DyGEOverhead] replanning reason=%s", reason)
+
+    def replay(self, *static_args, **static_kwargs):
+        """Query the plan cache, replay a valid plan, or eagerly recapture on a miss."""
         if self._captured_workload is None:
             raise RuntimeError("The 'lazy_scheduler.replay' can only be called after 'capture'.")
-        if self._replay_handle.requires_backend_replay():
-            if not self._replay_handle.is_replayable():
-                reason = self._replay_handle.last_invalid_reason()
-                raise RuntimeError(
-                    "LazyScheduler explicit replay requires a valid Ascend backend replay queue"
-                    + (f": {reason}" if reason else ".")
-                )
-            if self._replay_handle.replay():
-                return self._captured_output
-            reason = self._replay_handle.last_invalid_reason()
-            raise RuntimeError(
-                "LazyScheduler explicit replay requires a valid Ascend backend replay queue"
-                + (f": {reason}" if reason else ".")
+        if not static_args and not static_kwargs:
+            static_args = self._captured_args
+            static_kwargs = self._captured_kwargs
+        cache_key, plan = self._lookup_plan(self._captured_workload, static_args, static_kwargs)
+        if plan is None:
+            return self._replan(cache_key, static_args, static_kwargs, "plan cache miss")
+        self._activate_plan(plan)
+        if self._replay_handle.is_replayable() and self._replay_handle.replay():
+            return self._captured_output
+        reason = self._replay_handle.last_invalid_reason() or "guard validation or replay failed"
+        return self._replan(cache_key, static_args, static_kwargs, reason)
+
+    def clear_plan_cache(self):
+        """Invalidate cached explicit replay plans; the next replay automatically replans."""
+        self._plan_cache.clear()
+
+    def timing_stats(self, log_summary=False):
+        """Return accumulated profiling-independent DyGE overhead counters."""
+        handles = {}
+        for plan in self._plan_cache.values():
+            handle = plan["handle"]
+            handles[id(handle)] = handle
+        if self._replay_handle is not None:
+            handles[id(self._replay_handle)] = self._replay_handle
+
+        replay_stats = {}
+        for handle in handles.values():
+            current = dict(handle.timing_stats(False))
+            for key, value in current.items():
+                if "_avg_" in key or key.endswith("_avg_us"):
+                    continue
+                replay_stats[key] = replay_stats.get(key, 0) + value
+
+        planning_calls = replay_stats.get("planning_calls", 0)
+        planning_total_us = replay_stats.get("planning_total_us", 0.0)
+        static_guard_calls = replay_stats.get("static_guard_calls", 0)
+        static_guard_total_us = replay_stats.get("static_guard_total_us", 0.0)
+        symbolic_guard_calls = replay_stats.get("symbolic_guard_calls", 0)
+        symbolic_guard_total_us = replay_stats.get("symbolic_guard_total_us", 0.0)
+        device_region_guard_calls = replay_stats.get("device_region_guard_calls", 0)
+        device_region_guard_total_us = replay_stats.get("device_region_guard_total_us", 0.0)
+        guard_total_us = static_guard_total_us + device_region_guard_total_us
+        replay_stats.update({
+            "planning_avg_us": planning_total_us / planning_calls if planning_calls else 0.0,
+            "static_guard_avg_us": static_guard_total_us / static_guard_calls if static_guard_calls else 0.0,
+            "symbolic_guard_avg_per_op_us": (
+                symbolic_guard_total_us / symbolic_guard_calls if symbolic_guard_calls else 0.0
+            ),
+            "device_region_guard_avg_us": (
+                device_region_guard_total_us / device_region_guard_calls if device_region_guard_calls else 0.0
+            ),
+            "device_regions_avg_per_replay": (
+                device_region_guard_calls / static_guard_calls if static_guard_calls else 0.0
+            ),
+            "guard_validation_total_us": guard_total_us,
+            "guard_validation_avg_per_replay_us": (
+                guard_total_us / static_guard_calls if static_guard_calls else 0.0
+            ),
+        })
+
+        lookup_calls = self._timing_counters["cache_lookup_calls"]
+        lookup_total_us = self._timing_counters["cache_lookup_ns"] / 1000.0
+        replanning_calls = self._timing_counters["replanning_calls"]
+        replanning_total_us = self._timing_counters["replanning_ns"] / 1000.0
+        result = {
+            "plan_cache_size": len(self._plan_cache),
+            "cache_lookup_total_us": lookup_total_us,
+            "cache_lookup_avg_us": lookup_total_us / lookup_calls if lookup_calls else 0.0,
+            "cache_lookup_calls": lookup_calls,
+            "cache_hits": self._timing_counters["cache_hits"],
+            "cache_misses": self._timing_counters["cache_misses"],
+            "initial_capture_total_us": self._timing_counters["initial_capture_ns"] / 1000.0,
+            "initial_capture_calls": self._timing_counters["initial_capture_calls"],
+            "fallback_calls": self._timing_counters["fallback_calls"],
+            "replanning_total_us": replanning_total_us,
+            "replanning_avg_us": replanning_total_us / replanning_calls if replanning_calls else 0.0,
+            "replanning_calls": replanning_calls,
+        }
+        result.update(replay_stats)
+        if log_summary:
+            logger.info(
+                "[DyGEOverhead] cache_lookup_avg_us=%.3f, hits=%d, misses=%d, "
+                "planning_avg_us=%.3f, guard_avg_per_replay_us=%.3f, replanning_avg_us=%.3f",
+                result["cache_lookup_avg_us"], result["cache_hits"], result["cache_misses"],
+                result.get("planning_avg_us", 0.0), result.get("guard_validation_avg_per_replay_us", 0.0),
+                result["replanning_avg_us"]
             )
-        if self._replay_handle.is_replayable():
-            if self._replay_handle.replay():
-                return self._captured_output
-        if self._verbose:
-            reason = self._replay_handle.last_invalid_reason()
-            if reason:
-                logger.info("LazyScheduler explicit replay falls back to Python workload: %s", reason)
-        output = self._captured_workload(*self._captured_args, **self._captured_kwargs)
-        if self._captured_output is None:
-            self._captured_output = output
-        elif not self._replay_handle.update_fallback_output(output):
-            self._captured_output = output
-        return self._captured_output
+            for handle in handles.values():
+                handle.timing_stats(True)
+        return result
+
+    def reset_timing_stats(self):
+        """Reset controller and replay-handle timing counters."""
+        for key in self._timing_counters:
+            self._timing_counters[key] = 0
+        handles = {id(plan["handle"]): plan["handle"] for plan in self._plan_cache.values()}
+        if self._replay_handle is not None:
+            handles[id(self._replay_handle)] = self._replay_handle
+        for handle in handles.values():
+            handle.reset_timing_stats()
 
 
 def _build_lazy_scheduler_scope_key():

@@ -74,6 +74,9 @@ class PYNATIVE_EXPORT PyNativeExecutor : public std::enable_shared_from_this<PyN
   void PrepareLazySchedulerNode(const PyboostOpRunInfoPtr &op_run_info) const;
   std::shared_ptr<class LazySchedulerReplayHandle> CreateLazySchedulerReplayHandle() const;
   void SetLazySchedulerReplayHandle(const std::shared_ptr<class LazySchedulerReplayHandle> &handle) const;
+  bool IsLazySchedulerReplayCapturing() const;
+  bool IsLazySchedulerReplayGradientCapture() const;
+  void RecordLazySchedulerPythonShapeGuard(const tensor::TensorPtr &tensor, int64_t dim, int64_t expected) const;
   void MaybeCaptureLazySchedulerReplayNode(const PyboostOpRunInfoPtr &op_run_info,
                                            const std::function<void(const PyboostOpRunInfoPtr &)> &run_func,
                                            const std::function<void()> &set_exception_func) const;

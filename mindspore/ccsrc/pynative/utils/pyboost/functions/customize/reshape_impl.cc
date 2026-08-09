@@ -50,8 +50,16 @@ mindspore::tensor::TensorPtr reshape_impl(const mindspore::tensor::TensorPtr &in
 
     // Async
     static const auto reshape_prim = std::make_shared<Primitive>("Reshape");
+    auto set_stream_id_func = [device_context](size_t stream_id) {
+      if (device_context != nullptr && device_context->device_res_manager_ != nullptr) {
+        device_context->device_res_manager_->SetCurrentStreamId(stream_id);
+      }
+      CurrentStream::set_id(static_cast<uint32_t>(stream_id));
+    };
+    kernel::pyboost::PyBoostUtils::ReplayDispatchContextGuard replay_dispatch_context_guard(
+      reshape_prim, outputs, device_context, cur_stream_id, set_stream_id_func, input);
     auto dispatch_meta = kernel::pyboost::PyBoostUtils::BuildDispatchMeta(
-      reshape_prim, {input, MakeValue(shape)}, outputs, device_context, cur_stream_id, [](size_t) {});
+      reshape_prim, {input, MakeValue(shape)}, outputs, device_context, cur_stream_id, set_stream_id_func);
     kernel::pyboost::PyBoostUtils::DispatchRun(std::make_shared<runtime::PyBoostDeviceTask>(
       [input, device_context]() {
         MS_LOG(DEBUG) << "View device task Reshape start";

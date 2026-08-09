@@ -102,16 +102,28 @@ void PyBoostDeviceTask::Run() {
   } else {
     MS_LOG(EXCEPTION) << "No run function!";
   }
+  if (post_run_func_ != nullptr) {
+    auto post_run_func = std::move(post_run_func_);
+    post_run_func();
+  }
   if (!persistent_) {
     run_func_ = nullptr;
+    replay_run_func_ = nullptr;
+    replay_task_ = nullptr;
+    replay_dispatch_meta_ = PyBoostDispatchMeta{};
   }
 }
 
 std::shared_ptr<PyBoostDeviceTask> PyBoostDeviceTask::ClonePersistent() const {
-  if (run_func_ == nullptr) {
+  if (replay_task_ != nullptr) {
+    return replay_task_->ClonePersistent();
+  }
+  const auto &persistent_run_func = replay_run_func_ != nullptr ? replay_run_func_ : run_func_;
+  if (persistent_run_func == nullptr) {
     return nullptr;
   }
-  return std::make_shared<PyBoostDeviceTask>(run_func_, dispatch_meta_, true);
+  const auto &persistent_dispatch_meta = replay_run_func_ != nullptr ? replay_dispatch_meta_ : dispatch_meta_;
+  return std::make_shared<PyBoostDeviceTask>(persistent_run_func, persistent_dispatch_meta, true);
 }
 
 void PyBoostDeviceTask::PrepareForReplay() const {

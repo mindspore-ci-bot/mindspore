@@ -1003,21 +1003,27 @@ ShapeVector NormalizeLazyInputShape(const ShapeVector &shape) {
 
 std::string NormalizeLazyInputDtype(const TypePtr &dtype) { return dtype == nullptr ? "Unknown" : dtype->ToString(); }
 
-void FlattenLazySchedulerOutputAbstract(const AbstractBasePtr &output_abs,
+bool FlattenLazySchedulerOutputAbstract(const AbstractBasePtr &output_abs,
                                         std::vector<AbstractBasePtr> *flat_output_abs) {
   MS_EXCEPTION_IF_NULL(flat_output_abs);
   if (output_abs == nullptr) {
-    return;
+    return false;
   }
   if (output_abs->isa<abstract::AbstractSequence>()) {
     const auto &sequence_abs = output_abs->cast<abstract::AbstractSequencePtr>();
     MS_EXCEPTION_IF_NULL(sequence_abs);
-    for (const auto &element_abs : sequence_abs->elements()) {
-      FlattenLazySchedulerOutputAbstract(element_abs, flat_output_abs);
+    if (sequence_abs->dynamic_len()) {
+      return false;
     }
-    return;
+    for (const auto &element_abs : sequence_abs->elements()) {
+      if (!FlattenLazySchedulerOutputAbstract(element_abs, flat_output_abs)) {
+        return false;
+      }
+    }
+    return true;
   }
   flat_output_abs->push_back(output_abs);
+  return true;
 }
 }  // namespace
 
@@ -1027,6 +1033,7 @@ void PyBoost::ResetLazySchedulerMetadata(const PyboostOpRunInfoPtr &op_run_info)
   }
   op_run_info->lazy_is_candidate = false;
   op_run_info->lazy_replay_enabled = false;
+  op_run_info->lazy_cost_known = false;
   op_run_info->lazy_replay_supported = false;
   op_run_info->lazy_replay_capture_id = SIZE_MAX;
   op_run_info->lazy_input_shapes.clear();
@@ -1035,6 +1042,7 @@ void PyBoost::ResetLazySchedulerMetadata(const PyboostOpRunInfoPtr &op_run_info)
   op_run_info->lazy_external_input_dtypes.clear();
   op_run_info->lazy_direct_input_tensors.clear();
   op_run_info->lazy_input_stub_ids.clear();
+  op_run_info->lazy_input_stubs.clear();
   op_run_info->lazy_output_stub_ids.clear();
   op_run_info->lazy_output_stubs.clear();
   op_run_info->lazy_primitive_attr_signature.clear();
@@ -1098,7 +1106,15 @@ void PyBoost::CollectLazySchedulerInput(const PyboostOpRunInfoPtr &op_run_info, 
   }
   if (value->isa<stub::StubNode>()) {
     auto stub_node = value->cast<stub::StubNodePtr>();
-    op_run_info->lazy_input_stub_ids.insert(reinterpret_cast<uint64_t>(stub_node.get()));
+    std::vector<stub::StubNodePtr> flat_input_stubs;
+    stub::FlattenStubNode(stub_node, &flat_input_stubs);
+    for (const auto &flat_stub : flat_input_stubs) {
+      if (flat_stub == nullptr) {
+        continue;
+      }
+      op_run_info->lazy_input_stub_ids.insert(reinterpret_cast<uint64_t>(flat_stub.get()));
+      op_run_info->lazy_input_stubs.push_back(flat_stub);
+    }
     auto abs = stub_node->TryGetAbstract();
     if (abs != nullptr) {
       CollectLazySchedulerInputByAbstract(op_run_info, abs);
@@ -1216,8 +1232,8 @@ void PyBoost::PrepareLazyOutputStubAbstracts(const PyboostOpRunInfoPtr &op_run_i
       return;
     }
     std::vector<AbstractBasePtr> flat_output_abs;
-    FlattenLazySchedulerOutputAbstract(output_abs, &flat_output_abs);
-    if (flat_output_abs.size() != output_stub_nodes.size()) {
+    if (!FlattenLazySchedulerOutputAbstract(output_abs, &flat_output_abs) ||
+        flat_output_abs.size() != output_stub_nodes.size()) {
       return;
     }
     for (size_t i = 0; i < output_stub_nodes.size(); ++i) {
@@ -1236,9 +1252,16 @@ void PyBoost::CollectLazyOutputStub(const PyboostOpRunInfoPtr &op_run_info, cons
   if (op_run_info == nullptr || stub_node == nullptr) {
     return;
   }
-  op_run_info->lazy_output_stub_ids.insert(reinterpret_cast<uint64_t>(stub_node.get()));
-  if (output_stub_nodes != nullptr) {
-    output_stub_nodes->push_back(stub_node);
+  std::vector<stub::StubNodePtr> flat_output_stubs;
+  stub::FlattenStubNode(stub_node, &flat_output_stubs);
+  for (const auto &flat_stub : flat_output_stubs) {
+    if (flat_stub == nullptr) {
+      continue;
+    }
+    op_run_info->lazy_output_stub_ids.insert(reinterpret_cast<uint64_t>(flat_stub.get()));
+    if (output_stub_nodes != nullptr) {
+      output_stub_nodes->push_back(flat_stub);
+    }
   }
 }
 

@@ -50,7 +50,6 @@ class MintLazyScheduler {
  private:
   using StubId = uint64_t;
   static constexpr size_t kInvalidPlanId = SIZE_MAX;
-  static constexpr size_t kPlanCacheListLimit = 4;
   static constexpr size_t kPlanCacheKeyLimit = 64;
 
   enum class NodeKind : uint8_t { kCandidate = 0, kBarrier };
@@ -70,6 +69,8 @@ class MintLazyScheduler {
     size_t output_stub_count{0};
     double cpu_us{0.0};
     double npu_us{0.0};
+    bool cost_known{false};
+    bool dispatch_fence_after{false};
     std::vector<size_t> producer_node_indices{};
     size_t segment_id{kInvalidPlanId};
   };
@@ -81,7 +82,6 @@ class MintLazyScheduler {
   };
 
   struct LazySchedulePlan {
-    size_t plan_version{1};
     device::DeviceType device_target{device::DeviceType::kUnknown};
     size_t window_size{0};
     uint64_t cost_registry_epoch{0};
@@ -94,6 +94,7 @@ class MintLazyScheduler {
     PyboostOpRunInfoPtr op_run_info;
     double cpu_us{0.0};
     double npu_us{0.0};
+    bool cost_known{false};
     size_t submit_index{0};
     size_t source_index{kInvalidPlanId};
   };
@@ -113,6 +114,8 @@ class MintLazyScheduler {
     size_t next_segment_index{0};
     size_t next_dispatch_index{0};
     size_t submit_index{0};
+    double host_backlog_us{0.0};
+    double device_busy_until_us{0.0};
   };
 
   bool Verbose() const;
@@ -120,28 +123,37 @@ class MintLazyScheduler {
   device::DeviceType CurrentScopeDeviceTarget() const;
   std::string BuildCacheKey(const std::string &scope_key) const;
   bool IsSafetyCandidate(const PyboostOpRunInfoPtr &op_run_info) const;
-  bool ClassifyNode(const PyboostOpRunInfoPtr &op_run_info, double *cpu_us, double *npu_us) const;
+  bool ClassifyNode(const PyboostOpRunInfoPtr &op_run_info, double *cpu_us, double *npu_us, bool *cost_known) const;
   bool TensorSignaturesEqual(const std::vector<TensorSignature> &lhs, const std::vector<TensorSignature> &rhs) const;
-  bool ValidateReplayNode(const PyboostOpRunInfoPtr &op_run_info, bool is_candidate, double cpu_us, double npu_us) const;
+  bool ValidateReplayNode(const PyboostOpRunInfoPtr &op_run_info, bool is_candidate, bool cost_known, double cpu_us,
+                          double npu_us) const;
   void RegisterOutputProducer(const PyboostOpRunInfoPtr &op_run_info, size_t source_index) const;
   std::vector<size_t> BuildProducerNodeIndices(const PyboostOpRunInfoPtr &op_run_info) const;
-  PlanNode BuildPlanNode(const PyboostOpRunInfoPtr &op_run_info, bool is_candidate, double cpu_us, double npu_us) const;
+  PlanNode BuildPlanNode(const PyboostOpRunInfoPtr &op_run_info, bool is_candidate, bool cost_known, double cpu_us,
+                         double npu_us) const;
   void SwitchToRecapture(const std::string &reason) const;
   void FinalizeScope() const;
   std::shared_ptr<LazySchedulePlan> CompilePlan(const std::vector<PlanNode> &nodes) const;
   std::vector<size_t> BuildDispatchOrder(const std::vector<PlanNode> &nodes, size_t begin, size_t end) const;
+  std::vector<double> BuildCaptureResidualHostPressure(const std::deque<PendingTaskStatePtr> &queue) const;
+  std::vector<double> BuildPlanResidualHostPressure(const std::vector<PlanNode> &nodes, size_t begin, size_t end) const;
   bool IsBlockedByDependency(const PendingTaskStatePtr &state, const std::deque<PendingTaskStatePtr> &queue,
                              size_t state_index) const;
   bool IsPlanNodeBlocked(const std::deque<size_t> &queue, const std::vector<PlanNode> &nodes, size_t state_index) const;
-  size_t SelectDispatchIndex(const std::deque<PendingTaskStatePtr> &queue, size_t window_size) const;
+  size_t SelectDispatchIndex(const std::deque<PendingTaskStatePtr> &queue, size_t window_size, double host_backlog_us,
+                             double device_busy_until_us) const;
   size_t SelectPlanDispatchIndex(const std::deque<size_t> &queue, const std::vector<PlanNode> &nodes,
-                                 size_t window_size) const;
+                                 const std::vector<double> &residual_host_pressure, size_t window_size,
+                                 double host_backlog_us, double device_busy_until_us) const;
+  static void AdvancePipelineModel(bool cost_known, double cpu_us, double npu_us, double *host_backlog_us,
+                                   double *device_busy_until_us);
   void VerboseLog(const std::string &tag, const PendingTaskStatePtr &state) const;
   void SetExceptionForTasks(const std::vector<PendingTaskStatePtr> &states, const std::exception_ptr &e_ptr) const;
   void DispatchStates(const std::vector<PendingTaskStatePtr> &states) const;
   PendingTaskStatePtr PopOneForDispatchLocked(std::deque<PendingTaskStatePtr> *queue) const;
   void DispatchReplayReady() const;
   void DispatchReplayAll() const;
+  size_t DispatchArrivedTasksInSourceOrder() const;
   void DispatchCaptureReady(std::vector<PendingTaskStatePtr> *dispatch_tasks) const;
   std::shared_ptr<LazySchedulePlan> LookupPlan(const std::string &cache_key) const;
   void StorePlan(const std::string &cache_key, const std::shared_ptr<LazySchedulePlan> &plan) const;
@@ -149,7 +161,7 @@ class MintLazyScheduler {
   static std::string BuildPrimitiveAttrSignature(const PrimitivePtr &prim);
 
   mutable std::mutex cache_mutex_;
-  mutable std::unordered_map<std::string, std::deque<std::shared_ptr<LazySchedulePlan>>> plan_cache_;
+  mutable std::unordered_map<std::string, std::shared_ptr<LazySchedulePlan>> plan_cache_;
   mutable std::deque<std::string> plan_cache_order_;
 };
 }  // namespace pynative

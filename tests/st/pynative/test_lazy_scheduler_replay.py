@@ -17,10 +17,44 @@
 import gc
 
 import numpy as np
+import pytest
 
 import mindspore as ms
-from mindspore import Tensor, mint
+from mindspore import Tensor, mint, ops
 from tests.mark_utils import arg_mark
+
+
+@arg_mark(plat_marks=['platform_ascend'],
+          level_mark='level0',
+          card_mark='onecard',
+          essential_mark='essential')
+def test_lazy_scheduler_capture_exception_releases_owner():
+    """
+    Feature: LazyScheduler explicit capture cleanup.
+    Description: A workload raises after submitting asynchronous device work during capture.
+    Expectation: Capture cleanup preserves the original error and a subsequent plan can capture and replay.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE, jit_config={"jit_level": "O0"})
+    ms.set_device("Ascend", 0)
+    x = Tensor(np.arange(8, dtype=np.float32)).to("Ascend")
+
+    def failing_workload(value):
+        mint.add(value, 1.0)
+        raise RuntimeError("intentional capture failure")
+
+    def healthy_workload(value):
+        return mint.mul(value, 2.0)
+
+    scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
+    with pytest.raises(RuntimeError, match="intentional capture failure"):
+        scheduler.capture(failing_workload, x)
+
+    captured = scheduler.capture(healthy_workload, x)
+    expected = np.arange(8, dtype=np.float32) * 2.0
+    assert np.array_equal(captured.asnumpy(), expected)
+    replayed = scheduler.replay()
+    assert replayed is captured
+    assert np.array_equal(replayed.asnumpy(), expected)
 
 
 @arg_mark(plat_marks=['platform_ascend'],
@@ -37,34 +71,44 @@ def test_lazy_scheduler_replay_releases_intermediate_memory():
     ms.set_device("Ascend", 0)
     tensor_shape = (1024, 1024)
     tensor_bytes = int(np.prod(tensor_shape)) * np.dtype(np.float32).itemsize
+    chain_length = 64
     x = Tensor(np.ones(tensor_shape, np.float32)).to("Ascend")
     ms.runtime.synchronize()
     baseline = ms.runtime.memory_allocated()
 
     def workload(value):
         result = mint.add(value, 1.0)
-        for _ in range(10):
-            result = mint.mul(result, 1.01)
+        for _ in range(chain_length):
+            result = mint.mul(result, 1.001)
         return mint.add(result, 2.0)
 
     scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
     captured = scheduler.capture(workload, x)
     ms.runtime.synchronize()
     capture_allocated = ms.runtime.memory_allocated()
-    expected = 2.0 * (1.01 ** 10) + 2.0
+    expected = 2.0 * (1.001 ** chain_length) + 2.0
     assert np.allclose(captured.asnumpy(), expected, rtol=1e-5, atol=1e-5)
-    # The final output and small runtime metadata may remain live. The ten
-    # same-sized intermediates must not remain allocated through closures.
+    # The final output and small runtime metadata may remain live. The long
+    # chain of same-sized intermediates must not remain allocated through
+    # replay closures.
     assert capture_allocated - baseline < 3 * tensor_bytes
 
     for index in range(3):
         input_value = float(index + 2)
         x.assign_value(Tensor(np.full(tensor_shape, input_value, np.float32)).to("Ascend"))
+        ms.runtime.synchronize()
+        replay_baseline = ms.runtime.memory_allocated()
+        ms.runtime.reset_max_memory_allocated()
         replayed = scheduler.replay()
         ms.runtime.synchronize()
-        replay_expected = (input_value + 1.0) * (1.01 ** 10) + 2.0
+        replay_peak_delta = ms.runtime.max_memory_allocated() - replay_baseline
+        replay_expected = (input_value + 1.0) * (1.001 ** chain_length) + 2.0
         assert np.allclose(replayed.asnumpy(), replay_expected, rtol=1e-5, atol=1e-5)
         assert ms.runtime.memory_allocated() - baseline < 3 * tensor_bytes
+        # The asynchronous backend/launch pipeline has a bounded in-flight
+        # frontier. Its transient peak need not be the mathematical minimum,
+        # but it must remain below half of this 66-tensor captured chain.
+        assert replay_peak_delta < ((chain_length + 2) // 2) * tensor_bytes
 
     del replayed, captured, scheduler, x
     gc.collect()
@@ -101,6 +145,45 @@ def test_lazy_scheduler_value_dependent_shape_uses_frontend_replay():
           level_mark='level0',
           card_mark='onecard',
           essential_mark='essential')
+def test_lazy_scheduler_python_len_guard_replans_dynamic_control_flow():
+    """
+    Feature: LazyScheduler guards shapes observed by Python control flow.
+    Description: Python len() branches on a value-dependent NonZero extent.
+    Expectation: A changed extent rejects the unrolled trace and replans before publishing a result.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE, jit_config={"jit_level": "O0"})
+    ms.set_device("Ascend", 0)
+    x = Tensor(np.array([1, 0, 2, 0], np.float32)).to("Ascend")
+
+    def workload(value):
+        indices = mint.nonzero(value)
+        if len(indices) < 3:
+            return mint.add(indices, 1)
+        return indices
+
+    scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
+    captured = scheduler.capture(workload, x)
+    assert np.array_equal(captured.asnumpy(), np.array([[1], [3]], np.int64))
+
+    x.assign_value(Tensor(np.ones(4, np.float32)).to("Ascend"))
+    changed_path = scheduler.replay()
+    assert np.array_equal(changed_path.asnumpy(), np.array([[0], [1], [2], [3]], np.int64))
+    stats = scheduler.timing_stats()
+    assert stats["fallback_calls"] == 1
+    assert stats["replanning_calls"] == 1
+
+    same_path = scheduler.replay()
+    assert np.array_equal(same_path.asnumpy(), np.array([[0], [1], [2], [3]], np.int64))
+    stats = scheduler.timing_stats()
+    assert stats["fallback_calls"] == 1
+    assert stats["replanning_calls"] == 1
+    assert stats["cache_hits"] == 2
+
+
+@arg_mark(plat_marks=['platform_ascend'],
+          level_mark='level0',
+          card_mark='onecard',
+          essential_mark='essential')
 def test_lazy_scheduler_frontend_view_bridge_rebinds_tensor():
     """
     Feature: LazyScheduler mixed Frontend and Device replay.
@@ -125,6 +208,85 @@ def test_lazy_scheduler_frontend_view_bridge_rebinds_tensor():
     replayed = scheduler.replay()
     assert replayed is captured
     assert np.array_equal(replayed.asnumpy(), np.array([[2], [2]], np.int64))
+
+
+@arg_mark(plat_marks=['platform_ascend'],
+          level_mark='level0',
+          card_mark='onecard',
+          essential_mark='essential')
+def test_lazy_scheduler_frontend_identity_consumes_compact_device_output():
+    """
+    Feature: LazyScheduler mixed Device and Frontend replay.
+    Description: A same-dtype ToDtype Frontend boundary consumes a compact FlashAttention output.
+    Expectation: Its surviving input stub is rebound to the current Device descriptor before downstream replay.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE, jit_config={"jit_level": "O0"})
+    ms.set_device("Ascend", 0)
+    rng = np.random.default_rng(11)
+    query = Tensor(rng.normal(size=(1, 1, 2, 16)).astype(np.float16)).to("Ascend")
+    key = Tensor(rng.normal(size=(1, 1, 1, 16)).astype(np.float16)).to("Ascend")
+    value = Tensor(rng.normal(size=(1, 1, 1, 16)).astype(np.float16)).to("Ascend")
+    attention_mask = Tensor(np.zeros((1, 1, 1, 1), np.bool_)).to("Ascend")
+    weight = Tensor(rng.normal(size=(32, 8)).astype(np.float16)).to("Ascend")
+
+    def workload(q, k, v, mask, projection):
+        attention = ops.flash_attention_score(
+            q,
+            k,
+            v,
+            head_num=2,
+            attn_mask=mask,
+            keep_prob=1.0,
+            scalar_value=16 ** -0.5,
+            input_layout="BSND",
+        )
+        converted = attention.to(attention.dtype)
+        return mint.matmul(converted.reshape((1, 1, 32)).contiguous(), projection)
+
+    expected = workload(query, key, value, attention_mask, weight).asnumpy().copy()
+    scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
+    captured = scheduler.capture(workload, query, key, value, attention_mask, weight)
+    assert np.array_equal(captured.asnumpy(), expected)
+
+    for _ in range(3):
+        replayed = scheduler.replay()
+        assert replayed is captured
+        assert np.array_equal(replayed.asnumpy(), expected)
+
+
+@arg_mark(plat_marks=['platform_ascend'],
+          level_mark='level0',
+          card_mark='onecard',
+          essential_mark='essential')
+def test_lazy_scheduler_legacy_backend_consumes_compact_device_output():
+    """
+    Feature: LazyScheduler mixed backend replay.
+    Description: Legacy ReduceMean consumes a compact PyBoost PowTensorScalar output, as in Llama RMSNorm.
+    Expectation: The legacy task is rebound to each replay descriptor instead of reading its released capture tensor.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE, jit_config={"jit_level": "O0"})
+    ms.set_device("Ascend", 0)
+    rng = np.random.default_rng(17)
+    input_array = (rng.normal(size=(1, 16, 64)) * 0.01).astype(np.float16)
+    x = Tensor(input_array).to("Ascend")
+
+    def workload(value):
+        value_fp32 = value.to(ms.float32)
+        variance = value_fp32.pow(2).mean(-1, keep_dims=True)
+        return value_fp32 * ops.rsqrt(variance + 1e-6)
+
+    expected = workload(x).asnumpy().copy()
+    scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
+    captured = scheduler.capture(workload, x)
+    assert np.array_equal(captured.asnumpy(), expected)
+
+    for offset in (0.0, 0.01, -0.02):
+        changed = (input_array + np.float16(offset)).astype(np.float16)
+        x.assign_value(Tensor(changed).to("Ascend"))
+        expected = workload(x).asnumpy().copy()
+        replayed = scheduler.replay()
+        assert replayed is captured
+        assert np.array_equal(replayed.asnumpy(), expected)
 
 
 @arg_mark(plat_marks=['platform_ascend'],
@@ -324,3 +486,133 @@ def test_lazy_scheduler_inplace_copy_preserves_full_slice_base():
         replayed = scheduler.replay()
         assert replayed is captured
         assert np.array_equal(replayed.asnumpy(), expected)
+
+
+@arg_mark(plat_marks=['platform_ascend'],
+          level_mark='level0',
+          card_mark='onecard',
+          essential_mark='essential')
+def test_lazy_scheduler_overhead_stats_and_cache_miss_replanning():
+    """
+    Feature: DyGE overhead accounting and explicit replay plan cache.
+    Description: Replays hit the cached plan; clearing the cache triggers eager recapture and replanning.
+    Expectation: Timings and hit/miss counters are populated and both plans produce correct results.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE, jit_config={"jit_level": "O0"})
+    ms.set_device("Ascend", 0)
+    x = Tensor(np.arange(16, dtype=np.float32).reshape(4, 4)).to("Ascend")
+
+    def workload(value):
+        return mint.add(mint.mul(value, 2.0), 3.0)
+
+    scheduler = ms.runtime.lazy_scheduler(window_size=1, verbose=False)
+    captured = scheduler.capture(workload, x)
+    expected = np.arange(16, dtype=np.float32).reshape(4, 4) * 2.0 + 3.0
+    assert np.array_equal(captured.asnumpy(), expected)
+
+    for _ in range(3):
+        replayed = scheduler.replay()
+        assert np.array_equal(replayed.asnumpy(), expected)
+
+    stats = scheduler.timing_stats()
+    assert stats["planning_calls"] == 1
+    assert stats["planning_total_us"] > 0
+    assert stats["cache_hits"] == 3
+    assert stats["cache_misses"] == 0
+    assert stats["static_guard_calls"] == 3
+    assert stats["symbolic_guard_calls"] >= 3
+    assert stats["device_region_guard_calls"] >= 3
+    assert stats["device_regions_avg_per_replay"] >= 1.0
+    assert stats["guard_validation_total_us"] >= stats["static_guard_total_us"]
+    assert stats["guard_validation_total_us"] <= (
+        stats["static_guard_total_us"] + stats["symbolic_guard_total_us"]
+    )
+
+    scheduler.clear_plan_cache()
+    replanned = scheduler.replay()
+    assert np.array_equal(replanned.asnumpy(), expected)
+    stats = scheduler.timing_stats(log_summary=True)
+    assert stats["cache_misses"] == 1
+    assert stats["fallback_calls"] == 1
+    assert stats["replanning_calls"] == 1
+    assert stats["replanning_total_us"] > 0
+    assert stats["plan_cache_size"] == 1
+
+
+@arg_mark(plat_marks=['platform_ascend'],
+          level_mark='level0',
+          card_mark='onecard',
+          essential_mark='essential')
+def test_lazy_scheduler_cached_reorder_respects_forced_flush_fence():
+    """
+    Feature: LazyScheduler replay-order semantic fences.
+    Description: Python waits for the first of two independent operators before the second is submitted.
+    Expectation: The cached plan never waits for that future task and both invocations complete correctly.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE, jit_config={"jit_level": "O0"})
+    ms.set_device("Ascend", 0)
+    shape = (32, 32)
+    x = Tensor(np.full(shape, 3.0, np.float32)).to("Ascend")
+    y = Tensor(np.full(shape, 5.0, np.float32)).to("Ascend")
+    z = Tensor(np.full(shape, 2.0, np.float32)).to("Ascend")
+    signature_shapes = [list(shape), list(shape)]
+    signature_dtypes = ["Float32", "Float32"]
+    records = [
+        {"op_name": name, "input_shapes": signature_shapes, "input_dtypes": signature_dtypes,
+         "cpu_us": cpu_us, "npu_us": 1.0}
+        for name, cpu_us in (("AddExt", 100.0), ("Add", 100.0), ("Mul", 1.0))
+    ]
+
+    ms.runtime.register_lazy_scheduler_op_costs(records, clear=True)
+    try:
+        scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
+        for _ in range(2):
+            with scheduler:
+                waited = mint.add(x, z)
+                assert np.array_equal(waited.asnumpy(), np.full(shape, 5.0, np.float32))
+                independent = mint.mul(y, z)
+                output = mint.add(waited, independent)
+            ms.runtime.synchronize()
+            assert np.array_equal(output.asnumpy(), np.full(shape, 15.0, np.float32))
+    finally:
+        ms.runtime.clear_lazy_scheduler_op_costs()
+
+
+@arg_mark(plat_marks=['platform_ascend'],
+          level_mark='level0',
+          card_mark='onecard',
+          essential_mark='essential')
+def test_lazy_scheduler_cached_reorder_revalidates_dependency_topology():
+    """
+    Feature: LazyScheduler cached-plan validation.
+    Description: Identical operator signatures acquire an additional producer edge on the second invocation.
+    Expectation: Buffered work is safely dispatched and the changed dependency trace is recaptured.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE, jit_config={"jit_level": "O0"})
+    ms.set_device("Ascend", 0)
+    shape = (32, 32)
+    x = Tensor(np.full(shape, 7.0, np.float32)).to("Ascend")
+    y = Tensor(np.full(shape, 5.0, np.float32)).to("Ascend")
+    z = Tensor(np.full(shape, 2.0, np.float32)).to("Ascend")
+    signature_shapes = [list(shape), list(shape)]
+    signature_dtypes = ["Float32", "Float32"]
+    records = [
+        {"op_name": name, "input_shapes": signature_shapes, "input_dtypes": signature_dtypes,
+         "cpu_us": cpu_us, "npu_us": 1.0}
+        for name, cpu_us in (("SubExt", 1.0), ("Sub", 1.0), ("Mul", 100.0),
+                             ("AddExt", 1.0), ("Add", 1.0))
+    ]
+
+    ms.runtime.register_lazy_scheduler_op_costs(records, clear=True)
+    try:
+        scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
+        for use_right in (False, True):
+            with scheduler:
+                left = mint.sub(x, z)
+                right = mint.mul(y, z)
+                output = mint.add(left, right if use_right else left)
+            ms.runtime.synchronize()
+            expected = 15.0 if use_right else 10.0
+            assert np.array_equal(output.asnumpy(), np.full(shape, expected, np.float32))
+    finally:
+        ms.runtime.clear_lazy_scheduler_op_costs()

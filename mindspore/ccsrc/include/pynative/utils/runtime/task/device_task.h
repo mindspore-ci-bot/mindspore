@@ -111,6 +111,7 @@ class PYNATIVE_UTILS_EXPORT PyBoostDeviceTask : public AsyncTask {
     std::string op_name{};
     bool is_mint_api{false};
     bool backend_replay_supported{false};
+    bool uses_compact_replay_descriptors{false};
     bool has_side_effect{true};
     bool has_inplace_or_view{true};
     bool is_inplace{false};
@@ -150,6 +151,12 @@ class PYNATIVE_UTILS_EXPORT PyBoostDeviceTask : public AsyncTask {
   void Run() override;
   const PyBoostDispatchMeta &dispatch_meta() const { return dispatch_meta_; }
   void set_dispatch_meta(PyBoostDispatchMeta dispatch_meta) { dispatch_meta_ = std::move(dispatch_meta); }
+  void SetReplayRunFunc(std::function<void()> replay_run_func, PyBoostDispatchMeta replay_dispatch_meta) {
+    replay_run_func_ = std::move(replay_run_func);
+    replay_dispatch_meta_ = std::move(replay_dispatch_meta);
+  }
+  void SetReplayTask(std::shared_ptr<PyBoostDeviceTask> replay_task) { replay_task_ = std::move(replay_task); }
+  void SetPostRunFunc(std::function<void()> post_run_func) { post_run_func_ = std::move(post_run_func); }
   std::shared_ptr<PyBoostDeviceTask> ClonePersistent() const;
   void OverrideStreamId(size_t stream_id) const {
     if (dispatch_meta_.set_stream_id_func != nullptr) {
@@ -159,11 +166,16 @@ class PYNATIVE_UTILS_EXPORT PyBoostDeviceTask : public AsyncTask {
   void PrepareForReplay() const;
   void ResetToDefaultStream() const;
   bool persistent() const { return persistent_; }
+  bool has_replay_task() const { return replay_run_func_ != nullptr || replay_task_ != nullptr; }
 
  private:
   std::function<void()> run_func_;
+  std::function<void()> replay_run_func_{nullptr};
+  std::shared_ptr<PyBoostDeviceTask> replay_task_{nullptr};
+  std::function<void()> post_run_func_{nullptr};
   bool persistent_{false};
   PyBoostDispatchMeta dispatch_meta_;
+  PyBoostDispatchMeta replay_dispatch_meta_{};
 };
 
 class PYNATIVE_UTILS_EXPORT DeviceLaunchTask : public AsyncTask {

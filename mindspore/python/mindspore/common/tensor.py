@@ -30,7 +30,7 @@ from mindspore.common._decorator import deprecated
 from mindspore.common.hook_handle import _TensorHookHandle
 
 from mindspore.common._register_for_tensor import tensor_operator_registry
-from mindspore._c_expression import TensorPy as TensorPy_
+from mindspore._c_expression import TensorPy as TensorPy_, PyNativeExecutor_
 from mindspore._c_expression import _rmod_instance
 from mindspore import _checkparam as validator
 from mindspore._checkparam import is_stub_tensor, check_hook_fn
@@ -443,6 +443,7 @@ class Tensor(TensorPy_, metaclass=_TensorMeta):
     def __len__(self):
         out = tensor_operator_registry.get('shape')(self)
         if out:
+            PyNativeExecutor_.get_instance().record_lazy_scheduler_python_shape_guard(self, 0, out[0])
             return out[0]
         raise TypeError("Not support len of a 0-D tensor")
 

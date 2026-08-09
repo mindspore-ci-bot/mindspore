@@ -18,6 +18,8 @@
 #define MINDSPORE_MINDSPORE_CCSRC_KERNEL_PYBOOST_PYBOOST_UTILS_H_
 
 #include <memory>
+#include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -48,6 +50,14 @@ class OpRunner;
 
 class PYBOOST_API PyBoostUtils {
  public:
+  struct CompactReplayTaskFactoryState {
+    std::function<void()> factory{nullptr};
+    std::vector<std::shared_ptr<runtime::PyBoostDeviceTask>> recorded_tasks{};
+    size_t next_task_index{0};
+    bool initialized{false};
+    bool failed{false};
+  };
+
   struct ReplayDispatchContext {
     std::shared_ptr<OpRunner> op{nullptr};
     PrimitivePtr primitive{nullptr};
@@ -56,6 +66,7 @@ class PYBOOST_API PyBoostUtils {
     size_t default_stream_id{kDefaultStreamIndex};
     std::function<void(size_t)> set_stream_id_func{nullptr};
     std::vector<ValuePtr> input_values{};
+    std::shared_ptr<CompactReplayTaskFactoryState> compact_replay_factory_state{nullptr};
   };
 
   class ReplayDispatchContextGuard {
@@ -64,7 +75,7 @@ class PYBOOST_API PyBoostUtils {
     ReplayDispatchContextGuard &operator=(const ReplayDispatchContextGuard &) = delete;
 
     template <typename... Args>
-    explicit ReplayDispatchContextGuard(const std::shared_ptr<OpRunner> &op, const Args &... args) {
+    explicit ReplayDispatchContextGuard(const std::shared_ptr<OpRunner> &op, const Args &...args) {
       if (op == nullptr) {
         return;
       }
@@ -78,7 +89,7 @@ class PYBOOST_API PyBoostUtils {
     template <typename... Args>
     ReplayDispatchContextGuard(const PrimitivePtr &prim, const std::vector<tensor::TensorPtr> &outputs,
                                const device::DeviceContext *device_context, size_t default_stream_id,
-                               const std::function<void(size_t)> &set_stream_id_func, const Args &... args) {
+                               const std::function<void(size_t)> &set_stream_id_func, const Args &...args) {
       ReplayDispatchContext context;
       context.primitive = prim;
       context.outputs = outputs;
@@ -97,6 +108,12 @@ class PYBOOST_API PyBoostUtils {
       PopReplayDispatchContext();
     }
 
+    void SetCompactReplayTaskFactory(std::function<void()> factory) {
+      if (active_ && factory != nullptr) {
+        SetCurrentCompactReplayTaskFactory(std::move(factory));
+      }
+    }
+
    private:
     bool active_{false};
   };
@@ -109,6 +126,70 @@ class PYBOOST_API PyBoostUtils {
                                const AbstractBasePtr &output_abs);
 
   static void DispatchRun(const std::shared_ptr<runtime::PyBoostDeviceTask> &task);
+  static bool IsReplayCaptureActive();
+  static bool NeedCompactReplayTask(const runtime::PyBoostDeviceTask::PyBoostDispatchMeta &dispatch_meta);
+  static std::shared_ptr<OpRunner> CloneReplayOp(const std::shared_ptr<OpRunner> &op);
+  static std::shared_ptr<OpRunner> CloneCustomReplayOp(const std::shared_ptr<OpRunner> &op);
+  static tensor::TensorPtr CloneReplayValue(const tensor::TensorPtr &value);
+  static ValuePtr CloneReplayValue(const ValuePtr &value);
+  static ValueTuplePtr CloneReplayValue(const ValueTuplePtr &value);
+
+  template <typename T>
+  static std::optional<T> CloneReplayValue(const std::optional<T> &value) {
+    if (!value.has_value()) {
+      return std::nullopt;
+    }
+    return CloneReplayValue(value.value());
+  }
+
+  template <typename T>
+  static std::vector<T> CloneReplayValue(const std::vector<T> &values) {
+    std::vector<T> result;
+    result.reserve(values.size());
+    for (const auto &value : values) {
+      result.emplace_back(CloneReplayValue(value));
+    }
+    return result;
+  }
+
+  template <typename... T>
+  static std::tuple<T...> CloneReplayValue(const std::tuple<T...> &values) {
+    return std::apply([](const auto &...value) { return std::make_tuple(CloneReplayValue(value)...); }, values);
+  }
+
+  template <typename T>
+  static T CloneReplayValue(const T &value) {
+    return value;
+  }
+
+  template <typename... Args>
+  static auto CloneReplayArguments(const Args &...args) {
+    return std::make_tuple(CloneReplayValue(args)...);
+  }
+
+  template <typename... Args>
+  static auto CloneCustomReplayArguments(const device::DeviceContext *device_context, size_t stream_id,
+                                         const Args &...args) {
+    auto replay_args = CloneReplayArguments(args...);
+    if (device_context == nullptr) {
+      return replay_args;
+    }
+    std::vector<ValuePtr> input_values;
+    std::apply([&input_values](const auto &...value) { (CollectDispatchInputValues(&input_values, value), ...); },
+               replay_args);
+    PrepareCustomReplayInputDescriptors(device_context, stream_id, input_values);
+    return replay_args;
+  }
+
+  template <typename... Args>
+  static runtime::PyBoostDeviceTask::PyBoostDispatchMeta BuildReplayDispatchMeta(
+    const runtime::PyBoostDeviceTask::PyBoostDispatchMeta &dispatch_meta, const std::shared_ptr<OpRunner> &replay_op,
+    const Args &...args) {
+    std::vector<ValuePtr> input_values;
+    (CollectDispatchInputValues(&input_values, args), ...);
+    return RebindReplayDispatchMeta(dispatch_meta, input_values, replay_op);
+  }
+
   static runtime::PyBoostDeviceTask::PyBoostDispatchMeta BuildDispatchMeta(
     const PrimitivePtr &prim, const std::vector<ValuePtr> &input_values, const std::vector<tensor::TensorPtr> &outputs,
     const device::DeviceContext *device_context, size_t default_stream_id,
@@ -120,7 +201,7 @@ class PYBOOST_API PyBoostUtils {
   static runtime::PyBoostDeviceTask::PyBoostDispatchMeta BuildDispatchMeta(
     const PrimitivePtr &prim, const std::vector<tensor::TensorPtr> &outputs,
     const device::DeviceContext *device_context, size_t default_stream_id,
-    const std::function<void(size_t)> &set_stream_id_func, const Args &... args) {
+    const std::function<void(size_t)> &set_stream_id_func, const Args &...args) {
     std::vector<ValuePtr> input_values;
     (CollectDispatchInputValues(&input_values, args), ...);
     return BuildDispatchMeta(prim, input_values, outputs, device_context, default_stream_id, set_stream_id_func);
@@ -129,7 +210,7 @@ class PYBOOST_API PyBoostUtils {
   static runtime::PyBoostDeviceTask::PyBoostDispatchMeta BuildDispatchMeta(
     const PrimitivePtr &prim, const std::vector<tensor::TensorPtr> &outputs,
     const device::DeviceContext *device_context, const std::function<void(size_t)> &set_stream_id_func,
-    const Args &... args) {
+    const Args &...args) {
     std::vector<ValuePtr> input_values;
     (CollectDispatchInputValues(&input_values, args), ...);
     return BuildDispatchMeta(prim, input_values, outputs, device_context, set_stream_id_func);
@@ -143,6 +224,22 @@ class PYBOOST_API PyBoostUtils {
                                                                            const std::string &op_name);
 
  private:
+  static void PrepareCustomReplayInputDescriptors(const device::DeviceContext *device_context, size_t stream_id,
+                                                  const std::vector<ValuePtr> &input_values);
+  static runtime::PyBoostDeviceTask::PyBoostDispatchMeta RebindReplayDispatchMeta(
+    const runtime::PyBoostDeviceTask::PyBoostDispatchMeta &dispatch_meta,
+    const std::vector<ValuePtr> &replay_input_values, const std::shared_ptr<OpRunner> &replay_op);
+  static runtime::PyBoostDeviceTask::PyBoostDispatchMeta RebindReplayDispatchMeta(
+    const runtime::PyBoostDeviceTask::PyBoostDispatchMeta &dispatch_meta,
+    const std::vector<ValuePtr> &replay_input_values, const std::vector<tensor::TensorPtr> &replay_outputs,
+    const std::function<void(size_t)> &set_stream_id_func);
+  static runtime::PyBoostDeviceTask::PyBoostDispatchMeta RebindReplayDispatchMeta(
+    const runtime::PyBoostDeviceTask::PyBoostDispatchMeta &dispatch_meta,
+    const runtime::PyBoostDeviceTask::PyBoostDispatchMeta &compact_dispatch_meta);
+  static void MaybeAttachCompactViewReplayTask(const std::shared_ptr<runtime::PyBoostDeviceTask> &task,
+                                               const ReplayDispatchContext &context,
+                                               const runtime::PyBoostDeviceTask::PyBoostDispatchMeta &dispatch_meta);
+  static void MaybeAttachCompactCustomReplayTask(const std::shared_ptr<runtime::PyBoostDeviceTask> &task);
   // Create view output tensor
   static tensor::TensorPtr CreateOutputTensor(const DeviceContext *device_context, const tensor::TensorPtr &input,
                                               const TensorStorageInfoPtr &storage_info, const TypeId output_type);
@@ -449,6 +546,7 @@ class PYBOOST_API PyBoostUtils {
  private:
   static void PushReplayDispatchContext(ReplayDispatchContext context);
   static void PopReplayDispatchContext();
+  static void SetCurrentCompactReplayTaskFactory(std::function<void()> factory);
   static void MaybeAttachDispatchMetaFromContext(const std::shared_ptr<runtime::PyBoostDeviceTask> &task);
   static void CollectDispatchInputValues(std::vector<ValuePtr> *inputs, const ValuePtr &value) {
     if (inputs == nullptr || value == nullptr) {

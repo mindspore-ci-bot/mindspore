@@ -176,12 +176,14 @@ struct PyboostOpRunInfo {
   bool is_mint_api{false};
   bool lazy_is_candidate{false};
   bool lazy_replay_enabled{false};
+  bool lazy_cost_known{false};
   std::vector<ShapeVector> lazy_input_shapes{};
   std::vector<std::string> lazy_input_dtypes{};
   std::vector<ShapeVector> lazy_external_input_shapes{};
   std::vector<std::string> lazy_external_input_dtypes{};
   std::vector<std::weak_ptr<tensor::Tensor>> lazy_direct_input_tensors{};
   std::unordered_set<uint64_t> lazy_input_stub_ids{};
+  std::vector<stub::StubNodePtr> lazy_input_stubs{};
   std::unordered_set<uint64_t> lazy_output_stub_ids{};
   std::vector<stub::StubNodePtr> lazy_output_stubs{};
   std::string lazy_primitive_attr_signature{};

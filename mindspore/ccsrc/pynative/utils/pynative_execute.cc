@@ -240,17 +240,54 @@ std::shared_ptr<LazySchedulerReplayHandle> PyNativeExecutor::CreateLazyScheduler
 }
 
 void PyNativeExecutor::SetLazySchedulerReplayHandle(const std::shared_ptr<LazySchedulerReplayHandle> &handle) const {
-  if (handle == nullptr && lazy_scheduler_replay_handle_ != nullptr) {
+  const auto previous_handle = lazy_scheduler_replay_handle_;
+  if (handle == nullptr && previous_handle != nullptr) {
     runtime::Pipeline::Get().WaitAll();
   }
-  lazy_scheduler_replay_handle_ = handle;
   {
     std::lock_guard<std::mutex> lock(global_capture_handle_mutex_);
-    global_capture_handle_ = handle;
+    if (handle != nullptr && global_capture_handle_ != nullptr && global_capture_handle_ != handle) {
+      MS_LOG(EXCEPTION) << "Concurrent LazyScheduler captures are not supported.";
+    }
+    // A stale cancellation must not clear a capture installed by another
+    // owner. New captures are serialized by the check above.
+    if (handle != nullptr || global_capture_handle_ == previous_handle) {
+      global_capture_handle_ = handle;
+    }
   }
+  lazy_scheduler_replay_handle_ = handle;
   if (handle == nullptr) {
     lazy_scheduler_replay_op_scope_stack_.clear();
   }
+}
+
+bool PyNativeExecutor::IsLazySchedulerReplayCapturing() const {
+  if (lazy_scheduler_replay_handle_ != nullptr) {
+    return true;
+  }
+  // PyBoost device-task construction runs on a pipeline worker, while the
+  // explicit capture handle is installed by the Python owner thread. Backend
+  // capture already uses this process-wide handoff; descriptor compaction
+  // must observe the same active capture on the worker.
+  std::lock_guard<std::mutex> lock(global_capture_handle_mutex_);
+  return global_capture_handle_ != nullptr;
+}
+
+bool PyNativeExecutor::IsLazySchedulerReplayGradientCapture() const {
+  auto capture_handle = lazy_scheduler_replay_handle_;
+  if (capture_handle == nullptr) {
+    std::lock_guard<std::mutex> lock(global_capture_handle_mutex_);
+    capture_handle = global_capture_handle_;
+  }
+  return capture_handle != nullptr && capture_handle->IsGradientCapture();
+}
+
+void PyNativeExecutor::RecordLazySchedulerPythonShapeGuard(const tensor::TensorPtr &tensor, int64_t dim,
+                                                           int64_t expected) const {
+  if (lazy_scheduler_replay_handle_ == nullptr || tensor == nullptr || dim < 0) {
+    return;
+  }
+  lazy_scheduler_replay_handle_->RecordPythonShapeGuard(tensor, static_cast<size_t>(dim), expected);
 }
 
 void PyNativeExecutor::MaybeCaptureLazySchedulerReplayNode(
@@ -287,6 +324,9 @@ void PyNativeExecutor::ExitLazySchedulerReplayOp() const {
   }
   const auto state = lazy_scheduler_replay_op_scope_stack_.back();
   lazy_scheduler_replay_op_scope_stack_.pop_back();
+  if (state.replay_handle != nullptr && state.op_run_info != nullptr) {
+    state.replay_handle->FinalizePyBoostCapture(state.op_run_info);
+  }
   if (LazySchedulerReplayVerboseEnabled() && state.op_run_info != nullptr) {
     MS_LOG(INFO) << "[LazySchedulerReplay] exit op scope"
                  << ", op=" << GetReplayOpName(state.op_run_info)
@@ -308,8 +348,7 @@ void PyNativeExecutor::MaybeCaptureLazySchedulerReplayBackendTask(
     if (LazySchedulerReplayVerboseEnabled()) {
       const auto &dispatch_meta = task->dispatch_meta();
       MS_LOG(INFO) << "[LazySchedulerReplay] backend task observed (scoped)"
-                   << ", op=" << GetReplayOpName(state.op_run_info)
-                   << ", captured=" << captured
+                   << ", op=" << GetReplayOpName(state.op_run_info) << ", captured=" << captured
                    << ", backend_replay_supported=" << dispatch_meta.backend_replay_supported
                    << ", has_side_effect=" << dispatch_meta.has_side_effect
                    << ", has_inplace_or_view=" << dispatch_meta.has_inplace_or_view
@@ -331,8 +370,7 @@ void PyNativeExecutor::MaybeCaptureLazySchedulerReplayBackendTask(
   if (LazySchedulerReplayVerboseEnabled()) {
     const auto &dispatch_meta = task->dispatch_meta();
     MS_LOG(INFO) << "[LazySchedulerReplay] backend task observed (direct)"
-                 << ", captured=" << captured
-                 << ", backend_replay_supported=" << dispatch_meta.backend_replay_supported
+                 << ", captured=" << captured << ", backend_replay_supported=" << dispatch_meta.backend_replay_supported
                  << ", has_side_effect=" << dispatch_meta.has_side_effect
                  << ", has_inplace_or_view=" << dispatch_meta.has_inplace_or_view
                  << ", has_unknown_risk=" << dispatch_meta.has_unknown_risk
@@ -358,8 +396,7 @@ void PyNativeExecutor::MaybeCaptureLazySchedulerReplayBackendTask(
   const bool captured = capture_handle->CaptureBackendTask(task);
   if (LazySchedulerReplayVerboseEnabled()) {
     MS_LOG(INFO) << "[LazySchedulerReplay] backend op task observed (direct)"
-                 << ", op=" << GetReplayOpName(op_run_info)
-                 << ", captured=" << captured
+                 << ", op=" << GetReplayOpName(op_run_info) << ", captured=" << captured
                  << ", is_infer=" << op_run_info->is_infer;
   }
 }
@@ -772,13 +809,15 @@ void RegPyNativeExecutor(const py::module *m) {
     .def("finish_capture", &LazySchedulerReplayHandle::FinishCapture, py::arg("output"),
          "finish explicit lazy-scheduler capture")
     .def("replay", &LazySchedulerReplayHandle::Replay, "replay a captured lazy-scheduler queue")
-    .def("update_fallback_output", &LazySchedulerReplayHandle::UpdateFallbackOutput, py::arg("output"),
-         "update captured output stubs from fallback execution")
     .def("is_replayable", &LazySchedulerReplayHandle::IsReplayable, "check whether replay is available")
     .def("is_captured", &LazySchedulerReplayHandle::IsCaptured, "check whether capture has been completed")
     .def("requires_backend_replay", &LazySchedulerReplayHandle::RequiresBackendReplay,
          "check whether explicit replay requires a backend-only queue")
-    .def("last_invalid_reason", &LazySchedulerReplayHandle::LastInvalidReason, "get the last replay invalid reason");
+    .def("last_invalid_reason", &LazySchedulerReplayHandle::LastInvalidReason, "get the last replay invalid reason")
+    .def("timing_stats", &LazySchedulerReplayHandle::TimingStats, py::arg("log_summary") = false,
+         "return accumulated DyGE planning and guard-validation timings")
+    .def("reset_timing_stats", &LazySchedulerReplayHandle::ResetTimingStats,
+         "reset accumulated DyGE planning and guard-validation timings");
 
   (void)py::class_<PyNativeExecutor, std::shared_ptr<PyNativeExecutor>>(*m, "PyNativeExecutor_")
     .def_static("get_instance", &PyNativeExecutor::GetInstance, "PyNativeExecutor get_instance.")
@@ -813,6 +852,9 @@ void RegPyNativeExecutor(const py::module *m) {
     .def("run_op_async", &PyNativeExecutor::RunOpStub, "run op asynchronously")
     .def("create_lazy_scheduler_replay_handle", &PyNativeExecutor::CreateLazySchedulerReplayHandle,
          "create an explicit lazy-scheduler replay handle")
+    .def("record_lazy_scheduler_python_shape_guard", &PyNativeExecutor::RecordLazySchedulerPythonShapeGuard,
+         py::arg("tensor"), py::arg("dim"), py::arg("expected"),
+         "record a Python-observed tensor extent while capturing a replay plan")
     .def("register_lazy_scheduler_op_cost", &PyNativeExecutor::RegisterLazySchedulerOpCost,
          "register lazy scheduler op cost by op_name + input_shape + input_dtype")
     .def("clear_lazy_scheduler_op_costs", &PyNativeExecutor::ClearLazySchedulerOpCosts,

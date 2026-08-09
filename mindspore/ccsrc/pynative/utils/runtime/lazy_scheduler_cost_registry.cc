@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <mutex>
 #include <sstream>
 
@@ -45,7 +46,8 @@ LazySchedulerCostRegistry &LazySchedulerCostRegistry::GetInstance() {
 
 bool LazySchedulerCostRegistry::Register(const std::string &op_name, const std::vector<ShapeVector> &input_shapes,
                                          const std::vector<std::string> &input_dtypes, double cpu_us, double npu_us) {
-  if (op_name.empty() || input_shapes.size() != input_dtypes.size() || cpu_us <= 0.0 || npu_us <= 0.0) {
+  if (op_name.empty() || input_shapes.size() != input_dtypes.size() || !std::isfinite(cpu_us) ||
+      !std::isfinite(npu_us) || cpu_us <= 0.0 || npu_us <= 0.0) {
     return false;
   }
   const auto key = BuildKey(op_name, input_shapes, input_dtypes);
@@ -99,7 +101,8 @@ std::string LazySchedulerCostRegistry::NormalizeDtype(const std::string &dtype) 
   return normalized_dtype.empty() ? "unknown" : normalized_dtype;
 }
 
-std::string LazySchedulerCostRegistry::BuildKey(const std::string &op_name, const std::vector<ShapeVector> &input_shapes,
+std::string LazySchedulerCostRegistry::BuildKey(const std::string &op_name,
+                                                const std::vector<ShapeVector> &input_shapes,
                                                 const std::vector<std::string> &input_dtypes) {
   std::ostringstream oss;
   oss << NormalizeText(op_name) << "#n=" << input_shapes.size() << "#";
