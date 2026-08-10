@@ -102,6 +102,8 @@ class MintLazyScheduler {
 
   struct ReplaySession {
     SessionMode mode{SessionMode::kDisabled};
+    size_t window_size{64};
+    bool verbose{false};
     std::string scope_key{};
     std::string cache_key{};
     std::shared_ptr<LazySchedulePlan> selected_plan{nullptr};

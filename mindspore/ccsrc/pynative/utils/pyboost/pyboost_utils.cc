@@ -754,7 +754,7 @@ void PyBoostUtils::DispatchRun(const std::shared_ptr<runtime::PyBoostDeviceTask>
     }
     return;
   }
-  if (pynative::PyNativeExecutor::IsLazySchedulerReplayCaptureActive()) {
+  if (pynative::PyNativeExecutor::IsCurrentThreadLazySchedulerReplayCapturing()) {
     MaybeAttachCompactCustomReplayTask(task);
     pynative::PyNativeExecutor::GetInstance()->MaybeCaptureLazySchedulerReplayBackendTask(task);
   }
@@ -771,7 +771,7 @@ void PyBoostUtils::DispatchRun(const std::shared_ptr<runtime::PyBoostDeviceTask>
 }
 
 bool PyBoostUtils::NeedBuildDispatchMeta() {
-  if (pynative::PyNativeExecutor::IsLazySchedulerReplayCaptureActive()) {
+  if (pynative::PyNativeExecutor::IsCurrentThreadLazySchedulerReplayCapturing()) {
     return true;
   }
   static const auto runtime_conf = runtime::RuntimeConf::GetInstance();
@@ -779,7 +779,7 @@ bool PyBoostUtils::NeedBuildDispatchMeta() {
 }
 
 bool PyBoostUtils::IsReplayCaptureActive() {
-  if (!pynative::PyNativeExecutor::IsLazySchedulerReplayCaptureActive()) {
+  if (!pynative::PyNativeExecutor::IsCurrentThreadLazySchedulerReplayCapturing()) {
     return false;
   }
   const auto &executor = pynative::PyNativeExecutor::GetInstance();
@@ -792,7 +792,8 @@ bool PyBoostUtils::IsReplayCaptureActive() {
 }
 
 bool PyBoostUtils::NeedCompactReplayTask(const runtime::PyBoostDeviceTask::PyBoostDispatchMeta &dispatch_meta) {
-  return pynative::PyNativeExecutor::IsLazySchedulerReplayCaptureActive() && dispatch_meta.backend_replay_supported &&
+  return pynative::PyNativeExecutor::IsCurrentThreadLazySchedulerReplayCapturing() &&
+         dispatch_meta.backend_replay_supported &&
          !dispatch_meta.shape_value_dependent && !dispatch_meta.has_side_effect && !dispatch_meta.has_inplace_or_view;
 }
 
@@ -1069,7 +1070,7 @@ void PyBoostUtils::MaybeAttachCompactViewReplayTask(
   const runtime::PyBoostDeviceTask::PyBoostDispatchMeta &dispatch_meta) {
   if (task == nullptr || context.device_context == nullptr || !dispatch_meta.backend_replay_supported ||
       !dispatch_meta.is_view || dispatch_meta.is_inplace || dispatch_meta.shape_value_dependent ||
-      !pynative::PyNativeExecutor::GetInstance()->IsLazySchedulerReplayCapturing()) {
+      !pynative::PyNativeExecutor::IsCurrentThreadLazySchedulerReplayCapturing()) {
     return;
   }
 

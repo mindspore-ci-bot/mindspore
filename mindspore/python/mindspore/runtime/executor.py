@@ -16,6 +16,7 @@
 """Executor manager interfaces."""
 from collections import OrderedDict
 import inspect
+import threading
 import time
 from mindspore._c_expression import RuntimeConf, PyNativeExecutor_
 from mindspore.runtime.thread_bind_core import _get_cpu_affinity_strategy, _validate_affinity_cpu_list, \
@@ -31,6 +32,71 @@ from mindspore import _lazy_scheduler_state
 # Retain only the active shape so switching among large (up to 16K) sequences
 # cannot accumulate several model-sized plans and fail where eager succeeds.
 _LAZY_SCHEDULER_PLAN_CACHE_LIMIT = 1
+
+
+class _LazySchedulerRuntimeConfigManager:
+    """Maintain process-global RuntimeConf values for overlapping scopes."""
+
+    _lock = threading.RLock()
+    _active = []
+    _baseline = None
+
+    @staticmethod
+    def _read(runtime_conf):
+        return (
+            runtime_conf.get_pynative_lazy_scheduler_enabled(),
+            runtime_conf.get_pynative_lazy_scheduler_window_size(),
+            runtime_conf.get_pynative_lazy_scheduler_verbose(),
+        )
+
+    @staticmethod
+    def _write(runtime_conf, state):
+        runtime_conf.set_pynative_lazy_scheduler_enabled(state[0])
+        runtime_conf.set_pynative_lazy_scheduler_window_size(state[1])
+        runtime_conf.set_pynative_lazy_scheduler_verbose(state[2])
+
+    @classmethod
+    def enter(cls, window_size, verbose):
+        """Register a scope and make the most recently entered configuration visible."""
+        runtime_conf = RuntimeConf.get_instance()
+        with cls._lock:
+            if not cls._active:
+                cls._baseline = cls._read(runtime_conf)
+            token = object()
+            cls._active.append((token, window_size, verbose))
+            try:
+                cls._write(runtime_conf, (True, window_size, verbose))
+            except BaseException:
+                cls._active.pop()
+                if cls._active:
+                    _, previous_window_size, previous_verbose = cls._active[-1]
+                    cls._write(runtime_conf, (True, previous_window_size, previous_verbose))
+                else:
+                    restore = cls._baseline
+                    cls._baseline = None
+                    if restore is not None:
+                        cls._write(runtime_conf, restore)
+                raise
+            return token
+
+    @classmethod
+    def exit(cls, token):
+        """Remove a scope without assuming scopes on different threads exit in LIFO order."""
+        runtime_conf = RuntimeConf.get_instance()
+        with cls._lock:
+            index = next((i for i in range(len(cls._active) - 1, -1, -1)
+                          if cls._active[i][0] is token), None)
+            if index is None:
+                return
+            cls._active.pop(index)
+            if cls._active:
+                _, window_size, verbose = cls._active[-1]
+                cls._write(runtime_conf, (True, window_size, verbose))
+                return
+            baseline = cls._baseline
+            cls._baseline = None
+            if baseline is not None:
+                cls._write(runtime_conf, baseline)
 
 
 def _lazy_scheduler_value_signature(value):
@@ -113,14 +179,14 @@ class _LazySchedulerCtx:
     def __init__(self, window_size, verbose):
         self._window_size = window_size
         self._verbose = verbose
-        self._state_stack = []
-        self._scope_key_stack = []
+        self._scope_state = threading.local()
+        self._plan_lock = threading.RLock()
+        self._capture_in_progress = False
         self._captured_workload = None
         self._captured_args = ()
         self._captured_kwargs = {}
         self._captured_output = None
         self._plan_cache = OrderedDict()
-        self._scope_key_hint = None
         self._timing_counters = {
             "cache_lookup_ns": 0,
             "cache_lookup_calls": 0,
@@ -134,26 +200,31 @@ class _LazySchedulerCtx:
         }
         self._replay_handle = None
 
+    def _thread_scope_stacks(self):
+        state_stack = getattr(self._scope_state, "state_stack", None)
+        if state_stack is None:
+            state_stack = []
+            self._scope_state.state_stack = state_stack
+        scope_key_stack = getattr(self._scope_state, "scope_key_stack", None)
+        if scope_key_stack is None:
+            scope_key_stack = []
+            self._scope_state.scope_key_stack = scope_key_stack
+        return state_stack, scope_key_stack
+
     def __enter__(self):
-        runtime_conf = RuntimeConf.get_instance()
-        previous_state = (
-            runtime_conf.get_pynative_lazy_scheduler_enabled(),
-            runtime_conf.get_pynative_lazy_scheduler_window_size(),
-            runtime_conf.get_pynative_lazy_scheduler_verbose(),
-        )
-        scope_key = self._scope_key_hint or _build_lazy_scheduler_scope_key()
+        state_stack, scope_key_stack = self._thread_scope_stacks()
+        scope_key = getattr(self._scope_state, "scope_key_hint", None) or _build_lazy_scheduler_scope_key()
+        config_token = None
         tracking_entered = False
         cxx_scope_entered = False
         try:
-            runtime_conf.set_pynative_lazy_scheduler_enabled(True)
-            runtime_conf.set_pynative_lazy_scheduler_window_size(self._window_size)
-            runtime_conf.set_pynative_lazy_scheduler_verbose(self._verbose)
+            config_token = _LazySchedulerRuntimeConfigManager.enter(self._window_size, self._verbose)
             _lazy_scheduler_state.enter_mint_scope_tracking()
             tracking_entered = True
             PyNativeExecutor_.get_instance().lazy_scheduler_scope_enter(scope_key)
             cxx_scope_entered = True
-            self._state_stack.append(previous_state)
-            self._scope_key_stack.append(scope_key)
+            state_stack.append(config_token)
+            scope_key_stack.append(scope_key)
         except BaseException:
             if cxx_scope_entered:
                 try:
@@ -162,25 +233,24 @@ class _LazySchedulerCtx:
                     logger.warning("LazyScheduler failed to clean up an interrupted scope entry: %s", cleanup_error)
             if tracking_entered:
                 _lazy_scheduler_state.exit_mint_scope_tracking()
-            runtime_conf.set_pynative_lazy_scheduler_enabled(previous_state[0])
-            runtime_conf.set_pynative_lazy_scheduler_window_size(previous_state[1])
-            runtime_conf.set_pynative_lazy_scheduler_verbose(previous_state[2])
+            if config_token is not None:
+                _LazySchedulerRuntimeConfigManager.exit(config_token)
             raise
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        if not self._state_stack:
+        state_stack, scope_key_stack = self._thread_scope_stacks()
+        if not state_stack:
             return False
-        previous_state = self._state_stack.pop()
-        scope_key = self._scope_key_stack.pop()
-        runtime_conf = RuntimeConf.get_instance()
+        config_token = state_stack.pop()
+        scope_key = scope_key_stack.pop()
         try:
             PyNativeExecutor_.get_instance().lazy_scheduler_scope_exit(scope_key)
         finally:
-            _lazy_scheduler_state.exit_mint_scope_tracking()
-            runtime_conf.set_pynative_lazy_scheduler_enabled(previous_state[0])
-            runtime_conf.set_pynative_lazy_scheduler_window_size(previous_state[1])
-            runtime_conf.set_pynative_lazy_scheduler_verbose(previous_state[2])
+            try:
+                _lazy_scheduler_state.exit_mint_scope_tracking()
+            finally:
+                _LazySchedulerRuntimeConfigManager.exit(config_token)
         return False
 
     @staticmethod
@@ -217,6 +287,14 @@ class _LazySchedulerCtx:
         self._captured_output = None
         self._replay_handle = None
 
+    def _abandon_capture(self, forget_workload):
+        """Release a failed plan and optionally restore the never-captured state."""
+        self._retire_active_plan()
+        if forget_workload:
+            self._captured_workload = None
+            self._captured_args = ()
+            self._captured_kwargs = {}
+
     def _capture_plan(self, workload, static_args, static_kwargs, cache_key, strict, is_replanning):
         """Execute once under capture, resolve replay levels, and cache the resulting plan."""
         if not callable(workload):
@@ -241,12 +319,12 @@ class _LazySchedulerCtx:
             capture_started = True
             _lazy_scheduler_state.enter_python_shape_guard_capture()
             try:
-                self._scope_key_hint = _lazy_scheduler_callable_scope_key(workload)
+                self._scope_state.scope_key_hint = _lazy_scheduler_callable_scope_key(workload)
                 try:
                     with self:
                         output = workload(*static_args, **static_kwargs)
                 finally:
-                    self._scope_key_hint = None
+                    self._scope_state.scope_key_hint = None
             finally:
                 _lazy_scheduler_state.exit_python_shape_guard_capture()
             self._captured_output = output
@@ -258,31 +336,41 @@ class _LazySchedulerCtx:
                     self._replay_handle.cancel_capture()
                 except BaseException as cancel_error:  # pylint: disable=broad-except
                     logger.warning("LazyScheduler failed to clean up an interrupted capture: %s", cancel_error)
+            self._abandon_capture(forget_workload=strict)
             raise
         capture_ns = time.perf_counter_ns() - capture_start
         if not is_replanning:
             self._timing_counters["initial_capture_ns"] += capture_ns
             self._timing_counters["initial_capture_calls"] += 1
-        if not self._replay_handle.is_replayable():
+        replayable = self._replay_handle.is_replayable()
+        if not replayable:
             reason = self._replay_handle.last_invalid_reason()
+            if self._verbose and reason:
+                logger.info("LazyScheduler explicit capture finished without replay support: %s", reason)
+            captured_output = self._captured_output
+            self._abandon_capture(forget_workload=strict)
             if strict:
                 raise RuntimeError(
                     "LazyScheduler explicit capture did not produce a reusable replay plan"
                     + (f": {reason}" if reason else ".")
                 )
-            return self._captured_output
-        if self._verbose and not self._replay_handle.is_replayable():
-            reason = self._replay_handle.last_invalid_reason()
-            if reason:
-                logger.info("LazyScheduler explicit capture finished without replay support: %s", reason)
-        if self._replay_handle.is_replayable():
-            self._store_active_plan(cache_key)
+            return captured_output
+        self._store_active_plan(cache_key)
         return self._captured_output
 
     def capture(self, workload, *static_args, **static_kwargs):
         """Capture a replayable lazy-scheduler queue for one callable invocation."""
-        cache_key = self._plan_cache_key(workload, static_args, static_kwargs)
-        return self._capture_plan(workload, static_args, static_kwargs, cache_key, strict=True, is_replanning=False)
+        with self._plan_lock:
+            if self._capture_in_progress:
+                raise RuntimeError("Recursive LazyScheduler capture is not supported.")
+            self._capture_in_progress = True
+            try:
+                cache_key = self._plan_cache_key(workload, static_args, static_kwargs)
+                return self._capture_plan(
+                    workload, static_args, static_kwargs, cache_key, strict=True, is_replanning=False
+                )
+            finally:
+                self._capture_in_progress = False
 
     def _lookup_plan(self, workload, static_args, static_kwargs):
         lookup_start = time.perf_counter_ns()
@@ -300,9 +388,12 @@ class _LazySchedulerCtx:
 
     def _replan(self, cache_key, static_args, static_kwargs, reason):
         """Use the eager capture execution as fallback and install its newly resolved plan."""
+        if self._capture_in_progress:
+            raise RuntimeError("Recursive LazyScheduler capture is not supported.")
         replanning_start = time.perf_counter_ns()
         self._timing_counters["fallback_calls"] += 1
         self._timing_counters["replanning_calls"] += 1
+        self._capture_in_progress = True
         try:
             return self._capture_plan(
                 self._captured_workload,
@@ -313,33 +404,45 @@ class _LazySchedulerCtx:
                 is_replanning=True,
             )
         finally:
+            self._capture_in_progress = False
             self._timing_counters["replanning_ns"] += time.perf_counter_ns() - replanning_start
             if self._verbose:
                 logger.info("[DyGEOverhead] replanning reason=%s", reason)
 
     def replay(self, *static_args, **static_kwargs):
         """Query the plan cache, replay a valid plan, or eagerly recapture on a miss."""
-        if self._captured_workload is None:
-            raise RuntimeError("The 'lazy_scheduler.replay' can only be called after 'capture'.")
-        if not static_args and not static_kwargs:
-            static_args = self._captured_args
-            static_kwargs = self._captured_kwargs
-        cache_key, plan = self._lookup_plan(self._captured_workload, static_args, static_kwargs)
-        if plan is None:
-            return self._replan(cache_key, static_args, static_kwargs, "plan cache miss")
-        self._activate_plan(plan)
-        if self._replay_handle.is_replayable() and self._replay_handle.replay():
-            return self._captured_output
-        reason = self._replay_handle.last_invalid_reason() or "guard validation or replay failed"
-        return self._replan(cache_key, static_args, static_kwargs, reason)
+        with self._plan_lock:
+            if self._capture_in_progress:
+                raise RuntimeError("LazyScheduler replay is not available during capture.")
+            if self._captured_workload is None:
+                raise RuntimeError("The 'lazy_scheduler.replay' can only be called after 'capture'.")
+            if not static_args and not static_kwargs:
+                static_args = self._captured_args
+                static_kwargs = self._captured_kwargs
+            cache_key, plan = self._lookup_plan(self._captured_workload, static_args, static_kwargs)
+            if plan is None:
+                return self._replan(cache_key, static_args, static_kwargs, "plan cache miss")
+            self._activate_plan(plan)
+            if self._replay_handle.is_replayable() and self._replay_handle.replay():
+                return self._captured_output
+            reason = self._replay_handle.last_invalid_reason() or "guard validation or replay failed"
+            return self._replan(cache_key, static_args, static_kwargs, reason)
 
     def clear_plan_cache(self):
         """Invalidate cached explicit replay plans; the next replay automatically replans."""
-        PyNativeExecutor_.get_instance().sync()
-        self._retire_active_plan()
+        with self._plan_lock:
+            if self._capture_in_progress:
+                raise RuntimeError("The LazyScheduler plan cache cannot be cleared during capture.")
+            PyNativeExecutor_.get_instance().sync()
+            self._retire_active_plan()
 
     def timing_stats(self, log_summary=False):
         """Return accumulated profiling-independent DyGE overhead counters."""
+        with self._plan_lock:
+            return self._timing_stats(log_summary)
+
+    def _timing_stats(self, log_summary):
+        """Collect timing counters while the controller lock is held."""
         handles = {}
         for plan in self._plan_cache.values():
             handle = plan["handle"]
@@ -415,6 +518,11 @@ class _LazySchedulerCtx:
 
     def reset_timing_stats(self):
         """Reset controller and replay-handle timing counters."""
+        with self._plan_lock:
+            self._reset_timing_stats()
+
+    def _reset_timing_stats(self):
+        """Reset timing counters while the controller lock is held."""
         for key in self._timing_counters:
             self._timing_counters[key] = 0
         handles = {id(plan["handle"]): plan["handle"] for plan in self._plan_cache.values()}
@@ -498,6 +606,9 @@ def lazy_scheduler(window_size=64, verbose=False):
         ``lazy_scheduler.capture(workload, *static_args, **static_kwargs)`` captures a replayable C++ queue,
         and ``lazy_scheduler.replay()`` replays that queue directly from runtime when the captured workload
         remains valid.
+        Explicit arguments and Tensor shapes observed by Python are guarded. Non-Tensor values read only from
+        a closure are assumed to remain unchanged; pass changing scalars or configuration as explicit arguments
+        so a different value triggers replanning.
 
     Args:
         window_size (int, optional): Sliding window size for op reorder. Default: ``64``.

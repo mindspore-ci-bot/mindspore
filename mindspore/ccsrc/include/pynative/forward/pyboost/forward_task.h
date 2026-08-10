@@ -31,8 +31,7 @@ namespace pynative {
 
 class PYNATIVE_EXPORT PyboostTask : public runtime::AsyncTask {
  public:
-  PyboostTask(std::function<void(const PyboostOpRunInfoPtr &op_run_info)> run_func, PyboostOpRunInfoPtr op_run_info)
-      : AsyncTask(runtime::kFrontendTask), run_func_(std::move(run_func)), op_run_info_(std::move(op_run_info)) {}
+  PyboostTask(std::function<void(const PyboostOpRunInfoPtr &op_run_info)> run_func, PyboostOpRunInfoPtr op_run_info);
   ~PyboostTask() override = default;
   void Run() override;
   void SetException(const std::exception_ptr &e) override;
@@ -41,19 +40,16 @@ class PYNATIVE_EXPORT PyboostTask : public runtime::AsyncTask {
  private:
   std::function<void(const PyboostOpRunInfoPtr &op_run_info)> run_func_;
   PyboostOpRunInfoPtr op_run_info_;
+  std::shared_ptr<class LazySchedulerReplayHandle> lazy_scheduler_replay_handle_{nullptr};
 };
 
 class PYNATIVE_EXPORT FrontendTask : public runtime::AsyncTask {
  public:
-  FrontendTask(std::function<void(const FrontendOpRunInfoPtr &op_run_info)> run_func, FrontendOpRunInfoPtr op_run_info)
-      : AsyncTask(runtime::kFrontendTask), run_func_(std::move(run_func)), op_run_info_(std::move(op_run_info)) {}
+  FrontendTask(std::function<void(const FrontendOpRunInfoPtr &op_run_info)> run_func,
+               FrontendOpRunInfoPtr op_run_info);
   FrontendTask(std::function<void(const FrontendOpRunInfoPtr &op_run_info)> run_infer_func,
                std::function<void(const FrontendOpRunInfoPtr &op_run_info)> run_dispatch_func,
-               FrontendOpRunInfoPtr op_run_info)
-      : AsyncTask(runtime::kFrontendTask),
-        run_infer_func_(std::move(run_infer_func)),
-        run_dispatch_func_(std::move(run_dispatch_func)),
-        op_run_info_(std::move(op_run_info)) {}
+               FrontendOpRunInfoPtr op_run_info);
   ~FrontendTask() override = default;
   void Run() override;
   virtual void RunInferOnly();
@@ -67,16 +63,13 @@ class PYNATIVE_EXPORT FrontendTask : public runtime::AsyncTask {
   std::function<void(const FrontendOpRunInfoPtr &op_run_info)> run_infer_func_;
   std::function<void(const FrontendOpRunInfoPtr &op_run_info)> run_dispatch_func_;
   FrontendOpRunInfoPtr op_run_info_;
+  std::shared_ptr<class LazySchedulerReplayHandle> lazy_scheduler_replay_handle_{nullptr};
 };
 
 class PYNATIVE_EXPORT PassthroughFrontendTask : public runtime::AsyncTask {
  public:
-  explicit PassthroughFrontendTask(std::function<void(void)> run_func)
-      : AsyncTask(runtime::kFrontendTask), run_func_(std::move(run_func)) {}
-  explicit PassthroughFrontendTask(std::function<void(void)> run_func, std::function<void()> set_exception_func)
-      : AsyncTask(runtime::kFrontendTask),
-        run_func_(std::move(run_func)),
-        set_exception_func_(std::move(set_exception_func)) {}
+  explicit PassthroughFrontendTask(std::function<void(void)> run_func);
+  explicit PassthroughFrontendTask(std::function<void(void)> run_func, std::function<void()> set_exception_func);
   ~PassthroughFrontendTask() override = default;
   void Run() override;
   void SetException(const std::exception_ptr &e) override;
@@ -84,6 +77,7 @@ class PYNATIVE_EXPORT PassthroughFrontendTask : public runtime::AsyncTask {
  private:
   std::function<void(void)> run_func_;
   std::function<void()> set_exception_func_;
+  std::shared_ptr<class LazySchedulerReplayHandle> lazy_scheduler_replay_handle_{nullptr};
 };
 
 class PYNATIVE_EXPORT PyboostPromiseTask : public PyboostTask {
@@ -106,10 +100,7 @@ class PYNATIVE_EXPORT PyboostPromiseTask : public PyboostTask {
 
 class PYNATIVE_EXPORT ViewPyboostPromiseTask : public runtime::AsyncTask {
  public:
-  explicit ViewPyboostPromiseTask(std::function<void(void)> run_func, std::function<void()> set_exception_func)
-      : AsyncTask(runtime::kFrontendTask),
-        run_func_(std::move(run_func)),
-        set_exception_func_(std::move(set_exception_func)) {}
+  explicit ViewPyboostPromiseTask(std::function<void(void)> run_func, std::function<void()> set_exception_func);
   ~ViewPyboostPromiseTask() override = default;
   void Run() override;
   void SetException(const std::exception_ptr &e) override;
@@ -117,6 +108,7 @@ class PYNATIVE_EXPORT ViewPyboostPromiseTask : public runtime::AsyncTask {
  private:
   std::function<void(void)> run_func_;
   std::function<void()> set_exception_func_;
+  std::shared_ptr<class LazySchedulerReplayHandle> lazy_scheduler_replay_handle_{nullptr};
 };
 
 class PYNATIVE_EXPORT CapturedPyboostReplayTask : public runtime::AsyncTask {
@@ -163,14 +155,7 @@ class SliceOpFrontendTask : public runtime::AsyncTask {
                        bool requires_grad, const stub::StubNodePtr &stub_output, size_t stream_id)>
       run_func,
     std::vector<ValuePtr> input_values, std::vector<SliceOpInfoPtr> slice_op_infos, bool requires_grad,
-    const stub::StubNodePtr &stub_output, size_t stream_id)
-      : AsyncTask(runtime::kFrontendTask),
-        run_func_(std::move(run_func)),
-        input_values_(std::move(input_values)),
-        slice_op_infos_(std::move(slice_op_infos)),
-        requires_grad_(requires_grad),
-        stub_output_(stub_output),
-        stream_id_(stream_id) {}
+    const stub::StubNodePtr &stub_output, size_t stream_id);
   ~SliceOpFrontendTask() override = default;
   void Run() override;
   void SetException(const std::exception_ptr &e) override;
@@ -184,6 +169,7 @@ class SliceOpFrontendTask : public runtime::AsyncTask {
   bool requires_grad_{false};
   stub::StubNodePtr stub_output_;
   size_t stream_id_{kDefaultStreamIndex};
+  std::shared_ptr<class LazySchedulerReplayHandle> lazy_scheduler_replay_handle_{nullptr};
 };
 
 using BackendOpRunInfoPtr = session::BackendOpRunInfoPtr;

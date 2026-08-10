@@ -15,13 +15,25 @@
  */
 
 #include "pynative/backward/op_grad/bprop_task.h"
+#include "include/pynative/utils/pynative_execute.h"
 #include "utils/log_adapter.h"
 #include "pybind_api/gil_scoped_long_running.h"
 #include "tools/profiler/profiler.h"
 
 namespace mindspore {
 namespace pynative {
+BpropTask::BpropTask(const std::function<void(void)> &task)
+    : AsyncTask(runtime::kBpropTask),
+      run_task_(task),
+      lazy_scheduler_replay_handle_(PyNativeExecutor::GetCurrentLazySchedulerReplayHandle()) {}
+
+BpropTask::BpropTask(std::function<void(void)> &&task)
+    : AsyncTask(runtime::kBpropTask),
+      run_task_(std::move(task)),
+      lazy_scheduler_replay_handle_(PyNativeExecutor::GetCurrentLazySchedulerReplayHandle()) {}
+
 void BpropTask::Run() {
+  LazySchedulerReplayThreadContextGuard replay_context_guard(lazy_scheduler_replay_handle_);
   runtime::ProfilerRecorder profiler(runtime::ProfilerModule::kPynative, runtime::ProfilerEvent::kPyNativeBpropTask,
                                      runtime::ProfilerRecorder::kNoName, false);
   MS_LOG(DEBUG) << "run construct bprop task";

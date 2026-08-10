@@ -37,6 +37,8 @@
 namespace mindspore::pynative {
 namespace py = pybind11;
 
+class LazySchedulerReplayThreadContextGuard;
+
 class PYNATIVE_EXPORT PyNativeExecutor : public std::enable_shared_from_this<PyNativeExecutor> {
  public:
   static const std::shared_ptr<PyNativeExecutor> &GetInstance() {
@@ -78,6 +80,8 @@ class PYNATIVE_EXPORT PyNativeExecutor : public std::enable_shared_from_this<PyN
   static bool IsLazySchedulerReplayCaptureActive() {
     return lazy_scheduler_replay_capture_active_.load(std::memory_order_acquire);
   }
+  static bool IsCurrentThreadLazySchedulerReplayCapturing();
+  static std::shared_ptr<class LazySchedulerReplayHandle> GetCurrentLazySchedulerReplayHandle();
   bool IsLazySchedulerReplayCapturing() const;
   bool IsLazySchedulerReplayGradientCapture() const;
   void RecordLazySchedulerPythonShapeGuard(const tensor::TensorPtr &tensor, int64_t dim, int64_t expected) const;
@@ -143,8 +147,8 @@ class PYNATIVE_EXPORT PyNativeExecutor : public std::enable_shared_from_this<PyN
   int64_t CurrentAutoDiffEngineId();
 
  private:
+  friend class LazySchedulerReplayThreadContextGuard;
   PyNativeExecutor() = default;
-  bool IsLazySchedulerEnabled() const;
   bool IsLazySchedulerInScope() const;
   static std::shared_ptr<PyNativeExecutor> executor_;
   static std::mutex instance_lock_;
@@ -153,9 +157,9 @@ class PYNATIVE_EXPORT PyNativeExecutor : public std::enable_shared_from_this<PyN
   inline static thread_local size_t mint_api_scope_depth_{0};
   inline static thread_local bool current_pyboost_mint_api_{false};
   inline static thread_local std::shared_ptr<class LazySchedulerReplayHandle> lazy_scheduler_replay_handle_{nullptr};
-  // Non-thread-local: visible from all threads (frontend, bprop) during capture.
-  // Protected by global_capture_handle_mutex_. Set in BeginCapture, cleared only after
-  // Pipeline::WaitAll() drains in-flight tasks so every DispatchRun call can find the handle.
+  // Process-global ownership marker used only to serialize captures and provide
+  // a cheap active-capture gate. Worker access to the handle itself is
+  // provenance-based through LazySchedulerReplayThreadContextGuard.
   inline static std::shared_ptr<class LazySchedulerReplayHandle> global_capture_handle_{nullptr};
   inline static std::mutex global_capture_handle_mutex_;
   inline static std::atomic<bool> lazy_scheduler_replay_capture_active_{false};
@@ -167,6 +171,22 @@ class PYNATIVE_EXPORT PyNativeExecutor : public std::enable_shared_from_this<PyN
   static ForwardExecutorPtr forward_executor_;
   static GradExecutorPtr grad_executor_;
   static std::shared_ptr<class MintLazyScheduler> lazy_scheduler_;
+};
+
+// Propagates capture provenance across the existing asynchronous PyNative
+// pipeline without exposing a process-global capture handle to unrelated
+// threads. A task stores the current handle when it is dispatched and
+// installs it only while that task runs.
+class PYNATIVE_EXPORT LazySchedulerReplayThreadContextGuard {
+ public:
+  explicit LazySchedulerReplayThreadContextGuard(const std::shared_ptr<class LazySchedulerReplayHandle> &handle);
+  ~LazySchedulerReplayThreadContextGuard();
+  LazySchedulerReplayThreadContextGuard(const LazySchedulerReplayThreadContextGuard &) = delete;
+  LazySchedulerReplayThreadContextGuard &operator=(const LazySchedulerReplayThreadContextGuard &) = delete;
+
+ private:
+  std::shared_ptr<class LazySchedulerReplayHandle> previous_handle_{nullptr};
+  bool active_{false};
 };
 }  // namespace mindspore::pynative
 #endif  // MINDSPORE_CCSRC_PIPELINE_PYNATIVE_PYNATIVE_EXECUTE_H_

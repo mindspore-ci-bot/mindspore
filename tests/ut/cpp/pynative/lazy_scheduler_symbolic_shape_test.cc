@@ -15,6 +15,7 @@
  */
 
 #include <memory>
+#include <limits>
 #include <utility>
 #include "gtest/gtest.h"
 #include "include/utils/stub_tensor.h"
@@ -145,5 +146,14 @@ TEST(LazySchedulerSymbolicShape, ReusableStubReleasesIntermediateValue) {
   ASSERT_FALSE(weak_value.expired());
   stub->ClearValue();
   EXPECT_TRUE(weak_value.expired());
+}
+
+/// Feature: LazyScheduler symbolic-shape arithmetic safety.
+/// Description: The only overflowing signed division is evaluated by a shape guard.
+/// Expectation: Evaluation fails conservatively instead of invoking undefined behavior.
+TEST(LazySchedulerSymbolicShape, FloorDivOverflowIsRejected) {
+  const auto expression = SymbolicDim::FloorDiv(SymbolicDim::Constant(std::numeric_limits<int64_t>::min()),
+                                                SymbolicDim::Constant(-1));
+  EXPECT_FALSE(expression.Evaluate({}).has_value());
 }
 }  // namespace mindspore::pynative

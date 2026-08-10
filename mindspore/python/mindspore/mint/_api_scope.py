@@ -34,7 +34,8 @@ def _wrap_callable_with_mint_scope(func):
 
     @wraps(func)
     def _wrapped(*args, **kwargs):
-        if not _lazy_scheduler_state.mint_scope_tracking_enabled:
+        if (not _lazy_scheduler_state.mint_scope_tracking_enabled or
+                not _lazy_scheduler_state.is_mint_scope_tracking_enabled()):
             return func(*args, **kwargs)
         executor = PyNativeExecutor_.get_instance()
         executor.mint_api_scope_enter()

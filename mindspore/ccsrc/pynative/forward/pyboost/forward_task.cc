@@ -18,11 +18,76 @@
 
 #include <string>
 #include <memory>
+#include "include/pynative/utils/pynative_execute.h"
 #include "tools/profiler/profiler.h"
 
 namespace mindspore {
 namespace pynative {
+namespace {
+std::shared_ptr<LazySchedulerReplayHandle> CaptureCurrentLazySchedulerReplayHandle() {
+  return PyNativeExecutor::GetCurrentLazySchedulerReplayHandle();
+}
+}  // namespace
+
+PyboostTask::PyboostTask(std::function<void(const PyboostOpRunInfoPtr &op_run_info)> run_func,
+                         PyboostOpRunInfoPtr op_run_info)
+    : AsyncTask(runtime::kFrontendTask),
+      run_func_(std::move(run_func)),
+      op_run_info_(std::move(op_run_info)),
+      lazy_scheduler_replay_handle_(CaptureCurrentLazySchedulerReplayHandle()) {}
+
+FrontendTask::FrontendTask(std::function<void(const FrontendOpRunInfoPtr &op_run_info)> run_func,
+                           FrontendOpRunInfoPtr op_run_info)
+    : AsyncTask(runtime::kFrontendTask),
+      run_func_(std::move(run_func)),
+      op_run_info_(std::move(op_run_info)),
+      lazy_scheduler_replay_handle_(CaptureCurrentLazySchedulerReplayHandle()) {}
+
+FrontendTask::FrontendTask(std::function<void(const FrontendOpRunInfoPtr &op_run_info)> run_infer_func,
+                           std::function<void(const FrontendOpRunInfoPtr &op_run_info)> run_dispatch_func,
+                           FrontendOpRunInfoPtr op_run_info)
+    : AsyncTask(runtime::kFrontendTask),
+      run_infer_func_(std::move(run_infer_func)),
+      run_dispatch_func_(std::move(run_dispatch_func)),
+      op_run_info_(std::move(op_run_info)),
+      lazy_scheduler_replay_handle_(CaptureCurrentLazySchedulerReplayHandle()) {}
+
+PassthroughFrontendTask::PassthroughFrontendTask(std::function<void(void)> run_func)
+    : AsyncTask(runtime::kFrontendTask),
+      run_func_(std::move(run_func)),
+      lazy_scheduler_replay_handle_(CaptureCurrentLazySchedulerReplayHandle()) {}
+
+PassthroughFrontendTask::PassthroughFrontendTask(std::function<void(void)> run_func,
+                                                 std::function<void()> set_exception_func)
+    : AsyncTask(runtime::kFrontendTask),
+      run_func_(std::move(run_func)),
+      set_exception_func_(std::move(set_exception_func)),
+      lazy_scheduler_replay_handle_(CaptureCurrentLazySchedulerReplayHandle()) {}
+
+ViewPyboostPromiseTask::ViewPyboostPromiseTask(std::function<void(void)> run_func,
+                                               std::function<void()> set_exception_func)
+    : AsyncTask(runtime::kFrontendTask),
+      run_func_(std::move(run_func)),
+      set_exception_func_(std::move(set_exception_func)),
+      lazy_scheduler_replay_handle_(CaptureCurrentLazySchedulerReplayHandle()) {}
+
+SliceOpFrontendTask::SliceOpFrontendTask(
+  std::function<void(const std::vector<ValuePtr> &input_values, const std::vector<SliceOpInfoPtr> &slice_op_infos,
+                     bool requires_grad, const stub::StubNodePtr &stub_output, size_t stream_id)>
+    run_func,
+  std::vector<ValuePtr> input_values, std::vector<SliceOpInfoPtr> slice_op_infos, bool requires_grad,
+  const stub::StubNodePtr &stub_output, size_t stream_id)
+    : AsyncTask(runtime::kFrontendTask),
+      run_func_(std::move(run_func)),
+      input_values_(std::move(input_values)),
+      slice_op_infos_(std::move(slice_op_infos)),
+      requires_grad_(requires_grad),
+      stub_output_(stub_output),
+      stream_id_(stream_id),
+      lazy_scheduler_replay_handle_(CaptureCurrentLazySchedulerReplayHandle()) {}
+
 void PyboostTask::Run() {
+  LazySchedulerReplayThreadContextGuard replay_context_guard(lazy_scheduler_replay_handle_);
   runtime::ProfilerRecorder profiler(runtime::ProfilerModule::kPynative, runtime::ProfilerEvent::kPyNativeFrontendTask,
                                      op_run_info_ != nullptr ? op_run_info_->op_prim->name() : "Others", false, false,
                                      task_id_);
@@ -39,6 +104,7 @@ void PyboostTask::SetException(const std::exception_ptr &e) {
 }
 
 void FrontendTask::Run() {
+  LazySchedulerReplayThreadContextGuard replay_context_guard(lazy_scheduler_replay_handle_);
   runtime::ProfilerRecorder profiler(runtime::ProfilerModule::kPynative, runtime::ProfilerEvent::kPyNativeFrontendTask,
                                      op_run_info_ != nullptr ? op_run_info_->base_op_run_info.op_name : "Others", false,
                                      false, task_id_);
@@ -52,12 +118,14 @@ void FrontendTask::Run() {
 }
 
 void FrontendTask::RunInferOnly() {
+  LazySchedulerReplayThreadContextGuard replay_context_guard(lazy_scheduler_replay_handle_);
   if (run_infer_func_) {
     run_infer_func_(op_run_info_);
   }
 }
 
 void FrontendTask::RunDispatchOnly() {
+  LazySchedulerReplayThreadContextGuard replay_context_guard(lazy_scheduler_replay_handle_);
   if (run_dispatch_func_) {
     run_dispatch_func_(op_run_info_);
   }
@@ -73,6 +141,7 @@ void FrontendTask::SetException(const std::exception_ptr &e) {
 }
 
 void PassthroughFrontendTask::Run() {
+  LazySchedulerReplayThreadContextGuard replay_context_guard(lazy_scheduler_replay_handle_);
   runtime::ProfilerRecorder profiler(runtime::ProfilerModule::kPynative, runtime::ProfilerEvent::kPyNativeFrontendTask,
                                      runtime::ProfilerRecorder::kNoName, false, false, task_id_);
   run_func_();
@@ -87,6 +156,7 @@ void PassthroughFrontendTask::SetException(const std::exception_ptr &e) {
 }
 
 void ViewPyboostPromiseTask::Run() {
+  LazySchedulerReplayThreadContextGuard replay_context_guard(lazy_scheduler_replay_handle_);
   static const std::string op_name = "View Operators";
   runtime::ProfilerRecorder profiler(runtime::ProfilerModule::kPynative, runtime::ProfilerEvent::kPyNativeFrontendTask,
                                      op_name, false, false, task_id_);
@@ -117,6 +187,7 @@ void CapturedPyboostReplayTask::SetException(const std::exception_ptr &e) {
 }
 
 void SliceOpFrontendTask::Run() {
+  LazySchedulerReplayThreadContextGuard replay_context_guard(lazy_scheduler_replay_handle_);
   runtime::ProfilerRecorder profiler(runtime::ProfilerModule::kPynative, runtime::ProfilerEvent::kPyNativeFrontendTask,
                                      "Slice Op", false, false, task_id_);
   run_func_(input_values_, slice_op_infos_, requires_grad_, stub_output_, stream_id_);

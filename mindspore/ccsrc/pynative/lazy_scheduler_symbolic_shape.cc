@@ -20,6 +20,7 @@
 #include <cctype>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -265,7 +266,8 @@ std::optional<int64_t> SymbolicDim::EvaluateNode(const std::shared_ptr<const Nod
           break;
         }
         case Kind::kFloorDiv:
-          if (*rhs_value != 0) {
+          if (*rhs_value != 0 &&
+              !(*lhs_value == std::numeric_limits<int64_t>::min() && *rhs_value == -1)) {
             result = *lhs_value / *rhs_value;
           }
           break;
@@ -514,7 +516,12 @@ SymbolicShapeList SymbolicShapeAnalyzer::AnalyzeConcat(const std::vector<Symboli
         valid = false;
         break;
       }
-      sum += input.shape[axis];
+      int64_t next_sum = 0;
+      if (__builtin_add_overflow(sum, input.shape[axis], &next_sum)) {
+        valid = false;
+        break;
+      }
+      sum = next_sum;
       for (size_t dim = 0; dim < rank; ++dim) {
         if (dim != axis && input.shape[dim] != outputs[0].shape[dim]) {
           valid = false;

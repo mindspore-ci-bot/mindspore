@@ -67,17 +67,9 @@ MintLazyScheduler::ReplaySession &MintLazyScheduler::Session() const {
   return session;
 }
 
-bool MintLazyScheduler::Verbose() const {
-  auto runtime_conf = runtime::RuntimeConf::GetInstance();
-  MS_EXCEPTION_IF_NULL(runtime_conf);
-  return runtime_conf->pynative_lazy_scheduler_verbose();
-}
+bool MintLazyScheduler::Verbose() const { return Session().verbose; }
 
-size_t MintLazyScheduler::WindowSize() const {
-  auto runtime_conf = runtime::RuntimeConf::GetInstance();
-  MS_EXCEPTION_IF_NULL(runtime_conf);
-  return std::max<size_t>(1, runtime_conf->pynative_lazy_scheduler_window_size());
-}
+size_t MintLazyScheduler::WindowSize() const { return std::max<size_t>(1, Session().window_size); }
 
 device::DeviceType MintLazyScheduler::CurrentScopeDeviceTarget() const {
   auto ms_context = MsContext::GetInstance();
@@ -119,6 +111,10 @@ std::string MintLazyScheduler::BuildCacheKey(const std::string &scope_key) const
 void MintLazyScheduler::EnterScope(const std::string &scope_key) {
   auto &session = Session();
   session = ReplaySession{};
+  const auto runtime_conf = runtime::RuntimeConf::GetInstance();
+  MS_EXCEPTION_IF_NULL(runtime_conf);
+  session.window_size = std::max<size_t>(1, runtime_conf->pynative_lazy_scheduler_window_size());
+  session.verbose = runtime_conf->pynative_lazy_scheduler_verbose();
   session.scope_key = scope_key.empty() ? "<anonymous>" : scope_key;
   session.cache_key = BuildCacheKey(session.scope_key);
   session.selected_plan = LookupPlan(session.cache_key);

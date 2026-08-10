@@ -369,7 +369,7 @@ void OpBackend::DispatchOpTask(bool single_op_cache_hit, VectorRef *outputs, con
                                          op_run_info->base_op_run_info.stream_id);
   // Create output tensor
   post_run_.UpdateOutput(op_compiler_info->graph_output_nodes_, outputs);
-  const bool replay_capture_active = pynative::PyNativeExecutor::IsLazySchedulerReplayCaptureActive();
+  const bool replay_capture_active = pynative::PyNativeExecutor::IsCurrentThreadLazySchedulerReplayCapturing();
   if (replay_capture_active) {
     UpdateRunInfoOutputTensors(*outputs, op_run_info);
   }
@@ -430,7 +430,7 @@ void OpBackend::DispatchOpTaskDynamic(VectorRef *outputs, const OpCompilerInfoPt
   MS_EXCEPTION_IF_NULL(op_compiler_info);
   const auto &graph = op_compiler_info->graph_;
   MS_EXCEPTION_IF_NULL(graph);
-  const bool replay_capture_active = pynative::PyNativeExecutor::IsLazySchedulerReplayCaptureActive();
+  const bool replay_capture_active = pynative::PyNativeExecutor::IsCurrentThreadLazySchedulerReplayCapturing();
   if (replay_capture_active) {
     UpdateRunInfoOutputTensors(*outputs, op_run_info);
   }

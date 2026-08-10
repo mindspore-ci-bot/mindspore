@@ -674,6 +674,7 @@ void LazySchedulerReplayHandle::FinishCapture(const py::object &output) {
     GilReleaseWithCheck no_gil;
     runtime::Pipeline::Get().WaitAll();
     CaptureStorageAliases();
+    BuildPythonShapeGuardPlan();
     if (!BuildDeviceBindingPlans()) {
       state_ = State::kInvalid;
     } else {
@@ -850,6 +851,10 @@ bool LazySchedulerReplayHandle::CapturePyBoostTask(const PyboostOpRunInfoPtr &op
   ReplayQueueEntry entry;
   entry.capture_id = replay_queue_.size();
   entry.debug_name = GetReplayOpName(op_run_info);
+  const auto &prim = op_run_info->op_prim;
+  entry.has_unscoped_side_effect =
+    prim->HasAttr(GRAPH_FLAG_SIDE_EFFECT_IO) || prim->HasAttr(GRAPH_FLAG_SIDE_EFFECT_HIDDEN);
+  entry.writes_mutable_resources = prim->inplace_prim() || prim->HasAttr(GRAPH_FLAG_SIDE_EFFECT_MEM);
   entry.frontend_task = std::make_shared<CapturedPyboostReplayTask>(run_func, set_exception_func, op_run_info);
   entry.frontend_task->set_replay_stage(runtime::ReplayTaskStage::kPyBoostTask);
   entry.input_stubs = lazy_metadata.lazy_input_stubs;
@@ -983,6 +988,20 @@ bool LazySchedulerReplayHandle::CaptureBackendTask(const PyboostOpRunInfoPtr &op
       return false;
     }
     const bool first_backend_task = entry.backend_tasks.empty();
+    entry.has_unscoped_side_effect =
+      entry.has_unscoped_side_effect ||
+      (dispatch_meta.has_side_effect && dispatch_meta.write_resources.empty());
+    entry.writes_mutable_resources =
+      entry.writes_mutable_resources || dispatch_meta.has_side_effect || dispatch_meta.is_inplace;
+    if (dispatch_meta.has_side_effect || dispatch_meta.is_inplace) {
+      if (dispatch_meta.output_tensors.empty()) {
+        entry.mutation_resources.insert(dispatch_meta.write_resources.begin(), dispatch_meta.write_resources.end());
+      } else {
+        for (const auto &output : dispatch_meta.output_tensors) {
+          entry.mutation_resources.insert(output.resource_id);
+        }
+      }
+    }
     persistent_task->set_replay_stage(runtime::ReplayTaskStage::kDeviceTask);
     entry.backend_tasks.push_back(persistent_task);
     if (entry.input_metadata.empty()) {
@@ -1019,6 +1038,17 @@ bool LazySchedulerReplayHandle::CaptureBackendTask(const PyboostOpRunInfoPtr &op
   entry.debug_name = GetReplayOpName(op_run_info);
   if (entry.debug_name == "Unknown" && !dispatch_meta.op_name.empty()) {
     entry.debug_name = dispatch_meta.op_name;
+  }
+  entry.has_unscoped_side_effect = dispatch_meta.has_side_effect && dispatch_meta.write_resources.empty();
+  entry.writes_mutable_resources = dispatch_meta.has_side_effect || dispatch_meta.is_inplace;
+  if (entry.writes_mutable_resources) {
+    if (dispatch_meta.output_tensors.empty()) {
+      entry.mutation_resources.insert(dispatch_meta.write_resources.begin(), dispatch_meta.write_resources.end());
+    } else {
+      for (const auto &output : dispatch_meta.output_tensors) {
+        entry.mutation_resources.insert(output.resource_id);
+      }
+    }
   }
   persistent_task->set_replay_stage(runtime::ReplayTaskStage::kDeviceTask);
   entry.backend_tasks.push_back(persistent_task);
@@ -1183,6 +1213,12 @@ bool LazySchedulerReplayHandle::CaptureBackendTask(const std::shared_ptr<runtime
   ReplayQueueEntry entry;
   entry.capture_id = replay_queue_.size();
   entry.debug_name = GetReplayOpName(op_run_info);
+  const auto &prim = op_run_info->op_prim;
+  if (prim != nullptr) {
+    entry.has_unscoped_side_effect =
+      prim->HasAttr(GRAPH_FLAG_SIDE_EFFECT_IO) || prim->HasAttr(GRAPH_FLAG_SIDE_EFFECT_HIDDEN);
+    entry.writes_mutable_resources = prim->inplace_prim() || prim->HasAttr(GRAPH_FLAG_SIDE_EFFECT_MEM);
+  }
   persistent_task->set_replay_stage(runtime::ReplayTaskStage::kDeviceTask);
   entry.backend_tasks.push_back(persistent_task);
   for (const auto &input : op_run_info->base_op_run_info.expanded_input_values) {
@@ -1193,6 +1229,12 @@ bool LazySchedulerReplayHandle::CaptureBackendTask(const std::shared_ptr<runtime
   }
   for (const auto &output : op_run_info->base_op_run_info.output_tensors) {
     AppendReplayTensorMetadata(output, &entry.output_metadata, &tensor_refs_);
+  }
+  if (entry.writes_mutable_resources) {
+    const auto &mutation_metadata = entry.output_metadata.empty() ? entry.input_metadata : entry.output_metadata;
+    for (const auto &item : mutation_metadata) {
+      entry.mutation_resources.insert(item.resource_id);
+    }
   }
   for (const auto &output : entry.output_metadata) {
     captured_produced_resource_ids_.insert(output.resource_id);
@@ -1223,7 +1265,8 @@ void LazySchedulerReplayHandle::RecordDispatch(const std::shared_ptr<runtime::As
                << ", capture_id=" << (lazy_metadata == nullptr ? SIZE_MAX : lazy_metadata->lazy_replay_capture_id);
 }
 
-void LazySchedulerReplayHandle::RecordPythonShapeGuard(const tensor::TensorPtr &tensor, size_t dim, int64_t expected) {
+void LazySchedulerReplayHandle::RecordPythonShapeGuard(const tensor::TensorPtr &tensor, int64_t dim,
+                                                       int64_t expected) {
   if (!capture_open_.load(std::memory_order_acquire) || tensor == nullptr) {
     return;
   }
@@ -1232,17 +1275,28 @@ void LazySchedulerReplayHandle::RecordPythonShapeGuard(const tensor::TensorPtr &
     return;
   }
   const auto &shape = tensor->shape();
-  if (dim >= shape.size() || shape[dim] != expected) {
+  const bool guards_rank = dim == -1;
+  if (dim < -1 || (guards_rank && static_cast<int64_t>(shape.size()) != expected) ||
+      (!guards_rank && (static_cast<size_t>(dim) >= shape.size() || shape[static_cast<size_t>(dim)] != expected))) {
     return;
   }
   const auto resource_id = static_cast<uint64_t>(tensor->id());
-  const auto duplicate = std::any_of(
-    python_shape_guards_.begin(), python_shape_guards_.end(), [resource_id, dim, expected](const auto &guard) {
-      return guard.resource_id == resource_id && guard.dim == dim && guard.expected == expected;
-    });
+  auto &resource_guards = python_shape_guards_by_resource_[resource_id];
+  const auto duplicate = std::any_of(resource_guards.begin(), resource_guards.end(), [dim, expected](const auto &guard) {
+    return guard.dim == dim && guard.expected == expected;
+  });
   if (!duplicate) {
-    python_shape_guards_.push_back(PythonShapeGuard{resource_id, dim, expected});
-    tensor_refs_[resource_id] = tensor;
+    const PythonShapeGuard guard{resource_id, dim, expected};
+    python_shape_guards_.push_back(guard);
+    resource_guards.push_back(guard);
+    // A compact producer may already own the authoritative replay descriptor
+    // for this logical resource.  Do not replace it with the Python-visible
+    // eager wrapper: that wrapper can die when the captured callable returns,
+    // leaving downstream Device bindings with an expired weak reference.
+    const auto ref_iter = tensor_refs_.find(resource_id);
+    if (ref_iter == tensor_refs_.end() || ref_iter->second.expired()) {
+      tensor_refs_[resource_id] = tensor;
+    }
     if (LazySchedulerReplayVerboseEnabled()) {
       MS_LOG(INFO) << "[LazySchedulerReplay] capture Python-visible shape guard"
                    << ", resource_id=" << resource_id << ", dim=" << dim << ", expected=" << expected;
@@ -1318,6 +1372,9 @@ void LazySchedulerReplayHandle::ClearCaptureData() {
   static_input_resource_ids_.clear();
   captured_output_resource_ids_.clear();
   python_shape_guards_.clear();
+  python_shape_guards_by_resource_.clear();
+  python_root_shape_guards_.clear();
+  python_shape_prechecks_.clear();
   captured_device_target_ = device::DeviceType::kUnknown;
   gradient_capture_.store(false, std::memory_order_release);
   requires_backend_replay_ = false;
@@ -2081,6 +2138,70 @@ void LazySchedulerReplayHandle::CaptureStorageAliases() {
   }
 }
 
+bool LazySchedulerReplayHandle::IsReplayRootResource(uint64_t resource_id) const {
+  return static_input_resource_ids_.count(resource_id) != 0 || external_input_tensors_.count(resource_id) != 0 ||
+         captured_produced_resource_ids_.count(resource_id) == 0;
+}
+
+void LazySchedulerReplayHandle::BuildPythonShapeGuardPlan() {
+  python_root_shape_guards_.clear();
+  python_shape_prechecks_.clear();
+
+  auto aliases_replay_root = [this](uint64_t resource_id) {
+    if (IsReplayRootResource(resource_id)) {
+      return true;
+    }
+    const auto alias_iter = storage_aliases_.find(resource_id);
+    return alias_iter != storage_aliases_.end() &&
+           std::any_of(alias_iter->second.begin(), alias_iter->second.end(),
+                       [this](uint64_t alias_id) { return IsReplayRootResource(alias_id); });
+  };
+
+  std::vector<bool> external_mutation_prefix(replay_queue_.size(), false);
+  bool external_mutation_seen = false;
+  for (size_t entry_index = 0; entry_index < replay_queue_.size(); ++entry_index) {
+    auto &entry = replay_queue_[entry_index];
+    entry.mutates_external_state = entry.has_unscoped_side_effect;
+    if (!entry.mutates_external_state && entry.writes_mutable_resources) {
+      // Missing write metadata is unsafe for a Frontend fallback: there is no
+      // target that can be proven plan-local.
+      entry.mutates_external_state = entry.mutation_resources.empty() ||
+                                     std::any_of(entry.mutation_resources.begin(), entry.mutation_resources.end(),
+                                                 aliases_replay_root);
+    }
+    external_mutation_seen = external_mutation_seen || entry.mutates_external_state;
+    external_mutation_prefix[entry_index] = external_mutation_seen;
+  }
+
+  std::unordered_map<uint64_t, std::pair<size_t, size_t>> resource_producers;
+  for (size_t entry_index = 0; entry_index < replay_queue_.size(); ++entry_index) {
+    const auto &entry = replay_queue_[entry_index];
+    for (size_t output_index = 0; output_index < entry.output_metadata.size(); ++output_index) {
+      resource_producers[entry.output_metadata[output_index].resource_id] = {entry_index, output_index};
+    }
+  }
+
+  for (const auto &guard : python_shape_guards_) {
+    if (IsReplayRootResource(guard.resource_id)) {
+      python_root_shape_guards_.push_back(guard);
+    }
+    const auto producer_iter = resource_producers.find(guard.resource_id);
+    if (producer_iter == resource_producers.end()) {
+      // A resource classified as produced but missing from the resolved
+      // output table cannot be checked safely behind an observable mutation.
+      if (!IsReplayRootResource(guard.resource_id) && external_mutation_seen) {
+        python_shape_prechecks_.push_back(PythonShapePrecheck{guard, SIZE_MAX, SIZE_MAX});
+      }
+      continue;
+    }
+    const auto producer_index = producer_iter->second.first;
+    if (external_mutation_prefix[producer_index]) {
+      python_shape_prechecks_.push_back(
+        PythonShapePrecheck{guard, producer_index, producer_iter->second.second});
+    }
+  }
+}
+
 void LazySchedulerReplayHandle::BuildLifetimePlan() {
   release_after_entry_.assign(replay_queue_.size(), ReplayReleaseAction{});
   planned_release_stubs_.clear();
@@ -2542,15 +2663,25 @@ bool LazySchedulerReplayHandle::RefreshDeviceOutputs(const ReplayQueueEntry &ent
 bool LazySchedulerReplayHandle::ValidatePythonShapeGuard(const PythonShapeGuard &guard,
                                                          const ReplayRuntimeShapes &runtime_shapes) {
   const auto runtime_iter = runtime_shapes.find(guard.resource_id);
-  if (runtime_iter == runtime_shapes.end() || guard.dim >= runtime_iter->second.size()) {
+  if (runtime_iter == runtime_shapes.end()) {
     last_invalid_reason_ = "Python-visible tensor shape is unavailable during replay";
     return false;
   }
-  const auto actual = runtime_iter->second[guard.dim];
+  const bool guards_rank = guard.dim == -1;
+  if (guard.dim < -1 || (!guards_rank && static_cast<size_t>(guard.dim) >= runtime_iter->second.size())) {
+    last_invalid_reason_ = "Python-visible tensor shape is unavailable during replay";
+    return false;
+  }
+  const auto actual = guards_rank ? static_cast<int64_t>(runtime_iter->second.size())
+                                  : runtime_iter->second[static_cast<size_t>(guard.dim)];
   if (actual != guard.expected) {
     std::ostringstream reason;
-    reason << "Python-visible tensor extent changed for resource " << guard.resource_id << " at dim " << guard.dim
-           << " (captured " << guard.expected << ", current " << actual << ")";
+    reason << "Python-visible tensor " << (guards_rank ? "rank" : "extent") << " changed for resource "
+           << guard.resource_id;
+    if (!guards_rank) {
+      reason << " at dim " << guard.dim;
+    }
+    reason << " (captured " << guard.expected << ", current " << actual << ")";
     last_invalid_reason_ = reason.str();
     return false;
   }
@@ -2558,9 +2689,52 @@ bool LazySchedulerReplayHandle::ValidatePythonShapeGuard(const PythonShapeGuard 
 }
 
 bool LazySchedulerReplayHandle::ValidatePythonRootShapeGuards(const ReplayRuntimeShapes &runtime_shapes) {
-  for (const auto &guard : python_shape_guards_) {
-    if (captured_produced_resource_ids_.count(guard.resource_id) == 0 &&
-        !ValidatePythonShapeGuard(guard, runtime_shapes)) {
+  for (const auto &guard : python_root_shape_guards_) {
+    if (!ValidatePythonShapeGuard(guard, runtime_shapes)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool LazySchedulerReplayHandle::ValidatePythonShapeGuardsBeforeReplay(
+  const ReplayRuntimeShapes &runtime_shapes, SymbolicEvaluationCache *evaluation_cache) {
+  MS_EXCEPTION_IF_NULL(evaluation_cache);
+  for (const auto &precheck : python_shape_prechecks_) {
+    if (precheck.producer_index >= replay_queue_.size()) {
+      last_invalid_reason_ = "Python-visible tensor shape cannot be validated before an observable mutation";
+      return false;
+    }
+    const auto &entry = replay_queue_[precheck.producer_index];
+    if (precheck.output_index >= entry.symbolic_output_shapes.size()) {
+      last_invalid_reason_ = "Python-visible tensor shape has no symbolic producer before an observable mutation";
+      return false;
+    }
+    const auto &symbolic_shape = entry.symbolic_output_shapes[precheck.output_index];
+    std::optional<int64_t> actual;
+    if (precheck.guard.dim == -1) {
+      const bool rank_is_stable =
+        std::all_of(symbolic_shape.begin(), symbolic_shape.end(), [](const auto &dim) { return dim.IsPrecise(); });
+      if (rank_is_stable) {
+        actual = static_cast<int64_t>(symbolic_shape.size());
+      }
+    } else if (precheck.guard.dim >= 0 && static_cast<size_t>(precheck.guard.dim) < symbolic_shape.size()) {
+      actual = symbolic_shape[static_cast<size_t>(precheck.guard.dim)].Evaluate(runtime_shapes, evaluation_cache);
+    }
+    if (!actual.has_value()) {
+      last_invalid_reason_ = "Python-visible tensor shape cannot be resolved before an observable mutation";
+      return false;
+    }
+    if (*actual != precheck.guard.expected) {
+      std::ostringstream reason;
+      reason << "Python-visible tensor " << (precheck.guard.dim == -1 ? "rank" : "extent")
+             << " changed for resource " << precheck.guard.resource_id;
+      if (precheck.guard.dim != -1) {
+        reason << " at dim " << precheck.guard.dim;
+      }
+      reason << " (captured " << precheck.guard.expected << ", current " << *actual
+             << ") before an observable mutation";
+      last_invalid_reason_ = reason.str();
       return false;
     }
   }
@@ -2570,10 +2744,11 @@ bool LazySchedulerReplayHandle::ValidatePythonRootShapeGuards(const ReplayRuntim
 bool LazySchedulerReplayHandle::ValidatePythonShapeGuards(const ReplayQueueEntry &entry,
                                                           const ReplayRuntimeShapes &runtime_shapes) {
   for (const auto &output : entry.output_metadata) {
-    for (const auto &guard : python_shape_guards_) {
-      if (guard.resource_id != output.resource_id) {
-        continue;
-      }
+    const auto guards_iter = python_shape_guards_by_resource_.find(output.resource_id);
+    if (guards_iter == python_shape_guards_by_resource_.end()) {
+      continue;
+    }
+    for (const auto &guard : guards_iter->second) {
       if (!ValidatePythonShapeGuard(guard, runtime_shapes)) {
         return false;
       }
@@ -2721,11 +2896,19 @@ bool LazySchedulerReplayHandle::ReplayCapturedQueue() {
   // Produced shapes are plan-owned and are refreshed at the exact Frontend or
   // alias boundary that changes them.
   for (const auto &item : runtime_tensors) {
-    if (item.second != nullptr && captured_produced_resource_ids_.count(item.first) == 0) {
+    if (item.second != nullptr && IsReplayRootResource(item.first)) {
       runtime_shapes[item.first] = item.second->shape();
     }
   }
   if (!ValidatePythonRootShapeGuards(runtime_shapes)) {
+    return false;
+  }
+  // Analyzer nodes are immutable and all Symbol leaves describe replay inputs
+  // or closure-owned tensors. A guard behind an externally visible mutation
+  // must be resolved before dispatch so eager replanning cannot repeat that
+  // mutation. Reuse the cache for the normal replay-level selectors below.
+  SymbolicEvaluationCache evaluation_cache;
+  if (!ValidatePythonShapeGuardsBeforeReplay(runtime_shapes, &evaluation_cache)) {
     return false;
   }
   auto protected_storage_keys = std::make_shared<std::unordered_set<const void *>>();
@@ -2752,11 +2935,8 @@ bool LazySchedulerReplayHandle::ReplayCapturedQueue() {
   static const bool need_sync = runtime::OpExecutor::NeedSync();
   auto &executor = runtime::OpExecutor::GetInstance();
   bool has_pending_backend_tasks = false;
-  // Analyzer nodes are immutable and all Symbol leaves describe replay inputs
-  // or closure-owned tensors. Cache each node once for this replay invocation;
-  // a new cache is built on the next replay so changed input shapes are always
-  // validated again.
-  SymbolicEvaluationCache evaluation_cache;
+  // Cache each symbolic node once for this invocation. A fresh cache is built
+  // on the next replay so changed input shapes are always validated again.
   bool use_cached_stages = cached_replay_stages_.size() == replay_queue_.size() &&
                            cached_device_region_by_entry_.size() == replay_queue_.size();
   bool collect_observed_stages = !use_cached_stages;

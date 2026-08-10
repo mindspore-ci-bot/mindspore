@@ -444,8 +444,11 @@ class Tensor(TensorPy_, metaclass=_TensorMeta):
     def __len__(self):
         out = tensor_operator_registry.get('shape')(self)
         if out:
-            if _lazy_scheduler_state.python_shape_guard_capture_enabled:
-                PyNativeExecutor_.get_instance().record_lazy_scheduler_python_shape_guard(self, 0, out[0])
+            if (_lazy_scheduler_state.python_shape_guard_capture_enabled and
+                    _lazy_scheduler_state.is_python_shape_guard_capture_enabled()):
+                executor = PyNativeExecutor_.get_instance()
+                executor.record_lazy_scheduler_python_shape_guard(self, -1, len(out))
+                executor.record_lazy_scheduler_python_shape_guard(self, 0, out[0])
             return out[0]
         raise TypeError("Not support len of a 0-D tensor")
 
@@ -558,7 +561,14 @@ class Tensor(TensorPy_, metaclass=_TensorMeta):
             >>> print(x.shape)
             (2, 2)
         """
-        return self._shape
+        shape = self._shape
+        if (_lazy_scheduler_state.python_shape_guard_capture_enabled and
+                _lazy_scheduler_state.is_python_shape_guard_capture_enabled()):
+            executor = PyNativeExecutor_.get_instance()
+            executor.record_lazy_scheduler_python_shape_guard(self, -1, len(shape))
+            for dim, extent in enumerate(shape):
+                executor.record_lazy_scheduler_python_shape_guard(self, dim, extent)
+        return shape
 
     @shape.setter
     def shape(self, shape_value):
@@ -594,6 +604,12 @@ class Tensor(TensorPy_, metaclass=_TensorMeta):
             >>> print(output)
             4
         """
+        if (_lazy_scheduler_state.python_shape_guard_capture_enabled and
+                _lazy_scheduler_state.is_python_shape_guard_capture_enabled()):
+            executor = PyNativeExecutor_.get_instance()
+            executor.record_lazy_scheduler_python_shape_guard(self, -1, len(self._shape))
+            for dim, extent in enumerate(self._shape):
+                executor.record_lazy_scheduler_python_shape_guard(self, dim, extent)
         return self._size
 
     @property
@@ -609,7 +625,11 @@ class Tensor(TensorPy_, metaclass=_TensorMeta):
             >>> print(output)
             2
         """
-        return len(self._shape)
+        rank = len(self._shape)
+        if (_lazy_scheduler_state.python_shape_guard_capture_enabled and
+                _lazy_scheduler_state.is_python_shape_guard_capture_enabled()):
+            PyNativeExecutor_.get_instance().record_lazy_scheduler_python_shape_guard(self, -1, rank)
+        return rank
 
     @property
     def H(self):
@@ -748,7 +768,7 @@ class Tensor(TensorPy_, metaclass=_TensorMeta):
         r"""
         Alias for :attr:`mindspore.Tensor.ndim`.
         """
-        return len(self._shape)
+        return self.ndim
 
     @jit_forbidden_register
     def set_const_arg(self, const_arg=True):
