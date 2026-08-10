@@ -78,6 +78,42 @@ class PYNATIVE_EXPORT LazySchedulerReplayHandle : public std::enable_shared_from
     std::weak_ptr<tensor::Tensor> tensor{};
   };
 
+  struct DeviceTensorBinding {
+    uint64_t resource_id{0};
+    std::weak_ptr<tensor::Tensor> target{};
+    std::weak_ptr<tensor::Tensor> source{};
+    tensor::TensorPtr stable_target{nullptr};
+    tensor::TensorPtr stable_source{nullptr};
+    bool compact{false};
+    bool target_required{false};
+    bool dynamic_source{true};
+  };
+
+  struct DeviceViewOutputBinding {
+    uint64_t resource_id{0};
+    ShapeVector shape{};
+    std::weak_ptr<tensor::Tensor> tensor{};
+    tensor::TensorPtr stable_tensor{nullptr};
+  };
+
+  struct DeviceViewBinding {
+    uint64_t input_resource_id{0};
+    std::weak_ptr<tensor::Tensor> input{};
+    tensor::TensorPtr stable_input{nullptr};
+    std::vector<DeviceViewOutputBinding> outputs{};
+    bool dynamic_input{true};
+  };
+
+  struct DeviceOutputBinding {
+    uint64_t resource_id{0};
+    std::weak_ptr<tensor::Tensor> tensor{};
+  };
+
+  struct DeviceOutputStubBinding {
+    stub::StubNodePtr stub{nullptr};
+    std::weak_ptr<tensor::Tensor> tensor{};
+  };
+
   struct ReplayQueueEntry {
     size_t capture_id{SIZE_MAX};
     std::string debug_name{};
@@ -89,10 +125,23 @@ class PYNATIVE_EXPORT LazySchedulerReplayHandle : public std::enable_shared_from
     std::vector<stub::StubNodePtr> input_stubs{};
     SymbolicShapeList symbolic_output_shapes{};
     std::vector<stub::StubNodePtr> output_stubs{};
+    // Capture-time compiled binding actions. Replay only follows these direct
+    // weak references instead of rebuilding tensor lists and resource-map
+    // lookups for every backend task on every invocation.
+    std::vector<DeviceTensorBinding> device_tensor_bindings{};
+    std::vector<DeviceViewBinding> device_view_bindings{};
+    std::vector<DeviceOutputBinding> device_output_bindings{};
+    std::vector<DeviceOutputStubBinding> device_output_stub_bindings{};
     // A Device view creates its output Tensor wrapper synchronously. Keep the
     // wrapper as a replay descriptor while ReleaseIntermediateResources drops
     // its allocation between executions.
     std::vector<tensor::TensorPtr> retained_view_outputs{};
+    // A same-dtype ToDtype fast path can return an alias without submitting a
+    // backend task. Capture proves the input/output storage relationship once;
+    // replay then treats it as a guarded Device-region identity bridge.
+    uint64_t identity_input_resource_id{0};
+    uint64_t identity_output_resource_id{0};
+    bool device_identity_bridge{false};
     bool backend_shape_specializable{false};
     bool backend_capture_failed{false};
     bool capture_finalized{false};
@@ -103,6 +152,12 @@ class PYNATIVE_EXPORT LazySchedulerReplayHandle : public std::enable_shared_from
     std::vector<stub::StubNodePtr> stubs{};
 
     bool empty() const { return resource_ids.empty() && stubs.empty(); }
+  };
+
+  struct DeviceRegionGuard {
+    size_t begin{0};
+    size_t end{0};
+    std::vector<ReplayTensorMetadata> boundary_inputs{};
   };
 
   struct TimingCounters {
@@ -126,6 +181,8 @@ class PYNATIVE_EXPORT LazySchedulerReplayHandle : public std::enable_shared_from
     int64_t expected{0};
   };
 
+  using ReplayTensorBindings = std::unordered_map<uint64_t, tensor::TensorPtr>;
+
   bool EnsureOwnerThread();
   void ClearCaptureData();
   void CaptureStaticInputSignature(const py::tuple &static_args, const py::dict &static_kwargs);
@@ -134,12 +191,17 @@ class PYNATIVE_EXPORT LazySchedulerReplayHandle : public std::enable_shared_from
   bool BindCapturedOutputStubs();
   bool PublishCapturedOutputs();
   bool ValidateReplayInputs();
+  void CompileFrontendIdentityBridges();
   bool ResolveReplayLevels();
+  bool BuildDeviceBindingPlans();
+  void BuildReplayStageCache(const std::vector<runtime::ReplayTaskStage> &stages);
+  void OptimizeDeviceBindingPlans();
+  bool ValidateDeviceRegionGuard(const DeviceRegionGuard &region,
+                                 const ReplayTensorBindings &runtime_tensors);
   bool ReplayCapturedQueue();
   void CaptureStorageAliases();
   void BuildLifetimePlan();
   ReplayRuntimeShapes BuildRuntimeShapes() const;
-  using ReplayTensorBindings = std::unordered_map<uint64_t, tensor::TensorPtr>;
   ReplayTensorBindings BuildRuntimeTensorBindings() const;
   bool RefreshStorageAliases(uint64_t resource_id, const tensor::TensorPtr &tensor,
                              ReplayTensorBindings *runtime_tensors, ReplayRuntimeShapes *runtime_shapes) const;
@@ -182,6 +244,9 @@ class PYNATIVE_EXPORT LazySchedulerReplayHandle : public std::enable_shared_from
   bool frontend_replay_available_{false};
   bool backend_replay_available_{false};
   std::vector<ReplayQueueEntry> replay_queue_{};
+  std::vector<runtime::ReplayTaskStage> cached_replay_stages_{};
+  std::vector<DeviceRegionGuard> cached_device_regions_{};
+  std::vector<size_t> cached_device_region_by_entry_{};
   std::vector<stub::StubNodePtr> captured_output_stubs_{};
   std::vector<py::object> captured_output_tensor_objects_{};
   std::vector<uint64_t> captured_output_resource_order_{};
@@ -190,6 +255,11 @@ class PYNATIVE_EXPORT LazySchedulerReplayHandle : public std::enable_shared_from
   std::vector<ShapeVector> static_input_shapes_{};
   std::vector<std::string> static_input_dtypes_{};
   std::unordered_map<uint64_t, std::weak_ptr<tensor::Tensor>> tensor_refs_{};
+  // Replay mutates these bindings only when a Frontend boundary or alias
+  // publishes a different descriptor. Keeping the hash tables plan-owned
+  // avoids rebuilding them from every weak Tensor reference per invocation.
+  ReplayTensorBindings runtime_tensors_{};
+  ReplayRuntimeShapes runtime_shapes_{};
   // Inputs with no producer in the captured queue are replay roots (explicit
   // arguments, parameters, or implicit scalar tensors). Compact task
   // descriptors must not be their only owner.

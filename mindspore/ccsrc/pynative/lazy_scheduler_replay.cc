@@ -628,6 +628,7 @@ void LazySchedulerReplayHandle::FinishCapture(const py::object &output) {
         entry.output_metadata = std::move(frontend_output_metadata);
       }
     }
+    CompileFrontendIdentityBridges();
   } catch (const std::exception &e) {
     state_ = State::kInvalid;
     last_invalid_reason_ = e.what();
@@ -673,8 +674,18 @@ void LazySchedulerReplayHandle::FinishCapture(const py::object &output) {
     GilReleaseWithCheck no_gil;
     runtime::Pipeline::Get().WaitAll();
     CaptureStorageAliases();
-    BuildLifetimePlan();
-    ReleaseIntermediateResources();
+    if (!BuildDeviceBindingPlans()) {
+      state_ = State::kInvalid;
+    } else {
+      BuildLifetimePlan();
+      runtime_tensors_ = BuildRuntimeTensorBindings();
+      runtime_shapes_ = BuildRuntimeShapes();
+      ReleaseIntermediateResources();
+    }
+  }
+  if (state_ == State::kInvalid) {
+    RefreshLastInvalidReason();
+    return;
   }
   if (LazySchedulerReplayVerboseEnabled()) {
     MS_LOG(INFO) << "[LazySchedulerReplay] finish capture done"
@@ -1284,6 +1295,9 @@ void LazySchedulerReplayHandle::ClearCaptureData() {
   frontend_replay_available_ = false;
   backend_replay_available_ = false;
   replay_queue_.clear();
+  cached_replay_stages_.clear();
+  cached_device_regions_.clear();
+  cached_device_region_by_entry_.clear();
   captured_output_stubs_.clear();
   captured_output_tensor_objects_.clear();
   captured_output_resource_order_.clear();
@@ -1292,6 +1306,8 @@ void LazySchedulerReplayHandle::ClearCaptureData() {
   static_input_shapes_.clear();
   static_input_dtypes_.clear();
   tensor_refs_.clear();
+  runtime_tensors_.clear();
+  runtime_shapes_.clear();
   external_input_tensors_.clear();
   produced_tensor_descriptors_.clear();
   captured_produced_resource_ids_.clear();
@@ -1525,6 +1541,86 @@ bool LazySchedulerReplayHandle::ValidateReplayInputs() {
   return true;
 }
 
+void LazySchedulerReplayHandle::CompileFrontendIdentityBridges() {
+  for (auto &entry : replay_queue_) {
+    // ToDtype returns synchronously when the requested dtype already matches
+    // its Tensor input, so there is no backend task to capture. Elide the
+    // heavyweight Frontend closure only when capture proves that its sole
+    // output has unchanged shape/dtype and aliases the sole Tensor input.
+    if (entry.debug_name != "ToDtype" || !entry.backend_tasks.empty() ||
+        !IsFrontendReplayTask(entry.frontend_task) || entry.output_metadata.size() != 1 ||
+        entry.output_stubs.size() != 1 || entry.output_stubs.front() == nullptr) {
+      continue;
+    }
+    std::vector<tensor::TensorPtr> outputs;
+    tensor::FlattenOutputs(entry.output_stubs.front()->WaitValue(), &outputs);
+    if (outputs.size() != 1 || outputs.front() == nullptr) {
+      continue;
+    }
+    const auto &output = outputs.front();
+    std::unordered_map<uint64_t, tensor::TensorPtr> unique_inputs;
+    for (const auto &stub : entry.input_stubs) {
+      if (stub == nullptr) {
+        continue;
+      }
+      std::vector<tensor::TensorPtr> tensors;
+      tensor::FlattenOutputs(stub->WaitValue(), &tensors);
+      for (const auto &tensor : tensors) {
+        if (tensor != nullptr) {
+          unique_inputs.emplace(static_cast<uint64_t>(tensor->id()), tensor);
+        }
+      }
+    }
+    for (const auto &binding : entry.frontend_input_bindings) {
+      const auto tensor = binding.tensor.lock();
+      if (tensor != nullptr) {
+        unique_inputs.emplace(binding.resource_id, tensor);
+      }
+    }
+    tensor::TensorPtr input = nullptr;
+    for (const auto &item : unique_inputs) {
+      const auto &candidate = item.second;
+      if (candidate->shape() != output->shape() ||
+          NormalizeReplayInputDtype(candidate->Dtype()) != NormalizeReplayInputDtype(output->Dtype()) ||
+          !SharesTensorStorage(candidate, output)) {
+        continue;
+      }
+      if (candidate->id() == output->id()) {
+        input = candidate;
+        break;
+      }
+      if (input != nullptr) {
+        input = nullptr;
+        break;
+      }
+      input = candidate;
+    }
+    if (input == nullptr) {
+      continue;
+    }
+    const auto input_resource_id = static_cast<uint64_t>(input->id());
+    const auto output_resource_id = static_cast<uint64_t>(output->id());
+    entry.input_metadata = {ReplayTensorMetadata{input_resource_id, input->shape(),
+                                                 NormalizeReplayInputDtype(input->Dtype())}};
+    entry.output_metadata = {ReplayTensorMetadata{output_resource_id, output->shape(),
+                                                  NormalizeReplayInputDtype(output->Dtype())}};
+    tensor_refs_[input_resource_id] = input;
+    tensor_refs_[output_resource_id] = output;
+    entry.identity_input_resource_id = input_resource_id;
+    entry.identity_output_resource_id = output_resource_id;
+    entry.device_identity_bridge = true;
+    entry.backend_shape_specializable = true;
+    entry.retained_view_outputs.push_back(output);
+    entry.frontend_task = nullptr;
+    entry.frontend_input_bindings.clear();
+    if (LazySchedulerReplayVerboseEnabled()) {
+      MS_LOG(INFO) << "[LazySchedulerReplay] compile same-dtype identity bridge"
+                   << ", op=" << entry.debug_name << ", capture_id=" << entry.capture_id
+                   << ", input_resource=" << input_resource_id << ", output_resource=" << output_resource_id;
+    }
+  }
+}
+
 bool LazySchedulerReplayHandle::ResolveReplayLevels() {
   if (replay_queue_.empty()) {
     last_invalid_reason_ = "captured replay queue is empty";
@@ -1535,7 +1631,8 @@ bool LazySchedulerReplayHandle::ResolveReplayLevels() {
     const bool allow_specialization = entry.backend_shape_specializable;
     entry.symbolic_output_shapes =
       analyzer.Analyze(entry.debug_name, entry.input_metadata, entry.output_metadata, allow_specialization);
-    const bool device_legal = backend_replay_available_ && !entry.backend_tasks.empty() &&
+    const bool has_device_boundary = entry.device_identity_bridge || !entry.backend_tasks.empty();
+    const bool device_legal = backend_replay_available_ && has_device_boundary &&
                               SymbolicShapeAnalyzer::IsPrecise(entry.symbolic_output_shapes);
     const bool frontend_legal = frontend_replay_available_ && entry.frontend_task != nullptr;
     if (!device_legal && !frontend_legal) {
@@ -1556,6 +1653,269 @@ bool LazySchedulerReplayHandle::ResolveReplayLevels() {
                    << ", op=" << entry.debug_name << ", capture_id=" << entry.capture_id
                    << ", frontend_available=" << frontend_legal << ", device_available=" << !entry.backend_tasks.empty()
                    << ", device_shape_legal=" << device_legal << ", symbolic_outputs=" << expressions.str();
+    }
+  }
+  return true;
+}
+
+bool LazySchedulerReplayHandle::BuildDeviceBindingPlans() {
+  auto find_source = [this](uint64_t resource_id) -> tensor::TensorPtr {
+    const auto iter = tensor_refs_.find(resource_id);
+    return iter == tensor_refs_.end() ? nullptr : iter->second.lock();
+  };
+  for (auto &entry : replay_queue_) {
+    entry.device_tensor_bindings.clear();
+    entry.device_view_bindings.clear();
+    entry.device_output_bindings.clear();
+    entry.device_output_stub_bindings.clear();
+    auto fail = [this, &entry](const std::string &detail) {
+      last_invalid_reason_ = "cannot compile Device tensor bindings for operator '" + entry.debug_name + "': " + detail;
+      return false;
+    };
+    auto append_tensor_binding = [&entry, &find_source, &fail](uint64_t resource_id,
+                                                               const tensor::TensorPtr &target, bool compact,
+                                                               bool target_required) {
+      const auto source = find_source(resource_id);
+      if (source == nullptr) {
+        return fail("source resource " + std::to_string(resource_id) + " is unavailable");
+      }
+      if (target == nullptr) {
+        return target_required ? fail("target resource " + std::to_string(resource_id) + " is unavailable") : true;
+      }
+      DeviceTensorBinding binding;
+      binding.resource_id = resource_id;
+      binding.target = target;
+      binding.source = source;
+      binding.compact = compact;
+      binding.target_required = target_required;
+      entry.device_tensor_bindings.push_back(std::move(binding));
+      return true;
+    };
+
+    if (entry.device_identity_bridge) {
+      const auto output = find_source(entry.identity_output_resource_id);
+      if (output == nullptr ||
+          !append_tensor_binding(entry.identity_input_resource_id, output, false, true)) {
+        return fail("same-dtype identity bridge tensors are unavailable");
+      }
+    }
+
+    std::unordered_set<uint64_t> output_resources;
+    for (const auto &backend_task : entry.backend_tasks) {
+      const auto device_op_task = std::dynamic_pointer_cast<runtime::DeviceOpRunTask>(backend_task);
+      if (device_op_task != nullptr) {
+        const auto &context = device_op_task->context();
+        const auto &op_run_info = context == nullptr ? nullptr : context->op_run_info();
+        if (op_run_info == nullptr) {
+          return fail("legacy backend task context is unavailable");
+        }
+        std::vector<tensor::TensorPtr> captured_inputs;
+        for (const auto &input : op_run_info->base_op_run_info.expanded_input_values) {
+          AppendMaterializedTensors(input, &captured_inputs);
+        }
+        if (captured_inputs.size() != entry.input_metadata.size()) {
+          return fail("legacy backend input tensor count changed");
+        }
+        for (size_t i = 0; i < captured_inputs.size(); ++i) {
+          if (!append_tensor_binding(entry.input_metadata[i].resource_id, captured_inputs[i], false, true)) {
+            return false;
+          }
+        }
+        const auto &captured_outputs = op_run_info->base_op_run_info.output_tensors;
+        if (captured_outputs.size() != entry.output_metadata.size()) {
+          return fail("legacy backend output tensor count changed");
+        }
+        for (size_t i = 0; i < captured_outputs.size(); ++i) {
+          if (!append_tensor_binding(entry.output_metadata[i].resource_id, captured_outputs[i], false, true)) {
+            return false;
+          }
+        }
+        continue;
+      }
+
+      const auto pyboost_task = std::dynamic_pointer_cast<runtime::PyBoostDeviceTask>(backend_task);
+      if (pyboost_task == nullptr) {
+        continue;
+      }
+      const auto &dispatch_meta = pyboost_task->dispatch_meta();
+      for (const auto &input : dispatch_meta.input_tensors) {
+        if (!append_tensor_binding(input.resource_id, input.tensor.lock(),
+                                   dispatch_meta.uses_compact_replay_descriptors, false)) {
+          return false;
+        }
+      }
+      if (dispatch_meta.is_inplace) {
+        for (const auto &output : dispatch_meta.output_tensors) {
+          if (!append_tensor_binding(output.resource_id, output.tensor.lock(), false, false)) {
+            return false;
+          }
+        }
+      }
+      if (dispatch_meta.is_view && !dispatch_meta.input_tensors.empty()) {
+        DeviceViewBinding binding;
+        binding.input_resource_id = dispatch_meta.input_tensors.front().resource_id;
+        const auto input = find_source(binding.input_resource_id);
+        if (input == nullptr) {
+          return fail("view input resource " + std::to_string(binding.input_resource_id) + " is unavailable");
+        }
+        binding.input = input;
+        for (const auto &output : dispatch_meta.output_tensors) {
+          const auto tensor = output.tensor.lock();
+          if (tensor == nullptr) {
+            return fail("view output resource " + std::to_string(output.resource_id) + " is unavailable");
+          }
+          binding.outputs.push_back(DeviceViewOutputBinding{output.resource_id, output.shape, tensor});
+        }
+        entry.device_view_bindings.push_back(std::move(binding));
+      }
+      for (const auto &output : dispatch_meta.output_tensors) {
+        const auto tensor = output.tensor.lock();
+        if (tensor != nullptr && output_resources.insert(output.resource_id).second) {
+          entry.device_output_bindings.push_back(DeviceOutputBinding{output.resource_id, tensor});
+        }
+      }
+    }
+    for (const auto &output : entry.output_metadata) {
+      if (output_resources.count(output.resource_id) != 0) {
+        continue;
+      }
+      const auto tensor = find_source(output.resource_id);
+      if (tensor != nullptr) {
+        output_resources.insert(output.resource_id);
+        entry.device_output_bindings.push_back(DeviceOutputBinding{output.resource_id, tensor});
+      }
+    }
+    if (!entry.output_stubs.empty()) {
+      if (entry.output_stubs.size() != entry.output_metadata.size()) {
+        return fail("Device output stub count changed");
+      }
+      for (size_t i = 0; i < entry.output_stubs.size(); ++i) {
+        const auto tensor = find_source(entry.output_metadata[i].resource_id);
+        if (entry.output_stubs[i] == nullptr || tensor == nullptr) {
+          return fail("Device output resource " + std::to_string(entry.output_metadata[i].resource_id) +
+                      " is unavailable");
+        }
+        entry.device_output_stub_bindings.push_back(DeviceOutputStubBinding{entry.output_stubs[i], tensor});
+      }
+    }
+  }
+  return true;
+}
+
+void LazySchedulerReplayHandle::BuildReplayStageCache(const std::vector<runtime::ReplayTaskStage> &stages) {
+  cached_replay_stages_.clear();
+  cached_device_regions_.clear();
+  cached_device_region_by_entry_.clear();
+  if (stages.size() != replay_queue_.size() ||
+      std::any_of(stages.begin(), stages.end(),
+                  [](const auto stage) { return stage == runtime::ReplayTaskStage::kNone; })) {
+    return;
+  }
+  cached_replay_stages_ = stages;
+  cached_device_region_by_entry_.assign(stages.size(), SIZE_MAX);
+  size_t index = 0;
+  while (index < stages.size()) {
+    if (stages[index] != runtime::ReplayTaskStage::kDeviceTask) {
+      ++index;
+      continue;
+    }
+    DeviceRegionGuard region;
+    region.begin = index;
+    std::unordered_set<uint64_t> produced;
+    std::unordered_set<uint64_t> boundary_resources;
+    while (index < stages.size() && stages[index] == runtime::ReplayTaskStage::kDeviceTask) {
+      const auto &entry = replay_queue_[index];
+      for (const auto &input : entry.input_metadata) {
+        if (produced.count(input.resource_id) == 0 && boundary_resources.insert(input.resource_id).second) {
+          region.boundary_inputs.push_back(input);
+        }
+      }
+      for (const auto &output : entry.output_metadata) {
+        produced.insert(output.resource_id);
+      }
+      ++index;
+    }
+    region.end = index;
+    cached_device_region_by_entry_[region.begin] = cached_device_regions_.size();
+    cached_device_regions_.push_back(std::move(region));
+  }
+  OptimizeDeviceBindingPlans();
+}
+
+void LazySchedulerReplayHandle::OptimizeDeviceBindingPlans() {
+  // A compact descriptor only needs rebinding until it shares the stable
+  // DeviceAddress object owned by its logical source. Clearing an allocation
+  // preserves that address object, so Device-only chains continue to follow
+  // later allocations without repeating the host-side copy. Resources that
+  // can cross a Frontend boundary keep their actions because a fresh wrapper
+  // may replace the address object on any replay.
+  std::unordered_set<uint64_t> frontend_resources;
+  for (const auto &entry : replay_queue_) {
+    if (entry.frontend_task == nullptr) {
+      continue;
+    }
+    for (const auto &output : entry.output_metadata) {
+      frontend_resources.insert(output.resource_id);
+      const auto alias_iter = storage_aliases_.find(output.resource_id);
+      if (alias_iter != storage_aliases_.end()) {
+        frontend_resources.insert(alias_iter->second.begin(), alias_iter->second.end());
+      }
+    }
+  }
+  for (auto &entry : replay_queue_) {
+    auto &bindings = entry.device_tensor_bindings;
+    for (auto &binding : bindings) {
+      if (frontend_resources.count(binding.resource_id) != 0) {
+        binding.dynamic_source = true;
+        binding.stable_target = nullptr;
+        binding.stable_source = nullptr;
+        continue;
+      }
+      binding.stable_target = binding.target.lock();
+      binding.stable_source = binding.source.lock();
+      binding.dynamic_source = false;
+    }
+    // Pointer identity is the only replay-invariant no-op: the target is the
+    // source Tensor itself, so replacing that Tensor's DeviceAddress needs no
+    // propagation. DeviceAddress equality alone is not invariant and must not
+    // be used to prune a binding.
+    bindings.erase(std::remove_if(bindings.begin(), bindings.end(), [](const auto &binding) {
+                     return !binding.dynamic_source && binding.stable_target != nullptr &&
+                            binding.stable_target == binding.stable_source;
+                   }),
+                   bindings.end());
+    for (auto &binding : entry.device_view_bindings) {
+      binding.dynamic_input = frontend_resources.count(binding.input_resource_id) != 0;
+      binding.stable_input = binding.dynamic_input ? nullptr : binding.input.lock();
+      for (auto &output : binding.outputs) {
+        output.stable_tensor = output.tensor.lock();
+      }
+    }
+    auto &outputs = entry.device_output_bindings;
+    // Device-only outputs keep stable Tensor identities. Their ordinary
+    // outputs need no map refresh, while view/in-place aliases are updated by
+    // the compiled bindings above. Retain refreshes only for resources that a
+    // Frontend boundary can replace with a new wrapper.
+    outputs.erase(std::remove_if(outputs.begin(), outputs.end(), [&frontend_resources](const auto &output) {
+                    return frontend_resources.count(output.resource_id) == 0;
+                  }),
+                  outputs.end());
+  }
+}
+
+bool LazySchedulerReplayHandle::ValidateDeviceRegionGuard(const DeviceRegionGuard &region,
+                                                          const ReplayTensorBindings &runtime_tensors) {
+  for (const auto &input : region.boundary_inputs) {
+    const auto iter = runtime_tensors.find(input.resource_id);
+    if (iter == runtime_tensors.end() || iter->second == nullptr) {
+      last_invalid_reason_ = "Device region input resource " + std::to_string(input.resource_id) + " is unavailable";
+      return false;
+    }
+    const auto &tensor = iter->second;
+    if (tensor->shape() != input.shape || NormalizeReplayInputDtype(tensor->Dtype()) != input.dtype) {
+      last_invalid_reason_ = "Device region input shape or dtype changed for resource " +
+                             std::to_string(input.resource_id);
+      return false;
     }
   }
   return true;
@@ -1972,7 +2332,9 @@ bool LazySchedulerReplayHandle::RefreshStorageAliases(uint64_t resource_id, cons
       continue;
     }
     auto alias_address = alias_tensor->device_address();
-    alias_address->set_device_pointer(source_address->device_pointer());
+    if (alias_address->device_pointer() != source_address->device_pointer()) {
+      alias_address->set_device_pointer(source_address->device_pointer());
+    }
     (*runtime_tensors)[alias_id] = alias_tensor;
     (*runtime_shapes)[alias_id] = alias_tensor->shape();
   }
@@ -2082,121 +2444,78 @@ bool LazySchedulerReplayHandle::PrepareDeviceTensorBindings(const ReplayQueueEnt
     last_invalid_reason_ = "cannot prepare Device tensor bindings for operator '" + entry.debug_name + "': " + detail;
     return false;
   };
-  for (const auto &backend_task : entry.backend_tasks) {
-    const auto device_op_task = std::dynamic_pointer_cast<runtime::DeviceOpRunTask>(backend_task);
-    if (device_op_task != nullptr) {
-      const auto &context = device_op_task->context();
-      const auto &op_run_info = context == nullptr ? nullptr : context->op_run_info();
-      if (op_run_info == nullptr) {
-        return fail("legacy backend task context is unavailable");
-      }
-      std::vector<tensor::TensorPtr> captured_inputs;
-      for (const auto &input : op_run_info->base_op_run_info.expanded_input_values) {
-        AppendMaterializedTensors(input, &captured_inputs);
-      }
-      if (captured_inputs.size() != entry.input_metadata.size()) {
-        return fail("legacy backend input tensor count changed");
-      }
-      for (size_t i = 0; i < captured_inputs.size(); ++i) {
-        const auto &captured_tensor = captured_inputs[i];
-        const auto resource_id = entry.input_metadata[i].resource_id;
-        const auto runtime_iter = runtime_tensors->find(resource_id);
-        if (captured_tensor == nullptr || runtime_iter == runtime_tensors->end() || runtime_iter->second == nullptr) {
-          return fail("legacy backend input resource " + std::to_string(resource_id) + " is unavailable");
-        }
-        if (captured_tensor != runtime_iter->second) {
-          captured_tensor->shallow_copy_from(*runtime_iter->second);
-        }
-      }
-
-      const auto &captured_outputs = op_run_info->base_op_run_info.output_tensors;
-      if (captured_outputs.size() != entry.output_metadata.size()) {
-        return fail("legacy backend output tensor count changed");
-      }
-      for (size_t i = 0; i < captured_outputs.size(); ++i) {
-        const auto resource_id = entry.output_metadata[i].resource_id;
-        const auto runtime_iter = runtime_tensors->find(resource_id);
-        if (captured_outputs[i] == nullptr || runtime_iter == runtime_tensors->end() ||
-            runtime_iter->second == nullptr) {
-          return fail("legacy backend output resource " + std::to_string(resource_id) + " is unavailable");
-        }
-        if (captured_outputs[i] != runtime_iter->second) {
-          captured_outputs[i]->shallow_copy_from(*runtime_iter->second);
-        }
+  for (const auto &binding : entry.device_tensor_bindings) {
+    tensor::TensorPtr source;
+    tensor::TensorPtr target;
+    if (binding.dynamic_source) {
+      const auto runtime_iter = runtime_tensors->find(binding.resource_id);
+      source = runtime_iter == runtime_tensors->end() ? binding.source.lock() : runtime_iter->second;
+      target = binding.target.lock();
+    } else {
+      source = binding.stable_source;
+      target = binding.stable_target;
+    }
+    if (source == nullptr) {
+      return fail("source resource " + std::to_string(binding.resource_id) + " is unavailable");
+    }
+    if (target == nullptr) {
+      if (binding.target_required) {
+        return fail("target resource " + std::to_string(binding.resource_id) + " is unavailable");
       }
       continue;
     }
-
-    const auto pyboost_task = std::dynamic_pointer_cast<runtime::PyBoostDeviceTask>(backend_task);
-    if (pyboost_task == nullptr) {
+    if (target == source) {
       continue;
     }
-    const auto &dispatch_meta = pyboost_task->dispatch_meta();
-    for (const auto &input : dispatch_meta.input_tensors) {
-      const auto binding_iter = runtime_tensors->find(input.resource_id);
-      const auto captured_tensor = input.tensor.lock();
-      if (binding_iter == runtime_tensors->end() || binding_iter->second == nullptr) {
-        return fail("runtime input resource " + std::to_string(input.resource_id) + " is unavailable");
+    if (binding.compact) {
+      const auto &runtime_address = source->device_address();
+      if (runtime_address == nullptr) {
+        return fail("runtime input address " + std::to_string(binding.resource_id) + " is unavailable");
       }
-      // A task may record an input as a logical shape/type dependency without
-      // consuming its Tensor in the persistent device closure. OnesLikeExt,
-      // for example, only fills its output. If the closure does not own that
-      // descriptor, there is no device operand to rebind; the live logical
-      // resource above still participates in guards and ordering. A closure
-      // that actually consumes the Tensor retains its shared owner, so its
-      // weak descriptor remains available and follows the binding path below.
-      if (captured_tensor == nullptr) {
-        continue;
+      if (target->device_address() != runtime_address) {
+        target->set_device_address(runtime_address);
       }
-      if (captured_tensor != binding_iter->second) {
-        if (dispatch_meta.uses_compact_replay_descriptors) {
-          const auto &runtime_address = binding_iter->second->device_address();
-          if (runtime_address == nullptr) {
-            return fail("runtime input address " + std::to_string(input.resource_id) + " is unavailable");
-          }
-          captured_tensor->set_device_address(runtime_address);
-          if (captured_tensor->shape() != binding_iter->second->shape()) {
-            captured_tensor->set_shape(binding_iter->second->shape());
-          }
-        } else {
-          captured_tensor->shallow_copy_from(*binding_iter->second);
-        }
+      if (target->shape() != source->shape()) {
+        target->set_shape(source->shape());
+      }
+    } else {
+      const auto &runtime_address = source->device_address();
+      if (runtime_address == nullptr) {
+        return fail("runtime input address " + std::to_string(binding.resource_id) + " is unavailable");
+      }
+      if (target->device_address() != runtime_address || target->shape() != source->shape() ||
+          NormalizeReplayInputDtype(target->Dtype()) != NormalizeReplayInputDtype(source->Dtype()) ||
+          target->need_pipeline_sync() != source->need_pipeline_sync()) {
+        target->shallow_copy_from(*source);
       }
     }
-
-    // Inplace closures must write into the current logical target rather than
-    // the Tensor wrapper that happened to exist during capture.
-    if (dispatch_meta.is_inplace) {
-      for (const auto &output : dispatch_meta.output_tensors) {
-        const auto binding_iter = runtime_tensors->find(output.resource_id);
-        const auto captured_tensor = output.tensor.lock();
-        if (binding_iter != runtime_tensors->end() && binding_iter->second != nullptr && captured_tensor != nullptr &&
-            captured_tensor != binding_iter->second) {
-          captured_tensor->shallow_copy_from(*binding_iter->second);
-        }
-      }
+  }
+  // A view task creates its output wrapper synchronously and its queued Device
+  // closure only prepares the input allocation. Reconnect the cached view
+  // descriptors to the current logical input allocation.
+  for (const auto &binding : entry.device_view_bindings) {
+    tensor::TensorPtr input;
+    if (binding.dynamic_input) {
+      const auto runtime_iter = runtime_tensors->find(binding.input_resource_id);
+      input = runtime_iter == runtime_tensors->end() ? binding.input.lock() : runtime_iter->second;
+    } else {
+      input = binding.stable_input;
     }
-
-    // A view task creates its output wrapper synchronously and its queued
-    // Device closure only prepares the input allocation. Reconnect the saved
-    // view address to the rebound input address before that closure runs.
-    if (dispatch_meta.is_view && !dispatch_meta.input_tensors.empty()) {
-      const auto input_iter = runtime_tensors->find(dispatch_meta.input_tensors.front().resource_id);
-      const auto input_tensor = input_iter == runtime_tensors->end() ? nullptr : input_iter->second;
-      if (input_tensor == nullptr || input_tensor->device_address() == nullptr) {
-        return fail("view input resource " + std::to_string(dispatch_meta.input_tensors.front().resource_id) +
-                    " has no runtime address");
+    if (input == nullptr || input->device_address() == nullptr) {
+      return fail("view input resource " + std::to_string(binding.input_resource_id) + " has no runtime address");
+    }
+    const auto &input_address = input->device_address();
+    for (const auto &output : binding.outputs) {
+      const auto tensor = output.stable_tensor == nullptr ? output.tensor.lock() : output.stable_tensor;
+      if (tensor == nullptr || tensor->device_address() == nullptr || tensor->shape() != output.shape) {
+        return fail("view output descriptor " + std::to_string(output.resource_id) +
+                    " is unavailable or incompatible");
       }
-      const auto &input_address = input_tensor->device_address();
-      for (const auto &output : dispatch_meta.output_tensors) {
-        const auto output_tensor = output.tensor.lock();
-        if (output_tensor == nullptr || output_tensor->device_address() == nullptr ||
-            output_tensor->shape() != output.shape) {
-          return fail("view output descriptor " + std::to_string(output.resource_id) +
-                      " is unavailable or incompatible");
-        }
-        auto output_address = output_tensor->device_address();
+      auto output_address = tensor->device_address();
+      if (output_address->GetSize() != input_address->GetSize()) {
         output_address->SetSize(input_address->GetSize());
+      }
+      if (output_address->device_pointer() != input_address->device_pointer()) {
         output_address->set_device_pointer(input_address->device_pointer());
       }
     }
@@ -2209,26 +2528,8 @@ bool LazySchedulerReplayHandle::RefreshDeviceOutputs(const ReplayQueueEntry &ent
                                                      ReplayRuntimeShapes *runtime_shapes) const {
   MS_EXCEPTION_IF_NULL(runtime_tensors);
   MS_EXCEPTION_IF_NULL(runtime_shapes);
-  for (const auto &backend_task : entry.backend_tasks) {
-    const auto pyboost_task = std::dynamic_pointer_cast<runtime::PyBoostDeviceTask>(backend_task);
-    if (pyboost_task == nullptr) {
-      continue;
-    }
-    for (const auto &output : pyboost_task->dispatch_meta().output_tensors) {
-      const auto tensor = output.tensor.lock();
-      if (tensor != nullptr) {
-        if (!RefreshStorageAliases(output.resource_id, tensor, runtime_tensors, runtime_shapes)) {
-          return false;
-        }
-      }
-    }
-  }
-  for (const auto &output : entry.output_metadata) {
-    if (runtime_tensors->count(output.resource_id) != 0) {
-      continue;
-    }
-    const auto iter = tensor_refs_.find(output.resource_id);
-    const auto tensor = iter == tensor_refs_.end() ? nullptr : iter->second.lock();
+  for (const auto &output : entry.device_output_bindings) {
+    const auto tensor = output.tensor.lock();
     if (tensor != nullptr) {
       if (!RefreshStorageAliases(output.resource_id, tensor, runtime_tensors, runtime_shapes)) {
         return false;
@@ -2301,12 +2602,11 @@ bool LazySchedulerReplayHandle::DeviceOutputsAvailable(const ReplayQueueEntry &e
   if (entry.output_stubs.empty()) {
     return true;
   }
-  if (entry.output_stubs.size() != entry.output_metadata.size()) {
+  if (entry.device_output_stub_bindings.size() != entry.output_stubs.size()) {
     return false;
   }
-  for (size_t i = 0; i < entry.output_stubs.size(); ++i) {
-    const auto iter = tensor_refs_.find(entry.output_metadata[i].resource_id);
-    if (entry.output_stubs[i] == nullptr || iter == tensor_refs_.end() || iter->second.expired()) {
+  for (const auto &binding : entry.device_output_stub_bindings) {
+    if (binding.stub == nullptr || binding.tensor.expired()) {
       return false;
     }
   }
@@ -2317,16 +2617,12 @@ bool LazySchedulerReplayHandle::RebindDeviceOutputs(const ReplayQueueEntry &entr
   if (!DeviceOutputsAvailable(entry)) {
     return false;
   }
-  for (size_t i = 0; i < entry.output_stubs.size(); ++i) {
-    const auto iter = tensor_refs_.find(entry.output_metadata[i].resource_id);
-    if (iter == tensor_refs_.end()) {
-      return false;
-    }
-    const auto tensor = iter->second.lock();
+  for (const auto &binding : entry.device_output_stub_bindings) {
+    const auto tensor = binding.tensor.lock();
     if (tensor == nullptr) {
       return false;
     }
-    entry.output_stubs[i]->SetValue(tensor);
+    binding.stub->SetValue(tensor);
   }
   return true;
 }
@@ -2339,7 +2635,8 @@ runtime::ReplayTaskStage LazySchedulerReplayHandle::SelectReplayStage(const Repl
   // bindings are refreshed from runtime_tensors before dispatch, so legality
   // remains a per-operator decision instead of permanently forcing every
   // downstream operator back to Frontend.
-  if (backend_replay_available_ && !entry.backend_tasks.empty() && InputDtypesMatch(entry, runtime_tensors) &&
+  const bool has_device_boundary = entry.device_identity_bridge || !entry.backend_tasks.empty();
+  if (backend_replay_available_ && has_device_boundary && InputDtypesMatch(entry, runtime_tensors) &&
       DeviceOutputsAvailable(entry) &&
       SymbolicShapeAnalyzer::GuardMatches(entry.symbolic_output_shapes, entry.output_metadata, runtime_shapes,
                                           evaluation_cache)) {
@@ -2418,11 +2715,19 @@ bool LazySchedulerReplayHandle::ReplayCapturedQueue() {
     last_invalid_reason_ = "captured replay queue is empty";
     return false;
   }
-  auto runtime_shapes = BuildRuntimeShapes();
+  auto &runtime_tensors = runtime_tensors_;
+  auto &runtime_shapes = runtime_shapes_;
+  // External/closure-owned roots may be updated in place between replays.
+  // Produced shapes are plan-owned and are refreshed at the exact Frontend or
+  // alias boundary that changes them.
+  for (const auto &item : runtime_tensors) {
+    if (item.second != nullptr && captured_produced_resource_ids_.count(item.first) == 0) {
+      runtime_shapes[item.first] = item.second->shape();
+    }
+  }
   if (!ValidatePythonRootShapeGuards(runtime_shapes)) {
     return false;
   }
-  auto runtime_tensors = BuildRuntimeTensorBindings();
   auto protected_storage_keys = std::make_shared<std::unordered_set<const void *>>();
   for (const auto resource_id : protected_lifetime_resource_ids_) {
     const auto runtime_iter = runtime_tensors.find(resource_id);
@@ -2434,7 +2739,6 @@ bool LazySchedulerReplayHandle::ReplayCapturedQueue() {
       AddProtectedStorageKeys(ref_iter->second.lock(), protected_storage_keys.get());
     }
   }
-
   // Frontend replay re-enters DispatchOp, while Device replay pushes directly
   // into the backend executor. Release the GIL so either path can make normal
   // pipeline progress.
@@ -2453,27 +2757,72 @@ bool LazySchedulerReplayHandle::ReplayCapturedQueue() {
   // a new cache is built on the next replay so changed input shapes are always
   // validated again.
   SymbolicEvaluationCache evaluation_cache;
+  bool use_cached_stages = cached_replay_stages_.size() == replay_queue_.size() &&
+                           cached_device_region_by_entry_.size() == replay_queue_.size();
+  bool collect_observed_stages = !use_cached_stages;
+  std::vector<runtime::ReplayTaskStage> observed_stages;
+  if (collect_observed_stages) {
+    observed_stages.reserve(replay_queue_.size());
+  }
   bool previous_entry_selected_device = false;
   for (size_t entry_index = 0; entry_index < replay_queue_.size(); ++entry_index) {
     const auto &entry = replay_queue_[entry_index];
-    // Frontend execution may publish a new Tensor wrapper or a new shape. Make
-    // the boundary decision only when the preceding runtime state is known.
-    const auto symbolic_guard_start = SteadyClock::now();
-    const auto selected_stage = SelectReplayStage(entry, runtime_shapes, runtime_tensors, &evaluation_cache);
-    const auto symbolic_guard_ns = ElapsedNanoseconds(symbolic_guard_start);
-    timing_counters_.symbolic_guard_ns += symbolic_guard_ns;
-    ++timing_counters_.symbolic_guard_calls;
-    const bool current_entry_selected_device = selected_stage == runtime::ReplayTaskStage::kDeviceTask;
-    // The paper unifies the guards of a maximal contiguous Device-stage run
-    // into one region guard.  This branch does not execute the ACLGraph
-    // lowering itself, so account the first Device-stage boundary decision of
-    // each observed run as the region-level guard proxy while retaining the
-    // raw per-entry counter above for diagnostics.
-    if (current_entry_selected_device && !previous_entry_selected_device) {
-      timing_counters_.device_region_guard_ns += symbolic_guard_ns;
-      ++timing_counters_.device_region_guard_calls;
+    runtime::ReplayTaskStage selected_stage = runtime::ReplayTaskStage::kNone;
+    bool select_dynamically = !use_cached_stages;
+    if (use_cached_stages) {
+      const auto region_index = cached_device_region_by_entry_[entry_index];
+      if (region_index != SIZE_MAX) {
+        if (region_index >= cached_device_regions_.size()) {
+          last_invalid_reason_ = "cached Device region table is inconsistent";
+          return false;
+        }
+        // A stable plan is guarded once at each maximal Device region. Exact
+        // boundary input shapes imply every statically inferred shape inside
+        // the region; Frontend value-dependent boundaries split regions and
+        // refresh these inputs before the next guard.
+        const auto region_guard_start = SteadyClock::now();
+        const bool region_valid = ValidateDeviceRegionGuard(cached_device_regions_[region_index], runtime_tensors);
+        const auto region_guard_ns = ElapsedNanoseconds(region_guard_start);
+        timing_counters_.symbolic_guard_ns += region_guard_ns;
+        ++timing_counters_.symbolic_guard_calls;
+        timing_counters_.device_region_guard_ns += region_guard_ns;
+        ++timing_counters_.device_region_guard_calls;
+        if (!region_valid) {
+          // A Frontend output can legitimately replace an ephemeral Tensor
+          // wrapper while preserving the plan. Discard the cached partition
+          // and resume the original per-entry selector for this invocation;
+          // it will choose a legal Frontend boundary or reject the plan.
+          cached_replay_stages_.clear();
+          cached_device_regions_.clear();
+          cached_device_region_by_entry_.clear();
+          use_cached_stages = false;
+          collect_observed_stages = false;
+          select_dynamically = true;
+        }
+      }
+      if (use_cached_stages) {
+        selected_stage = cached_replay_stages_[entry_index];
+      }
     }
-    previous_entry_selected_device = current_entry_selected_device;
+    if (select_dynamically) {
+      // Frontend execution may publish a new Tensor wrapper or a new shape.
+      // Resolve every boundary on the first successful replay, then cache the
+      // resulting region partition behind exact boundary guards.
+      const auto symbolic_guard_start = SteadyClock::now();
+      selected_stage = SelectReplayStage(entry, runtime_shapes, runtime_tensors, &evaluation_cache);
+      const auto symbolic_guard_ns = ElapsedNanoseconds(symbolic_guard_start);
+      timing_counters_.symbolic_guard_ns += symbolic_guard_ns;
+      ++timing_counters_.symbolic_guard_calls;
+      const bool current_entry_selected_device = selected_stage == runtime::ReplayTaskStage::kDeviceTask;
+      if (current_entry_selected_device && !previous_entry_selected_device) {
+        timing_counters_.device_region_guard_ns += symbolic_guard_ns;
+        ++timing_counters_.device_region_guard_calls;
+      }
+      previous_entry_selected_device = current_entry_selected_device;
+      if (collect_observed_stages) {
+        observed_stages.push_back(selected_stage);
+      }
+    }
     if (selected_stage == runtime::ReplayTaskStage::kNone) {
       const bool has_device_tasks = backend_replay_available_ && !entry.backend_tasks.empty();
       const bool inputs_match = InputDtypesMatch(entry, runtime_tensors);
@@ -2539,7 +2888,8 @@ bool LazySchedulerReplayHandle::ReplayCapturedQueue() {
       (void)DispatchReleaseAction(entry_index, runtime_tensors, false, &executor, protected_storage_keys);
       continue;
     }
-    if (selected_stage != runtime::ReplayTaskStage::kDeviceTask || entry.backend_tasks.empty()) {
+    if (selected_stage != runtime::ReplayTaskStage::kDeviceTask ||
+        (entry.backend_tasks.empty() && !entry.device_identity_bridge)) {
       last_invalid_reason_ = "runtime replay-level table is inconsistent";
       return false;
     }
@@ -2604,6 +2954,9 @@ bool LazySchedulerReplayHandle::ReplayCapturedQueue() {
       has_pending_backend_tasks = true;
     }
   }
+  if (collect_observed_stages && observed_stages.size() == replay_queue_.size()) {
+    BuildReplayStageCache(observed_stages);
+  }
   if (has_pending_backend_tasks) {
     runtime::Pipeline::Get().WaitAll();
   }
@@ -2618,7 +2971,10 @@ bool LazySchedulerReplayHandle::ReplayCapturedQueue() {
       ClearDeviceOpRunTaskEdges(backend_task);
     }
   }
-  ReleaseIntermediateResources(true);
+  // BuildLifetimePlan schedules every non-protected allocation and
+  // intermediate StubNode at its last use. Once the pipeline drain above has
+  // completed, rescanning the entire captured graph merely rediscovers the
+  // already-cleared resources and adds O(plan size) host overhead.
   last_invalid_reason_.clear();
   return true;
 }
@@ -2802,7 +3158,8 @@ bool LazySchedulerReplayHandle::HasBackendReplayEntries() const {
     return false;
   }
   return std::any_of(replay_queue_.begin(), replay_queue_.end(), [](const auto &entry) {
-    return std::any_of(entry.backend_tasks.begin(), entry.backend_tasks.end(),
+    return entry.device_identity_bridge ||
+           std::any_of(entry.backend_tasks.begin(), entry.backend_tasks.end(),
                        [](const auto &task) { return IsBackendReplayTask(task); });
   });
 }
@@ -2814,8 +3171,10 @@ bool LazySchedulerReplayHandle::AnyReplayTierAvailable() const {
   return std::all_of(replay_queue_.begin(), replay_queue_.end(), [this](const auto &entry) {
     const bool has_frontend = frontend_replay_available_ && IsFrontendReplayTask(entry.frontend_task);
     const bool has_backend =
-      backend_replay_available_ && std::any_of(entry.backend_tasks.begin(), entry.backend_tasks.end(),
-                                               [](const auto &task) { return IsBackendReplayTask(task); });
+      backend_replay_available_ &&
+      (entry.device_identity_bridge ||
+       std::any_of(entry.backend_tasks.begin(), entry.backend_tasks.end(),
+                   [](const auto &task) { return IsBackendReplayTask(task); }));
     return has_frontend || has_backend;
   });
 }
