@@ -58,15 +58,17 @@ mindspore::tensor::TensorPtr reshape_impl(const mindspore::tensor::TensorPtr &in
     };
     kernel::pyboost::PyBoostUtils::ReplayDispatchContextGuard replay_dispatch_context_guard(
       reshape_prim, outputs, device_context, cur_stream_id, set_stream_id_func, input);
-    auto dispatch_meta = kernel::pyboost::PyBoostUtils::BuildDispatchMeta(
-      reshape_prim, {input, MakeValue(shape)}, outputs, device_context, cur_stream_id, set_stream_id_func);
-    kernel::pyboost::PyBoostUtils::DispatchRun(std::make_shared<runtime::PyBoostDeviceTask>(
-      [input, device_context]() {
-        MS_LOG(DEBUG) << "View device task Reshape start";
-        kernel::pyboost::PyBoostUtils::MallocOpInputsForView(device_context, input);
-        MS_LOG(DEBUG) << "View device task Reshape end";
-      },
-      std::move(dispatch_meta)));
+    auto device_task = std::make_shared<runtime::PyBoostDeviceTask>([input, device_context]() {
+      MS_LOG(DEBUG) << "View device task Reshape start";
+      kernel::pyboost::PyBoostUtils::MallocOpInputsForView(device_context, input);
+      MS_LOG(DEBUG) << "View device task Reshape end";
+    });
+    if (kernel::pyboost::PyBoostUtils::NeedBuildDispatchMeta()) {
+      auto dispatch_meta = kernel::pyboost::PyBoostUtils::BuildDispatchMeta(
+        reshape_prim, {input, MakeValue(shape)}, outputs, device_context, cur_stream_id, set_stream_id_func);
+      device_task->set_dispatch_meta(std::move(dispatch_meta));
+    }
+    kernel::pyboost::PyBoostUtils::DispatchRun(device_task);
 
     static auto reshape_grad_func = AutoGradFactory::Get().ops_auto_grad_registers().ReshapeGradFuncObj;
     reshape_grad_func(outputs[0], input, shape);

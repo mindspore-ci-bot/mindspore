@@ -76,7 +76,7 @@ class PYBOOST_API PyBoostUtils {
 
     template <typename... Args>
     explicit ReplayDispatchContextGuard(const std::shared_ptr<OpRunner> &op, const Args &...args) {
-      if (op == nullptr) {
+      if (op == nullptr || !NeedBuildDispatchMeta()) {
         return;
       }
       ReplayDispatchContext context;
@@ -90,6 +90,9 @@ class PYBOOST_API PyBoostUtils {
     ReplayDispatchContextGuard(const PrimitivePtr &prim, const std::vector<tensor::TensorPtr> &outputs,
                                const device::DeviceContext *device_context, size_t default_stream_id,
                                const std::function<void(size_t)> &set_stream_id_func, const Args &...args) {
+      if (!NeedBuildDispatchMeta()) {
+        return;
+      }
       ReplayDispatchContext context;
       context.primitive = prim;
       context.outputs = outputs;
@@ -126,6 +129,7 @@ class PYBOOST_API PyBoostUtils {
                                const AbstractBasePtr &output_abs);
 
   static void DispatchRun(const std::shared_ptr<runtime::PyBoostDeviceTask> &task);
+  static bool NeedBuildDispatchMeta();
   static bool IsReplayCaptureActive();
   static bool NeedCompactReplayTask(const runtime::PyBoostDeviceTask::PyBoostDispatchMeta &dispatch_meta);
   static std::shared_ptr<OpRunner> CloneReplayOp(const std::shared_ptr<OpRunner> &op);
@@ -202,6 +206,9 @@ class PYBOOST_API PyBoostUtils {
     const PrimitivePtr &prim, const std::vector<tensor::TensorPtr> &outputs,
     const device::DeviceContext *device_context, size_t default_stream_id,
     const std::function<void(size_t)> &set_stream_id_func, const Args &...args) {
+    if (!NeedBuildDispatchMeta()) {
+      return {};
+    }
     std::vector<ValuePtr> input_values;
     (CollectDispatchInputValues(&input_values, args), ...);
     return BuildDispatchMeta(prim, input_values, outputs, device_context, default_stream_id, set_stream_id_func);
@@ -211,6 +218,9 @@ class PYBOOST_API PyBoostUtils {
     const PrimitivePtr &prim, const std::vector<tensor::TensorPtr> &outputs,
     const device::DeviceContext *device_context, const std::function<void(size_t)> &set_stream_id_func,
     const Args &...args) {
+    if (!NeedBuildDispatchMeta()) {
+      return {};
+    }
     std::vector<ValuePtr> input_values;
     (CollectDispatchInputValues(&input_values, args), ...);
     return BuildDispatchMeta(prim, input_values, outputs, device_context, set_stream_id_func);

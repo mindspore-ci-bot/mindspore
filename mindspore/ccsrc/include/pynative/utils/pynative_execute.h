@@ -17,6 +17,7 @@
 #ifndef MINDSPORE_CCSRC_PIPELINE_PYNATIVE_PYNATIVE_EXECUTE_H_
 #define MINDSPORE_CCSRC_PIPELINE_PYNATIVE_PYNATIVE_EXECUTE_H_
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -74,6 +75,9 @@ class PYNATIVE_EXPORT PyNativeExecutor : public std::enable_shared_from_this<PyN
   void PrepareLazySchedulerNode(const PyboostOpRunInfoPtr &op_run_info) const;
   std::shared_ptr<class LazySchedulerReplayHandle> CreateLazySchedulerReplayHandle() const;
   void SetLazySchedulerReplayHandle(const std::shared_ptr<class LazySchedulerReplayHandle> &handle) const;
+  static bool IsLazySchedulerReplayCaptureActive() {
+    return lazy_scheduler_replay_capture_active_.load(std::memory_order_acquire);
+  }
   bool IsLazySchedulerReplayCapturing() const;
   bool IsLazySchedulerReplayGradientCapture() const;
   void RecordLazySchedulerPythonShapeGuard(const tensor::TensorPtr &tensor, int64_t dim, int64_t expected) const;
@@ -89,6 +93,7 @@ class PYNATIVE_EXPORT PyNativeExecutor : public std::enable_shared_from_this<PyN
   void MarkLazySchedulerReplayUnsupported(const std::string &reason) const;
   void LazySchedulerScopeEnter(const std::string &scope_key = "") const;
   void LazySchedulerScopeExit(const std::string &scope_key = "") const;
+  static bool IsLazySchedulerScopeActive() { return lazy_scheduler_scope_depth_ > 0; }
   bool TryEnqueueLazyTask(const std::shared_ptr<runtime::AsyncTask> &task) const;
   static void SetCurrentPyBoostMintApi(bool is_mint_api) { current_pyboost_mint_api_ = is_mint_api; }
   static bool IsCurrentPyBoostMintApi() { return current_pyboost_mint_api_; }
@@ -153,6 +158,7 @@ class PYNATIVE_EXPORT PyNativeExecutor : public std::enable_shared_from_this<PyN
   // Pipeline::WaitAll() drains in-flight tasks so every DispatchRun call can find the handle.
   inline static std::shared_ptr<class LazySchedulerReplayHandle> global_capture_handle_{nullptr};
   inline static std::mutex global_capture_handle_mutex_;
+  inline static std::atomic<bool> lazy_scheduler_replay_capture_active_{false};
   struct LazySchedulerReplayOpScopeState {
     PyboostOpRunInfoPtr op_run_info{nullptr};
     std::shared_ptr<class LazySchedulerReplayHandle> replay_handle{nullptr};

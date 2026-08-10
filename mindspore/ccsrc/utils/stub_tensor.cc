@@ -121,6 +121,9 @@ void StubNode::SetPreWaitFlushCallback(const PreWaitFlushCallback &callback) {
 }
 
 void StubNode::InvokePreWaitFlushCallback() {
+  if (!pre_wait_flush_callback_enabled_) {
+    return;
+  }
   PreWaitFlushCallback callback = nullptr;
   {
     std::lock_guard<std::mutex> lock(pre_wait_callback_mutex_);

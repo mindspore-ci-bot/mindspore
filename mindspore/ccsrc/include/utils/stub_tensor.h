@@ -63,6 +63,7 @@ class COMMON_EXPORT StubNode : public Value {
   virtual bool SetValueSimpleInfo(const ValueSimpleInfoPtr &output_value_simple_info);
   void WaitPipeline();
   static void SetPreWaitFlushCallback(const PreWaitFlushCallback &callback);
+  static void SetPreWaitFlushCallbackEnabled(bool enabled) { pre_wait_flush_callback_enabled_ = enabled; }
 
   AbstractBasePtr TryGetAbstract();
   AbstractBasePtr ToAbstract() override;
@@ -81,6 +82,7 @@ class COMMON_EXPORT StubNode : public Value {
  private:
   inline static std::mutex pre_wait_callback_mutex_;
   inline static PreWaitFlushCallback pre_wait_flush_callback_{nullptr};
+  inline static thread_local bool pre_wait_flush_callback_enabled_{false};
 };
 
 class COMMON_EXPORT TensorNode : public StubNode {

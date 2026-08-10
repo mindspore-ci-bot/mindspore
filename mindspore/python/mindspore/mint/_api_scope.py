@@ -17,6 +17,7 @@
 from functools import wraps
 from types import ModuleType
 from mindspore._c_expression import PyNativeExecutor_
+from mindspore import _lazy_scheduler_state
 
 
 def _is_wrappable_callable(obj):
@@ -33,6 +34,8 @@ def _wrap_callable_with_mint_scope(func):
 
     @wraps(func)
     def _wrapped(*args, **kwargs):
+        if not _lazy_scheduler_state.mint_scope_tracking_enabled:
+            return func(*args, **kwargs)
         executor = PyNativeExecutor_.get_instance()
         executor.mint_api_scope_enter()
         try:

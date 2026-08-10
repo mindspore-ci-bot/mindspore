@@ -63,6 +63,21 @@ void WaitTasksFinish() {
   runtime::Pipeline::Get().launch_stage()->Wait();
 }
 
+class PyNativeInferFlagGuard {
+ public:
+  explicit PyNativeInferFlagGuard(bool infer_flag) : ms_context_(MsContext::GetInstance()) {
+    MS_EXCEPTION_IF_NULL(ms_context_);
+    previous_infer_flag_ = ms_context_->get_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER);
+    ms_context_->set_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER, infer_flag);
+  }
+
+  ~PyNativeInferFlagGuard() { ms_context_->set_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER, previous_infer_flag_); }
+
+ private:
+  std::shared_ptr<MsContext> ms_context_{nullptr};
+  bool previous_infer_flag_{false};
+};
+
 void RebindStaticOutputDeviceAddress(const OpCompilerInfoPtr &op_compiler_info,
                                      const session::BackendOpRunInfoPtr &op_run_info) {
   MS_EXCEPTION_IF_NULL(op_compiler_info);
@@ -354,7 +369,10 @@ void OpBackend::DispatchOpTask(bool single_op_cache_hit, VectorRef *outputs, con
                                          op_run_info->base_op_run_info.stream_id);
   // Create output tensor
   post_run_.UpdateOutput(op_compiler_info->graph_output_nodes_, outputs);
-  UpdateRunInfoOutputTensors(*outputs, op_run_info);
+  const bool replay_capture_active = pynative::PyNativeExecutor::IsLazySchedulerReplayCaptureActive();
+  if (replay_capture_active) {
+    UpdateRunInfoOutputTensors(*outputs, op_run_info);
+  }
 
   auto ms_context = MsContext::GetInstance();
   MS_EXCEPTION_IF_NULL(ms_context);
@@ -369,18 +387,19 @@ void OpBackend::DispatchOpTask(bool single_op_cache_hit, VectorRef *outputs, con
 
   auto run_task = std::make_shared<runtime::DeviceOpRunTask>(
     run_op_context, [this](const std::shared_ptr<runtime::OpTaskContext> &ctx) { OpRunCallback(ctx); });
-  run_task->SetReplayPrepareFunc(PrepareDeviceOpRunTaskForReplay);
-  run_task->SetReplayRunFunc([](const std::shared_ptr<runtime::OpTaskContext> &ctx) {
-    auto ms_context = MsContext::GetInstance();
-    MS_EXCEPTION_IF_NULL(ms_context);
-    auto infer_flag = ms_context->get_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER);
-    ms_context->set_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER, ctx->is_pynative_infer());
-    runtime::OpRunner::RunSingleOpGraph(ctx->op_run_info(), ctx->op_compiler_info(),
-                                        runtime::OpRunner::GetTensorWithoutValueMask(ctx->op_run_info()));
-    ms_context->set_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER, infer_flag);
-  });
+  if (replay_capture_active) {
+    run_task->SetReplayPrepareFunc(PrepareDeviceOpRunTaskForReplay);
+    run_task->SetReplayRunFunc([](const std::shared_ptr<runtime::OpTaskContext> &ctx) {
+      MS_EXCEPTION_IF_NULL(ctx);
+      PyNativeInferFlagGuard infer_flag_guard(ctx->is_pynative_infer());
+      runtime::OpRunner::RunSingleOpGraph(ctx->op_run_info(), ctx->op_compiler_info(),
+                                          runtime::OpRunner::GetTensorWithoutValueMask(ctx->op_run_info()));
+    });
+  }
   runtime::ProfilerAnalyzer::GetInstance().RecordFlowData(run_task->task_id());
-  pynative::PyNativeExecutor::GetInstance()->MaybeCaptureLazySchedulerReplayBackendTask(run_task);
+  if (replay_capture_active) {
+    pynative::PyNativeExecutor::GetInstance()->MaybeCaptureLazySchedulerReplayBackendTask(run_task);
+  }
   op_executor.PushOpRunTask(run_task);
 }
 
@@ -388,8 +407,8 @@ void OpBackend::OpRunCallback(const std::shared_ptr<runtime::OpTaskContext> &con
   MS_LOG(DEBUG) << "OpRunCallback start";
   auto ms_context = MsContext::GetInstance();
   MS_EXCEPTION_IF_NULL(ms_context);
-  auto infer_flag = ms_context->get_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER);
   MS_EXCEPTION_IF_NULL(context);
+  auto infer_flag = ms_context->get_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER);
   ms_context->set_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER, context->is_pynative_infer());
   runtime::OpRunner::RunSingleOpGraph(context->op_run_info(), context->op_compiler_info(),
                                       runtime::OpRunner::GetTensorWithoutValueMask(context->op_run_info()));
@@ -411,7 +430,10 @@ void OpBackend::DispatchOpTaskDynamic(VectorRef *outputs, const OpCompilerInfoPt
   MS_EXCEPTION_IF_NULL(op_compiler_info);
   const auto &graph = op_compiler_info->graph_;
   MS_EXCEPTION_IF_NULL(graph);
-  UpdateRunInfoOutputTensors(*outputs, op_run_info);
+  const bool replay_capture_active = pynative::PyNativeExecutor::IsLazySchedulerReplayCaptureActive();
+  if (replay_capture_active) {
+    UpdateRunInfoOutputTensors(*outputs, op_run_info);
+  }
 
   auto ms_context = MsContext::GetInstance();
   MS_EXCEPTION_IF_NULL(ms_context);
@@ -422,18 +444,19 @@ void OpBackend::DispatchOpTaskDynamic(VectorRef *outputs, const OpCompilerInfoPt
   auto &op_executor = runtime::OpExecutor::GetInstance();
   auto task = std::make_shared<runtime::DeviceOpRunTask>(
     run_op_context, [this](const std::shared_ptr<runtime::OpTaskContext> &ctx) { OpRunCallbackDynamic(ctx); });
-  task->SetReplayPrepareFunc(PrepareDeviceOpRunTaskForReplay);
-  task->SetReplayRunFunc([](const std::shared_ptr<runtime::OpTaskContext> &ctx) {
-    auto ms_context = MsContext::GetInstance();
-    MS_EXCEPTION_IF_NULL(ms_context);
-    auto infer_flag = ms_context->get_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER);
-    ms_context->set_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER, ctx->is_pynative_infer());
-    runtime::DynamicOpRunner::RunSingleOpGraph(ctx->op_run_info(), ctx->op_compiler_info(),
-                                               runtime::OpRunner::GetTensorWithoutValueMask(ctx->op_run_info()));
-    ms_context->set_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER, infer_flag);
-  });
+  if (replay_capture_active) {
+    task->SetReplayPrepareFunc(PrepareDeviceOpRunTaskForReplay);
+    task->SetReplayRunFunc([](const std::shared_ptr<runtime::OpTaskContext> &ctx) {
+      MS_EXCEPTION_IF_NULL(ctx);
+      PyNativeInferFlagGuard infer_flag_guard(ctx->is_pynative_infer());
+      runtime::DynamicOpRunner::RunSingleOpGraph(ctx->op_run_info(), ctx->op_compiler_info(),
+                                                 runtime::OpRunner::GetTensorWithoutValueMask(ctx->op_run_info()));
+    });
+  }
   runtime::ProfilerAnalyzer::GetInstance().RecordFlowData(task->task_id());
-  pynative::PyNativeExecutor::GetInstance()->MaybeCaptureLazySchedulerReplayBackendTask(task);
+  if (replay_capture_active) {
+    pynative::PyNativeExecutor::GetInstance()->MaybeCaptureLazySchedulerReplayBackendTask(task);
+  }
   op_executor.PushOpRunTask(task);
 }
 

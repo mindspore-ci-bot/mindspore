@@ -23,10 +23,14 @@ from mindspore.runtime.thread_bind_core import _get_cpu_affinity_strategy, _vali
 from mindspore._checkparam import args_type_check
 from mindspore import _checkparam as Validator
 from mindspore import log as logger
+from mindspore import _lazy_scheduler_state
 
 
 
-_LAZY_SCHEDULER_PLAN_CACHE_LIMIT = 4
+# A replay plan strongly owns its final outputs and device-task descriptors.
+# Retain only the active shape so switching among large (up to 16K) sequences
+# cannot accumulate several model-sized plans and fail where eager succeeds.
+_LAZY_SCHEDULER_PLAN_CACHE_LIMIT = 1
 
 
 def _lazy_scheduler_value_signature(value):
@@ -109,8 +113,8 @@ class _LazySchedulerCtx:
     def __init__(self, window_size, verbose):
         self._window_size = window_size
         self._verbose = verbose
-        self._prev_state = None
-        self._scope_key = ""
+        self._state_stack = []
+        self._scope_key_stack = []
         self._captured_workload = None
         self._captured_args = ()
         self._captured_kwargs = {}
@@ -128,34 +132,55 @@ class _LazySchedulerCtx:
             "replanning_ns": 0,
             "replanning_calls": 0,
         }
-        self._replay_handle = PyNativeExecutor_.get_instance().create_lazy_scheduler_replay_handle()
+        self._replay_handle = None
 
     def __enter__(self):
         runtime_conf = RuntimeConf.get_instance()
-        self._prev_state = (
+        previous_state = (
             runtime_conf.get_pynative_lazy_scheduler_enabled(),
             runtime_conf.get_pynative_lazy_scheduler_window_size(),
             runtime_conf.get_pynative_lazy_scheduler_verbose(),
         )
-        self._scope_key = self._scope_key_hint or _build_lazy_scheduler_scope_key()
-        runtime_conf.set_pynative_lazy_scheduler_enabled(True)
-        runtime_conf.set_pynative_lazy_scheduler_window_size(self._window_size)
-        runtime_conf.set_pynative_lazy_scheduler_verbose(self._verbose)
-        PyNativeExecutor_.get_instance().lazy_scheduler_scope_enter(self._scope_key)
+        scope_key = self._scope_key_hint or _build_lazy_scheduler_scope_key()
+        tracking_entered = False
+        cxx_scope_entered = False
+        try:
+            runtime_conf.set_pynative_lazy_scheduler_enabled(True)
+            runtime_conf.set_pynative_lazy_scheduler_window_size(self._window_size)
+            runtime_conf.set_pynative_lazy_scheduler_verbose(self._verbose)
+            _lazy_scheduler_state.enter_mint_scope_tracking()
+            tracking_entered = True
+            PyNativeExecutor_.get_instance().lazy_scheduler_scope_enter(scope_key)
+            cxx_scope_entered = True
+            self._state_stack.append(previous_state)
+            self._scope_key_stack.append(scope_key)
+        except BaseException:
+            if cxx_scope_entered:
+                try:
+                    PyNativeExecutor_.get_instance().lazy_scheduler_scope_exit(scope_key)
+                except BaseException as cleanup_error:  # pylint: disable=broad-except
+                    logger.warning("LazyScheduler failed to clean up an interrupted scope entry: %s", cleanup_error)
+            if tracking_entered:
+                _lazy_scheduler_state.exit_mint_scope_tracking()
+            runtime_conf.set_pynative_lazy_scheduler_enabled(previous_state[0])
+            runtime_conf.set_pynative_lazy_scheduler_window_size(previous_state[1])
+            runtime_conf.set_pynative_lazy_scheduler_verbose(previous_state[2])
+            raise
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        if self._prev_state is None:
+        if not self._state_stack:
             return False
+        previous_state = self._state_stack.pop()
+        scope_key = self._scope_key_stack.pop()
         runtime_conf = RuntimeConf.get_instance()
         try:
-            PyNativeExecutor_.get_instance().lazy_scheduler_scope_exit(self._scope_key)
+            PyNativeExecutor_.get_instance().lazy_scheduler_scope_exit(scope_key)
         finally:
-            runtime_conf.set_pynative_lazy_scheduler_enabled(self._prev_state[0])
-            runtime_conf.set_pynative_lazy_scheduler_window_size(self._prev_state[1])
-            runtime_conf.set_pynative_lazy_scheduler_verbose(self._prev_state[2])
-            self._prev_state = None
-            self._scope_key = ""
+            _lazy_scheduler_state.exit_mint_scope_tracking()
+            runtime_conf.set_pynative_lazy_scheduler_enabled(previous_state[0])
+            runtime_conf.set_pynative_lazy_scheduler_window_size(previous_state[1])
+            runtime_conf.set_pynative_lazy_scheduler_verbose(previous_state[2])
         return False
 
     @staticmethod
@@ -186,12 +211,24 @@ class _LazySchedulerCtx:
         self._captured_output = plan["output"]
         self._replay_handle = plan["handle"]
 
+    def _retire_active_plan(self):
+        """Drop scheduler-owned replay resources before capturing another shape."""
+        self._plan_cache.clear()
+        self._captured_output = None
+        self._replay_handle = None
+
     def _capture_plan(self, workload, static_args, static_kwargs, cache_key, strict, is_replanning):
         """Execute once under capture, resolve replay levels, and cache the resulting plan."""
         if not callable(workload):
             raise TypeError(
                 f"For 'lazy_scheduler.capture', 'workload' should be callable, but got {type(workload)}."
             )
+        # A replay handle strongly owns output allocations and task
+        # descriptors. Drain in-flight work and release the previous plan
+        # before the next eager capture so shape switching never overlaps two
+        # model-sized plans in device memory.
+        PyNativeExecutor_.get_instance().sync()
+        self._retire_active_plan()
         self._captured_workload = workload
         self._captured_args = static_args
         self._captured_kwargs = dict(static_kwargs)
@@ -202,12 +239,16 @@ class _LazySchedulerCtx:
         try:
             self._replay_handle.begin_capture(static_args, static_kwargs)
             capture_started = True
-            self._scope_key_hint = _lazy_scheduler_callable_scope_key(workload)
+            _lazy_scheduler_state.enter_python_shape_guard_capture()
             try:
-                with self:
-                    output = workload(*static_args, **static_kwargs)
+                self._scope_key_hint = _lazy_scheduler_callable_scope_key(workload)
+                try:
+                    with self:
+                        output = workload(*static_args, **static_kwargs)
+                finally:
+                    self._scope_key_hint = None
             finally:
-                self._scope_key_hint = None
+                _lazy_scheduler_state.exit_python_shape_guard_capture()
             self._captured_output = output
             self._replay_handle.finish_capture(output)
             capture_started = False
@@ -222,11 +263,11 @@ class _LazySchedulerCtx:
         if not is_replanning:
             self._timing_counters["initial_capture_ns"] += capture_ns
             self._timing_counters["initial_capture_calls"] += 1
-        if self._replay_handle.requires_backend_replay() and not self._replay_handle.is_replayable():
+        if not self._replay_handle.is_replayable():
             reason = self._replay_handle.last_invalid_reason()
             if strict:
                 raise RuntimeError(
-                    "LazyScheduler explicit capture requires a reusable Ascend backend replay queue"
+                    "LazyScheduler explicit capture did not produce a reusable replay plan"
                     + (f": {reason}" if reason else ".")
                 )
             return self._captured_output
@@ -259,7 +300,6 @@ class _LazySchedulerCtx:
 
     def _replan(self, cache_key, static_args, static_kwargs, reason):
         """Use the eager capture execution as fallback and install its newly resolved plan."""
-        PyNativeExecutor_.get_instance().sync()
         replanning_start = time.perf_counter_ns()
         self._timing_counters["fallback_calls"] += 1
         self._timing_counters["replanning_calls"] += 1
@@ -295,7 +335,8 @@ class _LazySchedulerCtx:
 
     def clear_plan_cache(self):
         """Invalidate cached explicit replay plans; the next replay automatically replans."""
-        self._plan_cache.clear()
+        PyNativeExecutor_.get_instance().sync()
+        self._retire_active_plan()
 
     def timing_stats(self, log_summary=False):
         """Return accumulated profiling-independent DyGE overhead counters."""

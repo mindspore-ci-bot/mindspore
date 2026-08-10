@@ -161,7 +161,8 @@ void MintLazyScheduler::VerboseLog(const std::string &tag, const PendingTaskStat
 }
 
 bool MintLazyScheduler::IsSafetyCandidate(const PyboostOpRunInfoPtr &op_run_info) const {
-  if (op_run_info == nullptr || op_run_info->op_prim == nullptr) {
+  const auto *lazy_metadata = op_run_info == nullptr ? nullptr : op_run_info->lazy_scheduler_metadata.get();
+  if (lazy_metadata == nullptr || op_run_info->op_prim == nullptr) {
     return false;
   }
   const auto &prim = op_run_info->op_prim;
@@ -172,17 +173,17 @@ bool MintLazyScheduler::IsSafetyCandidate(const PyboostOpRunInfoPtr &op_run_info
       prim->HasAttr(GRAPH_FLAG_SIDE_EFFECT_HIDDEN)) {
     return false;
   }
-  if (op_run_info->lazy_input_shapes.empty() ||
-      op_run_info->lazy_input_shapes.size() != op_run_info->lazy_input_dtypes.size() ||
-      op_run_info->lazy_external_input_shapes.size() != op_run_info->lazy_external_input_dtypes.size()) {
+  if (lazy_metadata->lazy_input_shapes.empty() ||
+      lazy_metadata->lazy_input_shapes.size() != lazy_metadata->lazy_input_dtypes.size() ||
+      lazy_metadata->lazy_external_input_shapes.size() != lazy_metadata->lazy_external_input_dtypes.size()) {
     return false;
   }
-  if (op_run_info->lazy_output_stub_count == 0 ||
-      op_run_info->lazy_output_stubs.size() != op_run_info->lazy_output_stub_count ||
-      op_run_info->lazy_output_stub_ids.size() != op_run_info->lazy_output_stub_count) {
+  if (lazy_metadata->lazy_output_stub_count == 0 ||
+      lazy_metadata->lazy_output_stubs.size() != lazy_metadata->lazy_output_stub_count ||
+      lazy_metadata->lazy_output_stub_ids.size() != lazy_metadata->lazy_output_stub_count) {
     return false;
   }
-  for (const auto &output_stub : op_run_info->lazy_output_stubs) {
+  for (const auto &output_stub : lazy_metadata->lazy_output_stubs) {
     if (output_stub == nullptr || !HasStaticOutputStructure(output_stub->TryGetAbstract())) {
       return false;
     }
@@ -202,9 +203,10 @@ bool MintLazyScheduler::ClassifyNode(const PyboostOpRunInfoPtr &op_run_info, dou
   if (!IsSafetyCandidate(op_run_info)) {
     return false;
   }
+  const auto &lazy_metadata = *op_run_info->lazy_scheduler_metadata;
   runtime::LazySchedulerCostRegistry::OpCost cost;
   if (!runtime::LazySchedulerCostRegistry::GetInstance().Lookup(
-        op_run_info->op_prim->name(), op_run_info->lazy_input_shapes, op_run_info->lazy_input_dtypes, &cost)) {
+        op_run_info->op_prim->name(), lazy_metadata.lazy_input_shapes, lazy_metadata.lazy_input_dtypes, &cost)) {
     return true;
   }
   *cpu_us = cost.cpu_us;
@@ -229,6 +231,11 @@ bool MintLazyScheduler::TensorSignaturesEqual(const std::vector<TensorSignature>
 bool MintLazyScheduler::ValidateReplayNode(const PyboostOpRunInfoPtr &op_run_info, bool is_candidate, bool cost_known,
                                            double cpu_us, double npu_us) const {
   auto &session = Session();
+  const auto *lazy_metadata = op_run_info == nullptr ? nullptr : op_run_info->lazy_scheduler_metadata.get();
+  if (lazy_metadata == nullptr) {
+    session.mismatch_reason = "missing lazy scheduler metadata";
+    return false;
+  }
   if (session.selected_plan == nullptr) {
     session.mismatch_reason = "missing cached plan";
     return false;
@@ -256,7 +263,7 @@ bool MintLazyScheduler::ValidateReplayNode(const PyboostOpRunInfoPtr &op_run_inf
     session.mismatch_reason = "op name mismatch";
     return false;
   }
-  if (plan_node.primitive_attr_signature != op_run_info->lazy_primitive_attr_signature) {
+  if (plan_node.primitive_attr_signature != lazy_metadata->lazy_primitive_attr_signature) {
     session.mismatch_reason = "primitive attr signature mismatch";
     return false;
   }
@@ -268,7 +275,7 @@ bool MintLazyScheduler::ValidateReplayNode(const PyboostOpRunInfoPtr &op_run_inf
     session.mismatch_reason = "cost availability mismatch";
     return false;
   }
-  if (plan_node.output_stub_count != op_run_info->lazy_output_stub_count) {
+  if (plan_node.output_stub_count != lazy_metadata->lazy_output_stub_count) {
     session.mismatch_reason = "output arity mismatch";
     return false;
   }
@@ -278,10 +285,10 @@ bool MintLazyScheduler::ValidateReplayNode(const PyboostOpRunInfoPtr &op_run_inf
   }
 
   std::vector<TensorSignature> current_external_signatures;
-  current_external_signatures.reserve(op_run_info->lazy_external_input_shapes.size());
-  for (size_t i = 0; i < op_run_info->lazy_external_input_shapes.size(); ++i) {
-    current_external_signatures.push_back(TensorSignature{op_run_info->lazy_external_input_shapes[i],
-                                                          NormalizeText(op_run_info->lazy_external_input_dtypes[i])});
+  current_external_signatures.reserve(lazy_metadata->lazy_external_input_shapes.size());
+  for (size_t i = 0; i < lazy_metadata->lazy_external_input_shapes.size(); ++i) {
+    current_external_signatures.push_back(TensorSignature{lazy_metadata->lazy_external_input_shapes[i],
+                                                          NormalizeText(lazy_metadata->lazy_external_input_dtypes[i])});
   }
   if (!TensorSignaturesEqual(plan_node.external_tensor_signatures, current_external_signatures)) {
     session.mismatch_reason = "external tensor signature mismatch";
@@ -297,23 +304,25 @@ bool MintLazyScheduler::ValidateReplayNode(const PyboostOpRunInfoPtr &op_run_inf
 }
 
 void MintLazyScheduler::RegisterOutputProducer(const PyboostOpRunInfoPtr &op_run_info, size_t source_index) const {
-  if (op_run_info == nullptr) {
+  const auto *lazy_metadata = op_run_info == nullptr ? nullptr : op_run_info->lazy_scheduler_metadata.get();
+  if (lazy_metadata == nullptr) {
     return;
   }
   auto &session = Session();
-  for (const auto &stub_id : op_run_info->lazy_output_stub_ids) {
+  for (const auto &stub_id : lazy_metadata->lazy_output_stub_ids) {
     session.current_stub_producers[stub_id] = source_index;
   }
 }
 
 std::vector<size_t> MintLazyScheduler::BuildProducerNodeIndices(const PyboostOpRunInfoPtr &op_run_info) const {
   std::vector<size_t> producer_node_indices;
-  if (op_run_info == nullptr) {
+  const auto *lazy_metadata = op_run_info == nullptr ? nullptr : op_run_info->lazy_scheduler_metadata.get();
+  if (lazy_metadata == nullptr) {
     return producer_node_indices;
   }
   auto &session = Session();
   std::unordered_set<size_t> unique_producers;
-  for (const auto &stub_id : op_run_info->lazy_input_stub_ids) {
+  for (const auto &stub_id : lazy_metadata->lazy_input_stub_ids) {
     auto iter = session.current_stub_producers.find(stub_id);
     if (iter != session.current_stub_producers.end()) {
       (void)unique_producers.insert(iter->second);
@@ -327,21 +336,22 @@ std::vector<size_t> MintLazyScheduler::BuildProducerNodeIndices(const PyboostOpR
 MintLazyScheduler::PlanNode MintLazyScheduler::BuildPlanNode(const PyboostOpRunInfoPtr &op_run_info, bool is_candidate,
                                                              bool cost_known, double cpu_us, double npu_us) const {
   auto &session = Session();
+  const auto *lazy_metadata = op_run_info == nullptr ? nullptr : op_run_info->lazy_scheduler_metadata.get();
   PlanNode node;
   node.source_index = session.next_source_index;
   node.op_name = (op_run_info == nullptr || op_run_info->op_prim == nullptr) ? "" : op_run_info->op_prim->name();
-  node.primitive_attr_signature = op_run_info == nullptr ? "" : op_run_info->lazy_primitive_attr_signature;
+  node.primitive_attr_signature = lazy_metadata == nullptr ? "" : lazy_metadata->lazy_primitive_attr_signature;
   node.node_kind = is_candidate ? NodeKind::kCandidate : NodeKind::kBarrier;
-  node.output_stub_count = op_run_info == nullptr ? 0 : op_run_info->lazy_output_stub_count;
+  node.output_stub_count = lazy_metadata == nullptr ? 0 : lazy_metadata->lazy_output_stub_count;
   node.cpu_us = cpu_us;
   node.npu_us = npu_us;
   node.cost_known = cost_known;
   node.producer_node_indices = BuildProducerNodeIndices(op_run_info);
-  if (op_run_info != nullptr) {
-    node.external_tensor_signatures.reserve(op_run_info->lazy_external_input_shapes.size());
-    for (size_t i = 0; i < op_run_info->lazy_external_input_shapes.size(); ++i) {
+  if (lazy_metadata != nullptr) {
+    node.external_tensor_signatures.reserve(lazy_metadata->lazy_external_input_shapes.size());
+    for (size_t i = 0; i < lazy_metadata->lazy_external_input_shapes.size(); ++i) {
       node.external_tensor_signatures.push_back(TensorSignature{
-        op_run_info->lazy_external_input_shapes[i], NormalizeText(op_run_info->lazy_external_input_dtypes[i])});
+        lazy_metadata->lazy_external_input_shapes[i], NormalizeText(lazy_metadata->lazy_external_input_dtypes[i])});
     }
   }
   return node;
@@ -395,21 +405,22 @@ void MintLazyScheduler::PrepareNode(const PyboostOpRunInfoPtr &op_run_info) {
     return;
   }
 
-  op_run_info->lazy_plan_node_id = kInvalidPlanId;
-  op_run_info->lazy_plan_segment_id = kInvalidPlanId;
-  op_run_info->lazy_replay_enabled = false;
-  op_run_info->lazy_is_candidate = false;
-  op_run_info->lazy_cost_known = false;
-  op_run_info->lazy_primitive_attr_signature = BuildPrimitiveAttrSignature(op_run_info->op_prim);
+  auto &lazy_metadata = *op_run_info->EnsureLazySchedulerMetadata();
+  lazy_metadata.lazy_plan_node_id = kInvalidPlanId;
+  lazy_metadata.lazy_plan_segment_id = kInvalidPlanId;
+  lazy_metadata.lazy_replay_enabled = false;
+  lazy_metadata.lazy_is_candidate = false;
+  lazy_metadata.lazy_cost_known = false;
+  lazy_metadata.lazy_primitive_attr_signature = BuildPrimitiveAttrSignature(op_run_info->op_prim);
 
   double cpu_us = 0.0;
   double npu_us = 0.0;
   bool cost_known = false;
   const bool is_candidate = ClassifyNode(op_run_info, &cpu_us, &npu_us, &cost_known);
-  op_run_info->lazy_is_candidate = is_candidate;
-  op_run_info->lazy_cost_known = cost_known;
-  op_run_info->lazy_cpu_us = cpu_us;
-  op_run_info->lazy_npu_us = npu_us;
+  lazy_metadata.lazy_is_candidate = is_candidate;
+  lazy_metadata.lazy_cost_known = cost_known;
+  lazy_metadata.lazy_cpu_us = cpu_us;
+  lazy_metadata.lazy_npu_us = npu_us;
 
   if (session.mode == SessionMode::kReplay &&
       !ValidateReplayNode(op_run_info, is_candidate, cost_known, cpu_us, npu_us)) {
@@ -419,9 +430,9 @@ void MintLazyScheduler::PrepareNode(const PyboostOpRunInfoPtr &op_run_info) {
   if (session.mode == SessionMode::kReplay && session.selected_plan != nullptr) {
     const auto source_index = session.next_source_index;
     const auto &plan_node = session.selected_plan->nodes[source_index];
-    op_run_info->lazy_plan_node_id = source_index;
-    op_run_info->lazy_plan_segment_id = plan_node.segment_id;
-    op_run_info->lazy_replay_enabled = is_candidate;
+    lazy_metadata.lazy_plan_node_id = source_index;
+    lazy_metadata.lazy_plan_segment_id = plan_node.segment_id;
+    lazy_metadata.lazy_replay_enabled = is_candidate;
     if (Verbose()) {
       MS_LOG(INFO) << "[MintLazyScheduler] replay bind node, scope_key=" << session.scope_key
                    << ", source_index=" << source_index << ", segment_id=" << plan_node.segment_id
@@ -434,7 +445,7 @@ void MintLazyScheduler::PrepareNode(const PyboostOpRunInfoPtr &op_run_info) {
 
   if (session.mode == SessionMode::kCapture || session.mode == SessionMode::kRecapture) {
     auto plan_node = BuildPlanNode(op_run_info, is_candidate, cost_known, cpu_us, npu_us);
-    op_run_info->lazy_plan_node_id = plan_node.source_index;
+    lazy_metadata.lazy_plan_node_id = plan_node.source_index;
     session.new_capture_nodes.push_back(plan_node);
     if (Verbose()) {
       MS_LOG(INFO) << "[MintLazyScheduler] capture node, scope_key=" << session.scope_key
@@ -449,16 +460,22 @@ void MintLazyScheduler::PrepareNode(const PyboostOpRunInfoPtr &op_run_info) {
 
 bool MintLazyScheduler::IsBlockedByDependency(const PendingTaskStatePtr &state,
                                               const std::deque<PendingTaskStatePtr> &queue, size_t state_index) const {
-  if (state == nullptr || state->op_run_info == nullptr || state->op_run_info->lazy_input_stub_ids.empty()) {
+  const auto *lazy_metadata =
+    state == nullptr || state->op_run_info == nullptr ? nullptr : state->op_run_info->lazy_scheduler_metadata.get();
+  if (lazy_metadata == nullptr || lazy_metadata->lazy_input_stub_ids.empty()) {
     return false;
   }
-  const auto &input_stub_ids = state->op_run_info->lazy_input_stub_ids;
+  const auto &input_stub_ids = lazy_metadata->lazy_input_stub_ids;
   for (size_t i = 0; i < state_index; ++i) {
     const auto &producer = queue[i];
     if (producer == nullptr || producer->op_run_info == nullptr) {
       continue;
     }
-    const auto &output_stub_ids = producer->op_run_info->lazy_output_stub_ids;
+    const auto *producer_metadata = producer->op_run_info->lazy_scheduler_metadata.get();
+    if (producer_metadata == nullptr) {
+      continue;
+    }
+    const auto &output_stub_ids = producer_metadata->lazy_output_stub_ids;
     if (output_stub_ids.empty()) {
       continue;
     }
@@ -497,7 +514,11 @@ std::vector<double> MintLazyScheduler::BuildCaptureResidualHostPressure(
     if (state == nullptr || state->op_run_info == nullptr) {
       continue;
     }
-    for (const auto stub_id : state->op_run_info->lazy_output_stub_ids) {
+    const auto *lazy_metadata = state->op_run_info->lazy_scheduler_metadata.get();
+    if (lazy_metadata == nullptr) {
+      continue;
+    }
+    for (const auto stub_id : lazy_metadata->lazy_output_stub_ids) {
       stub_producers[stub_id] = i;
     }
   }
@@ -506,8 +527,12 @@ std::vector<double> MintLazyScheduler::BuildCaptureResidualHostPressure(
     if (state == nullptr || state->op_run_info == nullptr) {
       continue;
     }
+    const auto *lazy_metadata = state->op_run_info->lazy_scheduler_metadata.get();
+    if (lazy_metadata == nullptr) {
+      continue;
+    }
     std::unordered_set<size_t> unique_producers;
-    for (const auto stub_id : state->op_run_info->lazy_input_stub_ids) {
+    for (const auto stub_id : lazy_metadata->lazy_input_stub_ids) {
       const auto iter = stub_producers.find(stub_id);
       if (iter != stub_producers.end() && iter->second < i) {
         (void)unique_producers.insert(iter->second);
@@ -820,7 +845,8 @@ bool MintLazyScheduler::HandleTask(const std::shared_ptr<runtime::AsyncTask> &ta
     return false;
   }
   const auto &op_run_info = pyboost_task->op_run_info();
-  if (op_run_info == nullptr || !op_run_info->lazy_is_candidate) {
+  const auto *lazy_metadata = op_run_info == nullptr ? nullptr : op_run_info->lazy_scheduler_metadata.get();
+  if (lazy_metadata == nullptr || !lazy_metadata->lazy_is_candidate) {
     return false;
   }
 
@@ -828,14 +854,14 @@ bool MintLazyScheduler::HandleTask(const std::shared_ptr<runtime::AsyncTask> &ta
   auto state = std::make_shared<PendingTaskState>();
   state->task = task;
   state->op_run_info = op_run_info;
-  state->cpu_us = op_run_info->lazy_cpu_us;
-  state->npu_us = op_run_info->lazy_npu_us;
-  state->cost_known = op_run_info->lazy_cost_known;
+  state->cpu_us = lazy_metadata->lazy_cpu_us;
+  state->npu_us = lazy_metadata->lazy_npu_us;
+  state->cost_known = lazy_metadata->lazy_cost_known;
   state->submit_index = session.submit_index++;
-  state->source_index = op_run_info->lazy_plan_node_id;
+  state->source_index = lazy_metadata->lazy_plan_node_id;
 
   try {
-    if (session.mode == SessionMode::kReplay && op_run_info->lazy_replay_enabled) {
+    if (session.mode == SessionMode::kReplay && lazy_metadata->lazy_replay_enabled) {
       session.arrived_tasks[state->source_index] = state;
       if (Verbose()) {
         MS_LOG(INFO) << "[MintLazyScheduler] replay enqueue task, scope_key=" << session.scope_key

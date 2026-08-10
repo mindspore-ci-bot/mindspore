@@ -1031,27 +1031,7 @@ void PyBoost::ResetLazySchedulerMetadata(const PyboostOpRunInfoPtr &op_run_info)
   if (op_run_info == nullptr) {
     return;
   }
-  op_run_info->lazy_is_candidate = false;
-  op_run_info->lazy_replay_enabled = false;
-  op_run_info->lazy_cost_known = false;
-  op_run_info->lazy_replay_supported = false;
-  op_run_info->lazy_replay_capture_id = SIZE_MAX;
-  op_run_info->lazy_input_shapes.clear();
-  op_run_info->lazy_input_dtypes.clear();
-  op_run_info->lazy_external_input_shapes.clear();
-  op_run_info->lazy_external_input_dtypes.clear();
-  op_run_info->lazy_direct_input_tensors.clear();
-  op_run_info->lazy_input_stub_ids.clear();
-  op_run_info->lazy_input_stubs.clear();
-  op_run_info->lazy_output_stub_ids.clear();
-  op_run_info->lazy_output_stubs.clear();
-  op_run_info->lazy_primitive_attr_signature.clear();
-  op_run_info->lazy_cpu_us = 0.0;
-  op_run_info->lazy_npu_us = 0.0;
-  op_run_info->lazy_output_stub_count = 0;
-  op_run_info->lazy_plan_node_id = SIZE_MAX;
-  op_run_info->lazy_plan_segment_id = SIZE_MAX;
-  op_run_info->lazy_replay_handle.reset();
+  *op_run_info->EnsureLazySchedulerMetadata() = PyboostLazySchedulerMetadata{};
 }
 
 void PyBoost::CollectLazySchedulerInput(const PyboostOpRunInfoPtr &op_run_info, const tensor::TensorPtr &tensor) {
@@ -1060,11 +1040,12 @@ void PyBoost::CollectLazySchedulerInput(const PyboostOpRunInfoPtr &op_run_info, 
   }
   const auto normalized_shape = NormalizeLazyInputShape(tensor->shape());
   const auto normalized_dtype = NormalizeLazyInputDtype(tensor->Dtype());
-  op_run_info->lazy_input_shapes.push_back(normalized_shape);
-  op_run_info->lazy_input_dtypes.push_back(normalized_dtype);
-  op_run_info->lazy_external_input_shapes.push_back(normalized_shape);
-  op_run_info->lazy_external_input_dtypes.push_back(normalized_dtype);
-  op_run_info->lazy_direct_input_tensors.push_back(tensor);
+  auto &lazy_metadata = *op_run_info->EnsureLazySchedulerMetadata();
+  lazy_metadata.lazy_input_shapes.push_back(normalized_shape);
+  lazy_metadata.lazy_input_dtypes.push_back(normalized_dtype);
+  lazy_metadata.lazy_external_input_shapes.push_back(normalized_shape);
+  lazy_metadata.lazy_external_input_dtypes.push_back(normalized_dtype);
+  lazy_metadata.lazy_direct_input_tensors.push_back(tensor);
 }
 
 void PyBoost::CollectLazySchedulerInputByAbstract(const PyboostOpRunInfoPtr &op_run_info,
@@ -1087,8 +1068,9 @@ void PyBoost::CollectLazySchedulerInputByAbstract(const PyboostOpRunInfoPtr &op_
     if (shape != nullptr && shape->isa<abstract::Shape>()) {
       shape_vector = shape->cast<abstract::ShapePtr>()->shape();
     }
-    op_run_info->lazy_input_shapes.push_back(NormalizeLazyInputShape(shape_vector));
-    op_run_info->lazy_input_dtypes.push_back(NormalizeLazyInputDtype(element_type));
+    auto &lazy_metadata = *op_run_info->EnsureLazySchedulerMetadata();
+    lazy_metadata.lazy_input_shapes.push_back(NormalizeLazyInputShape(shape_vector));
+    lazy_metadata.lazy_input_dtypes.push_back(NormalizeLazyInputDtype(element_type));
     return;
   }
   if (input_abs->isa<abstract::AbstractSequence>()) {
@@ -1108,12 +1090,13 @@ void PyBoost::CollectLazySchedulerInput(const PyboostOpRunInfoPtr &op_run_info, 
     auto stub_node = value->cast<stub::StubNodePtr>();
     std::vector<stub::StubNodePtr> flat_input_stubs;
     stub::FlattenStubNode(stub_node, &flat_input_stubs);
+    auto &lazy_metadata = *op_run_info->EnsureLazySchedulerMetadata();
     for (const auto &flat_stub : flat_input_stubs) {
       if (flat_stub == nullptr) {
         continue;
       }
-      op_run_info->lazy_input_stub_ids.insert(reinterpret_cast<uint64_t>(flat_stub.get()));
-      op_run_info->lazy_input_stubs.push_back(flat_stub);
+      lazy_metadata.lazy_input_stub_ids.insert(reinterpret_cast<uint64_t>(flat_stub.get()));
+      lazy_metadata.lazy_input_stubs.push_back(flat_stub);
     }
     auto abs = stub_node->TryGetAbstract();
     if (abs != nullptr) {
@@ -1254,11 +1237,12 @@ void PyBoost::CollectLazyOutputStub(const PyboostOpRunInfoPtr &op_run_info, cons
   }
   std::vector<stub::StubNodePtr> flat_output_stubs;
   stub::FlattenStubNode(stub_node, &flat_output_stubs);
+  auto &lazy_metadata = *op_run_info->EnsureLazySchedulerMetadata();
   for (const auto &flat_stub : flat_output_stubs) {
     if (flat_stub == nullptr) {
       continue;
     }
-    op_run_info->lazy_output_stub_ids.insert(reinterpret_cast<uint64_t>(flat_stub.get()));
+    lazy_metadata.lazy_output_stub_ids.insert(reinterpret_cast<uint64_t>(flat_stub.get()));
     if (output_stub_nodes != nullptr) {
       output_stub_nodes->push_back(flat_stub);
     }

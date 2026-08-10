@@ -162,18 +162,7 @@ struct FrontendOpRunInfo {
 };
 using FrontendOpRunInfoPtr = std::shared_ptr<FrontendOpRunInfo>;
 
-struct PyboostOpRunInfo {
-  std::vector<ops::OP_DTYPE> source_type{};
-  PrimitivePtr op_prim{nullptr};
-  TypePtr mix_precision_type{nullptr};
-  stub::StubNodePtr stub_output{nullptr};
-  ValueSimpleInfoPtr output_value_simple_info{nullptr};
-  AsyncStatus async_status;
-  device::DeviceType device_target = device::DeviceType::kUnknown;
-  size_t stream_id{kDefaultStreamIndex};
-  int mix_type{0};
-  bool requires_grad = false;
-  bool is_mint_api{false};
+struct PyboostLazySchedulerMetadata {
   bool lazy_is_candidate{false};
   bool lazy_replay_enabled{false};
   bool lazy_cost_known{false};
@@ -195,6 +184,28 @@ struct PyboostOpRunInfo {
   bool lazy_replay_supported{false};
   size_t lazy_replay_capture_id{SIZE_MAX};
   std::weak_ptr<LazySchedulerReplayHandle> lazy_replay_handle{};
+};
+
+struct PyboostOpRunInfo {
+  std::vector<ops::OP_DTYPE> source_type{};
+  PrimitivePtr op_prim{nullptr};
+  TypePtr mix_precision_type{nullptr};
+  stub::StubNodePtr stub_output{nullptr};
+  ValueSimpleInfoPtr output_value_simple_info{nullptr};
+  AsyncStatus async_status;
+  device::DeviceType device_target = device::DeviceType::kUnknown;
+  size_t stream_id{kDefaultStreamIndex};
+  int mix_type{0};
+  bool requires_grad = false;
+  bool is_mint_api{false};
+  std::unique_ptr<PyboostLazySchedulerMetadata> lazy_scheduler_metadata{nullptr};
+
+  PyboostLazySchedulerMetadata *EnsureLazySchedulerMetadata() {
+    if (lazy_scheduler_metadata == nullptr) {
+      lazy_scheduler_metadata = std::make_unique<PyboostLazySchedulerMetadata>();
+    }
+    return lazy_scheduler_metadata.get();
+  }
 };
 using PyboostOpRunInfoPtr = std::shared_ptr<PyboostOpRunInfo>;
 

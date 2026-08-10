@@ -149,6 +149,8 @@ class PYNATIVE_EXPORT LazySchedulerReplayHandle : public std::enable_shared_from
   bool PrepareDeviceTensorBindings(const ReplayQueueEntry &entry, ReplayTensorBindings *runtime_tensors);
   bool RefreshDeviceOutputs(const ReplayQueueEntry &entry, ReplayTensorBindings *runtime_tensors,
                             ReplayRuntimeShapes *runtime_shapes) const;
+  bool ValidatePythonShapeGuard(const PythonShapeGuard &guard, const ReplayRuntimeShapes &runtime_shapes);
+  bool ValidatePythonRootShapeGuards(const ReplayRuntimeShapes &runtime_shapes);
   bool ValidatePythonShapeGuards(const ReplayQueueEntry &entry, const ReplayRuntimeShapes &runtime_shapes);
   bool InputDtypesMatch(const ReplayQueueEntry &entry, const ReplayTensorBindings &runtime_tensors) const;
   bool DeviceOutputsAvailable(const ReplayQueueEntry &entry) const;

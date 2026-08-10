@@ -27,6 +27,11 @@ constexpr auto kPassthroughNamePyboost = "passthrough";
 constexpr auto kPassthroughNoWaitNamePyboost = "passthrough_no_wait";
 }  // namespace
 
+const PyBoostDeviceTask::PyBoostDispatchMeta &PyBoostDeviceTask::DefaultDispatchMeta() {
+  static const PyBoostDispatchMeta default_meta;
+  return default_meta;
+}
+
 DeviceOpRunTask::DeviceOpRunTask(std::shared_ptr<OpTaskContext> context,
                                  std::function<void(const std::shared_ptr<OpTaskContext> &context)> run_func,
                                  bool persistent, bool manage_compiler_status)
@@ -110,7 +115,7 @@ void PyBoostDeviceTask::Run() {
     run_func_ = nullptr;
     replay_run_func_ = nullptr;
     replay_task_ = nullptr;
-    replay_dispatch_meta_ = PyBoostDispatchMeta{};
+    replay_dispatch_meta_ = nullptr;
   }
 }
 
@@ -122,22 +127,23 @@ std::shared_ptr<PyBoostDeviceTask> PyBoostDeviceTask::ClonePersistent() const {
   if (persistent_run_func == nullptr) {
     return nullptr;
   }
-  const auto &persistent_dispatch_meta = replay_run_func_ != nullptr ? replay_dispatch_meta_ : dispatch_meta_;
-  return std::make_shared<PyBoostDeviceTask>(persistent_run_func, persistent_dispatch_meta, true);
+  const auto *persistent_dispatch_meta =
+    replay_run_func_ != nullptr ? replay_dispatch_meta_.get() : dispatch_meta_.get();
+  if (persistent_dispatch_meta == nullptr) {
+    return std::make_shared<PyBoostDeviceTask>(persistent_run_func, true);
+  }
+  return std::make_shared<PyBoostDeviceTask>(persistent_run_func, *persistent_dispatch_meta, true);
 }
 
 void PyBoostDeviceTask::PrepareForReplay() const {
-  if (dispatch_meta_.prepare_replay_func != nullptr) {
-    dispatch_meta_.prepare_replay_func();
+  const auto &meta = dispatch_meta();
+  if (meta.prepare_replay_func != nullptr) {
+    meta.prepare_replay_func();
   }
   ResetToDefaultStream();
 }
 
-void PyBoostDeviceTask::ResetToDefaultStream() const {
-  if (dispatch_meta_.set_stream_id_func != nullptr) {
-    dispatch_meta_.set_stream_id_func(dispatch_meta_.default_stream_id);
-  }
-}
+void PyBoostDeviceTask::ResetToDefaultStream() const { OverrideStreamId(dispatch_meta().default_stream_id); }
 
 void PassthroughDeviceTask::Run() {
   runtime::ProfilerRecorder profiler(runtime::ProfilerModule::kPynative, runtime::ProfilerEvent::kPyNativeDeviceTask,

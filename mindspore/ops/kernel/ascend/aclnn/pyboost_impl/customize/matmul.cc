@@ -65,25 +65,27 @@ tensor::TensorPtr MatMulAscendCustomize(const std::shared_ptr<OpRunner> &op, con
     mat2_tensor_ = transpose(mat2_tensor, MatmulGetTransposePerm(mat2_tensor));
   }
   // Async
-  auto dispatch_meta =
-    PyBoostUtils::BuildDispatchMeta(op->primitive(), {input_tensor_, mat2_tensor_}, op->outputs(), op->device_context(),
-                                    op->stream_id(), [op](size_t stream_id) { op->set_stream_id(stream_id); });
-  PyBoostUtils::DispatchRun(std::make_shared<runtime::PyBoostDeviceTask>(
-    [op, input_tensor_, mat2_tensor_]() {
-      MS_LOG(DEBUG) << "Run device task MatMul start";
-      auto device_context = op->device_context();
-      const auto &outputs = op->outputs();
-      // Malloc for input tensors
-      PyBoostUtils::MallocOpInputs(device_context, input_tensor_, mat2_tensor_);
-      // Malloc for output tensors
-      PyBoostUtils::MallocOpOutputs(device_context, outputs);
+  auto device_task = std::make_shared<runtime::PyBoostDeviceTask>([op, input_tensor_, mat2_tensor_]() {
+    MS_LOG(DEBUG) << "Run device task MatMul start";
+    auto device_context = op->device_context();
+    const auto &outputs = op->outputs();
+    // Malloc for input tensors
+    PyBoostUtils::MallocOpInputs(device_context, input_tensor_, mat2_tensor_);
+    // Malloc for output tensors
+    PyBoostUtils::MallocOpOutputs(device_context, outputs);
 
-      // cubeMathType: 0 - KEEP_DTYPE, 1 - ALLOW_FP32_DOWN_PRECISION
-      auto cube_math_type = GetCubeMathType(IsAllowMatmulHF32());
-      LAUNCH_ACLNN(aclnnMm, device_context, op->stream_id(), input_tensor_, mat2_tensor_, outputs[0], cube_math_type);
-      MS_LOG(DEBUG) << "Run device task MatMul end";
-    },
-    std::move(dispatch_meta)));
+    // cubeMathType: 0 - KEEP_DTYPE, 1 - ALLOW_FP32_DOWN_PRECISION
+    auto cube_math_type = GetCubeMathType(IsAllowMatmulHF32());
+    LAUNCH_ACLNN(aclnnMm, device_context, op->stream_id(), input_tensor_, mat2_tensor_, outputs[0], cube_math_type);
+    MS_LOG(DEBUG) << "Run device task MatMul end";
+  });
+  if (PyBoostUtils::NeedBuildDispatchMeta()) {
+    auto dispatch_meta = PyBoostUtils::BuildDispatchMeta(op->primitive(), {input_tensor_, mat2_tensor_}, op->outputs(),
+                                                         op->device_context(), op->stream_id(),
+                                                         [op](size_t stream_id) { op->set_stream_id(stream_id); });
+    device_task->set_dispatch_meta(std::move(dispatch_meta));
+  }
+  PyBoostUtils::DispatchRun(device_task);
   return op->output(0);
 }
 }  // namespace pyboost

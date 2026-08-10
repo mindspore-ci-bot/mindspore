@@ -17,6 +17,7 @@
 #ifndef MINDSPORE_CCSRC_INCLUDE_RUNTIME_UTILS_RUNTIME_CONF_RUNTIME_CONF_H_
 #define MINDSPORE_CCSRC_INCLUDE_RUNTIME_UTILS_RUNTIME_CONF_RUNTIME_CONF_H_
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <map>
@@ -106,21 +107,27 @@ class RUNTIME_UTILS_EXPORT RuntimeConf {
 
   void set_pynative_lazy_scheduler_enabled(bool enabled) {
     conf_status_[kPyNativeLazySchedulerConf] = true;
-    pynative_lazy_scheduler_enabled_ = enabled;
+    pynative_lazy_scheduler_enabled_.store(enabled, std::memory_order_relaxed);
   }
-  bool pynative_lazy_scheduler_enabled() const { return pynative_lazy_scheduler_enabled_; }
+  bool pynative_lazy_scheduler_enabled() const {
+    return pynative_lazy_scheduler_enabled_.load(std::memory_order_relaxed);
+  }
 
   void set_pynative_lazy_scheduler_window_size(uint32_t window_size) {
     conf_status_[kPyNativeLazySchedulerWindowSizeConf] = true;
-    pynative_lazy_scheduler_window_size_ = (window_size == 0 ? 1 : window_size);
+    pynative_lazy_scheduler_window_size_.store(window_size == 0 ? 1 : window_size, std::memory_order_relaxed);
   }
-  uint32_t pynative_lazy_scheduler_window_size() const { return pynative_lazy_scheduler_window_size_; }
+  uint32_t pynative_lazy_scheduler_window_size() const {
+    return pynative_lazy_scheduler_window_size_.load(std::memory_order_relaxed);
+  }
 
   void set_pynative_lazy_scheduler_verbose(bool verbose) {
     conf_status_[kPyNativeLazySchedulerVerboseConf] = true;
-    pynative_lazy_scheduler_verbose_ = verbose;
+    pynative_lazy_scheduler_verbose_.store(verbose, std::memory_order_relaxed);
   }
-  bool pynative_lazy_scheduler_verbose() const { return pynative_lazy_scheduler_verbose_; }
+  bool pynative_lazy_scheduler_verbose() const {
+    return pynative_lazy_scheduler_verbose_.load(std::memory_order_relaxed);
+  }
 
   void set_dispatch_threads_num(uint32_t threads_num) {
     dispatch_threads_num_ = threads_num;
@@ -207,15 +214,15 @@ class RUNTIME_UTILS_EXPORT RuntimeConf {
   bool pynative_dispatch_opt_enabled_;
   bool pynative_frontend_infer_cache_enabled_;
   bool pynative_frontend_parallel_infer_enabled_;
-  bool pynative_lazy_scheduler_enabled_;
-  bool pynative_lazy_scheduler_verbose_;
+  std::atomic<bool> pynative_lazy_scheduler_enabled_;
+  std::atomic<bool> pynative_lazy_scheduler_verbose_;
   uint32_t dispatch_threads_num_;
   uint32_t op_threads_num_;
   uint32_t group_launch_thread_num_;
   uint32_t kernel_group_num_;
   uint32_t pynative_dispatch_parallel_workers_;
   uint32_t pynative_dispatch_window_size_;
-  uint32_t pynative_lazy_scheduler_window_size_;
+  std::atomic<uint32_t> pynative_lazy_scheduler_window_size_;
 
   float mem_init_size_;
   float mem_block_increase_size_;
