@@ -119,7 +119,7 @@ TEST(LazySchedulerSymbolicShape, SharedDagEvaluationIsMemoized) {
     expression = SymbolicDim::Broadcast(expression, expression);
   }
   EXPECT_EQ(expression.Evaluate({{1, {7}}}), std::optional<int64_t>(7));
-  EXPECT_LE(expression.ToString().size(), 256);
+  EXPECT_LE(expression.ToString().size(), static_cast<size_t>(256));
 }
 
 /// Feature: LazyScheduler backend-only view bridges.

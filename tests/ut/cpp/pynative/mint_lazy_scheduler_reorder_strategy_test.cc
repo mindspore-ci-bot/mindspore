@@ -35,7 +35,7 @@ ReorderCandidateMetrics Unknown(size_t source_index, size_t stable_index = 0) {
 /// Expectation: The smallest predicted gap is selected first.
 TEST(MintLazySchedulerReorderStrategy, MinimizesPredictedGapFirst) {
   const std::vector<ReorderCandidateMetrics> candidates = {Known(0, 7.0, 100.0, 100.0), Known(1, 2.0, 1.0, 1.0)};
-  EXPECT_EQ(SelectBestReorderCandidateIndex(candidates), 1);
+  EXPECT_EQ(SelectBestReorderCandidateIndex(candidates), static_cast<size_t>(1));
 }
 
 /// Feature: LazyScheduler gap-guided reorder strategy.
@@ -43,7 +43,7 @@ TEST(MintLazySchedulerReorderStrategy, MinimizesPredictedGapFirst) {
 /// Expectation: The longer residual host pressure wins the tie.
 TEST(MintLazySchedulerReorderStrategy, FavorsResidualHostPressure) {
   const std::vector<ReorderCandidateMetrics> candidates = {Known(0, 2.0, 10.0, 100.0), Known(1, 2.0, 20.0, 1.0)};
-  EXPECT_EQ(SelectBestReorderCandidateIndex(candidates), 1);
+  EXPECT_EQ(SelectBestReorderCandidateIndex(candidates), static_cast<size_t>(1));
 }
 
 /// Feature: LazyScheduler gap-guided reorder strategy.
@@ -51,7 +51,7 @@ TEST(MintLazySchedulerReorderStrategy, FavorsResidualHostPressure) {
 /// Expectation: The larger device duration wins the tie.
 TEST(MintLazySchedulerReorderStrategy, FavorsDeviceDuration) {
   const std::vector<ReorderCandidateMetrics> candidates = {Known(0, 2.0, 10.0, 5.0), Known(1, 2.0, 10.0, 8.0)};
-  EXPECT_EQ(SelectBestReorderCandidateIndex(candidates), 1);
+  EXPECT_EQ(SelectBestReorderCandidateIndex(candidates), static_cast<size_t>(1));
 }
 
 /// Feature: LazyScheduler gap-guided reorder strategy.
@@ -59,7 +59,7 @@ TEST(MintLazySchedulerReorderStrategy, FavorsDeviceDuration) {
 /// Expectation: Source order provides deterministic stability.
 TEST(MintLazySchedulerReorderStrategy, UsesSourceOrderAsFinalTieBreak) {
   const std::vector<ReorderCandidateMetrics> candidates = {Known(5, 2.0, 10.0, 8.0, 0), Known(3, 2.0, 10.0, 8.0, 1)};
-  EXPECT_EQ(SelectBestReorderCandidateIndex(candidates), 1);
+  EXPECT_EQ(SelectBestReorderCandidateIndex(candidates), static_cast<size_t>(1));
 }
 
 /// Feature: LazyScheduler missing-profile fallback.
@@ -67,7 +67,7 @@ TEST(MintLazySchedulerReorderStrategy, UsesSourceOrderAsFinalTieBreak) {
 /// Expectation: A known-cost candidate ranks ahead of Algorithm 1's negative-infinity fallback key.
 TEST(MintLazySchedulerReorderStrategy, KnownCostRanksAheadOfUnknownCost) {
   const std::vector<ReorderCandidateMetrics> candidates = {Unknown(0), Known(1, 100.0, 0.0, 1.0)};
-  EXPECT_EQ(SelectBestReorderCandidateIndex(candidates), 1);
+  EXPECT_EQ(SelectBestReorderCandidateIndex(candidates), static_cast<size_t>(1));
 }
 
 /// Feature: LazyScheduler missing-profile fallback.
@@ -75,6 +75,6 @@ TEST(MintLazySchedulerReorderStrategy, KnownCostRanksAheadOfUnknownCost) {
 /// Expectation: Dispatch falls back to source order.
 TEST(MintLazySchedulerReorderStrategy, UnknownCostsUseSourceOrder) {
   const std::vector<ReorderCandidateMetrics> candidates = {Unknown(9, 0), Unknown(4, 1), Unknown(7, 2)};
-  EXPECT_EQ(SelectBestReorderCandidateIndex(candidates), 1);
+  EXPECT_EQ(SelectBestReorderCandidateIndex(candidates), static_cast<size_t>(1));
 }
 }  // namespace mindspore::pynative
