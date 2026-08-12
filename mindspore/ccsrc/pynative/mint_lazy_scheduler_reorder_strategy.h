@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef MINDSPORE_MINDSPORE_CCSRC_PYNATIVE_MINT_LAZY_SCHEDULER_REORDER_STRATEGY_H_
-#define MINDSPORE_MINDSPORE_CCSRC_PYNATIVE_MINT_LAZY_SCHEDULER_REORDER_STRATEGY_H_
+#ifndef MINDSPORE_CCSRC_PYNATIVE_MINT_LAZY_SCHEDULER_REORDER_STRATEGY_H_
+#define MINDSPORE_CCSRC_PYNATIVE_MINT_LAZY_SCHEDULER_REORDER_STRATEGY_H_
 
 #include <cstddef>
 #include <limits>
@@ -24,7 +24,7 @@
 
 namespace mindspore::pynative {
 // Metrics for one dependency-ready, semantically safe dispatch candidate.
-// Known-cost candidates use the lexicographic rank from DyGE Algorithm 1:
+// Known-cost candidates use LazyScheduler's lexicographic overlap rank:
 // (-predicted_gap, residual_host_pressure, device_time, -source_index).
 // Unknown-cost candidates fall back to source order.
 struct ReorderCandidateMetrics {
@@ -40,4 +40,4 @@ PYNATIVE_EXPORT bool PreferLeftReorderCandidate(const ReorderCandidateMetrics &l
 PYNATIVE_EXPORT size_t SelectBestReorderCandidateIndex(const std::vector<ReorderCandidateMetrics> &candidates);
 }  // namespace mindspore::pynative
 
-#endif  // MINDSPORE_MINDSPORE_CCSRC_PYNATIVE_MINT_LAZY_SCHEDULER_REORDER_STRATEGY_H_
+#endif  // MINDSPORE_CCSRC_PYNATIVE_MINT_LAZY_SCHEDULER_REORDER_STRATEGY_H_

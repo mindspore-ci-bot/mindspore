@@ -40,7 +40,6 @@
 #include "include/utils/pynative/common_utils.h"
 #include "include/utils/stub_tensor.h"
 #include "pynative/backward/jit_grad/jit_grad.h"
-#include "include/pynative/utils/pyboost/pyboost_utils.h"
 #include "primitive/sequence_op_name.h"
 #include "primitive/structure_ops.h"
 #include "primitive/other_ops.h"
@@ -49,6 +48,7 @@
 #include "include/runtime/pipeline/pipeline.h"
 #include "include/utils/pynative/abstract_converter.h"
 #include "include/utils/operator/primitive_utils.h"
+#include "include/pynative/utils/pyboost/pyboost_utils.h"
 #include "pynative/backward/grad_utils.h"
 #include "include/utils/tensor_py.h"
 #include "mindspore/ccsrc/include/utils/pynative/py_parse.h"
@@ -972,7 +972,9 @@ PyboostOpRunInfoPtr PyBoost::Init_Pyboost(const PrimitivePtr &prim) {
   const auto &forward_executor = pynative_executor->forward_executor();
   const auto &op_run_info = std::make_shared<PyboostOpRunInfo>();
   op_run_info->op_prim = prim;
-  op_run_info->is_mint_api = pynative_executor->IsInMintApiScope();
+#ifdef ENABLE_LAZY_SCHEDULER
+  op_run_info->is_mint_api = PyNativeExecutor::IsLazySchedulerScopeActive() && PyNativeExecutor::IsInMintApiScope();
+#endif
   pynative_executor->StoreAsyncStatus(op_run_info);
   forward_executor->InitOpRunInfo(op_run_info);
   return op_run_info;
@@ -989,6 +991,7 @@ FrontendOpRunInfoPtr PyBoost::Init(const PrimitivePtr &prim) {
   return op_run_info;
 }
 
+#ifdef ENABLE_LAZY_SCHEDULER
 namespace {
 constexpr int64_t kDynamicDim = -1;
 
@@ -1248,6 +1251,7 @@ void PyBoost::CollectLazyOutputStub(const PyboostOpRunInfoPtr &op_run_info, cons
     }
   }
 }
+#endif
 
 void PyBoost::UpdateStubOutput(const kernel::pyboost::OpPtr &op, const stub::StubNodePtr &stub_output,
                                const AbstractBasePtr &abstract, const ValuePtr &real_out) {
@@ -1728,22 +1732,24 @@ void RegOpCall(const py::module *m) {
 }
 
 void DispatchOp(const std::shared_ptr<runtime::AsyncTask> &task) {
-  const auto &pynative_executor = PyNativeAlgo::Common::GetPyNativeExecutor();
-  MS_EXCEPTION_IF_NULL(pynative_executor);
-  if (pynative_executor->TryEnqueueLazyTask(task)) {
-    return;
+#ifdef ENABLE_LAZY_SCHEDULER
+  if (PyNativeExecutor::IsLazySchedulerScopeActive()) {
+    const auto &pynative_executor = PyNativeAlgo::Common::GetPyNativeExecutor();
+    MS_EXCEPTION_IF_NULL(pynative_executor);
+    if (pynative_executor->TryEnqueueLazyTask(task)) {
+      return;
+    }
+    pynative_executor->FlushLazyPendingAll();
   }
-  pynative_executor->FlushLazyPendingAll();
+#endif
 
   GilReleaseWithCheck no_gil;
   static bool need_sync = runtime::OpExecutor::NeedSync();
   if (need_sync && !runtime::OpExecutor::GetInstance().async_for_graph()) {
     MS_LOG(INFO) << "PyBoost sync run frontend task";
     runtime::Pipeline::Get().WaitForward();
-    pynative_executor->RecordLazySchedulerReplayDispatch(task);
     task->Run();
   } else {
-    pynative_executor->RecordLazySchedulerReplayDispatch(task);
     runtime::ProfilerAnalyzer::GetInstance().RecordFlowData(task->task_id());
     runtime::Pipeline::Get().frontend_stage()->Push(task);
   }

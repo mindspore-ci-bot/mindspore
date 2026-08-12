@@ -15,11 +15,14 @@
  */
 
 #include "include/pynative/utils/pyboost/pyboost_utils.h"
+#ifdef ENABLE_LAZY_SCHEDULER
 #include <cctype>
+#endif
 #include <string>
 #include <memory>
 #include <vector>
 #include <algorithm>
+#ifdef ENABLE_LAZY_SCHEDULER
 #include <deque>
 #include <functional>
 #include <mutex>
@@ -28,6 +31,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#endif
 #include "abstract/ops/primitive_infer_map.h"
 #include "ir/tensor_new.h"
 #include "include/runtime/hardware_abstract/kernel_base/common_utils.h"
@@ -37,7 +41,9 @@
 #include "ops/ops_frontend_func_impl.h"
 #include "ops/infer_info/infer_info_utils.h"
 #include "ops/op_def.h"
+#ifdef ENABLE_LAZY_SCHEDULER
 #include "ops/op_def_utils.h"
+#endif
 #include "include/pynative/utils/runtime/op_executor.h"
 #include "include/runtime/pipeline/pipeline.h"
 #include "pybind_api/gil_scoped_long_running.h"
@@ -48,20 +54,24 @@
 #include "primitive/framework_ops.h"
 #include "mindspore/ccsrc/include/backend/common/pass_manager/helper.h"
 #include "mindspore/ccsrc/include/backend/common/pass_manager/op_adaptation_info_factory.h"
+#ifdef ENABLE_LAZY_SCHEDULER
 #include "include/pynative/utils/pyboost/op_runner.h"
 #include "include/pynative/utils/pyboost/functions/auto_grad_guard.h"
 #include "include/pynative/utils/pynative_execute.h"
 #include "utils/flags.h"
 #include "ir/value.h"
+#endif
 
 namespace mindspore {
 namespace kernel {
 namespace pyboost {
 namespace {
+#ifdef ENABLE_LAZY_SCHEDULER
 bool LazySchedulerReplayVerboseEnabled() {
   auto runtime_conf = runtime::RuntimeConf::GetInstance();
   return runtime_conf != nullptr && runtime_conf->pynative_lazy_scheduler_verbose();
 }
+#endif
 
 inline void CreateTensor(const TypeId &type_id, const ShapeVector &shape_vector, const AbstractBasePtr &abstract_tensor,
                          std::vector<tensor::TensorPtr> *outputs) {
@@ -79,6 +89,7 @@ inline void CreateTensor(const TypeId &type_id, const ShapeVector &shape_vector,
   (void)outputs->emplace_back(std::move(output_tensor));
 }
 
+#ifdef ENABLE_LAZY_SCHEDULER
 void CollectValueResourceIds(const ValuePtr &value, std::unordered_set<uint64_t> *resources) {
   MS_EXCEPTION_IF_NULL(resources);
   if (value == nullptr) {
@@ -124,6 +135,11 @@ void CollectTensorMetadata(const ValuePtr &value, std::vector<runtime::PyBoostDe
     item.resource_id = static_cast<uint64_t>(tensor->id());
     item.shape = tensor->shape();
     item.dtype = tensor->Dtype() == nullptr ? "Unknown" : tensor->Dtype()->ToString();
+    item.strides = tensor->stride();
+    item.storage_offset = static_cast<uint64_t>(tensor->storage_offset());
+    item.has_storage_info = tensor->storage_info() != nullptr;
+    item.is_contiguous = tensor->is_contiguous();
+    item.needs_contiguous = tensor->NeedContiguous();
     item.tensor = tensor;
     metadata->push_back(std::move(item));
     return;
@@ -218,18 +234,6 @@ void CollectWriteResourcesForSpecialMintOp(const std::vector<ValuePtr> &input_va
   }
 }
 
-void MaybeAttachCommReplayPreparation(const std::shared_ptr<OpRunner> &op,
-                                      runtime::PyBoostDeviceTask::PyBoostDispatchMeta *meta) {
-  if (op == nullptr || meta == nullptr || meta->prepare_replay_func != nullptr) {
-    return;
-  }
-  const auto &comm_handle = op->comm_handle();
-  if (comm_handle == nullptr) {
-    return;
-  }
-  meta->prepare_replay_func = [comm_handle]() { comm_handle->ResetForReplay(); };
-}
-
 void BuildPrimitiveAttrSignature(const PrimitivePtr &prim, std::ostringstream *oss) {
   MS_EXCEPTION_IF_NULL(oss);
   if (prim == nullptr) {
@@ -277,17 +281,23 @@ void BuildAbstractSignature(const AbstractBasePtr &abs, std::ostringstream *oss)
   if (abs->isa<abstract::AbstractSequence>()) {
     const auto &seq_abs = abs->cast<abstract::AbstractSequencePtr>();
     MS_EXCEPTION_IF_NULL(seq_abs);
-    *oss << "S[";
-    for (const auto &element : seq_abs->elements()) {
-      BuildAbstractSignature(element, oss);
+    *oss << "S(" << abs->type_name() << ",dynamic=" << seq_abs->dynamic_len() << ")[";
+    if (seq_abs->dynamic_len()) {
+      BuildAbstractSignature(seq_abs->dynamic_len_element_abs(), oss);
+    } else {
+      for (const auto &element : seq_abs->elements()) {
+        BuildAbstractSignature(element, oss);
+      }
     }
     *oss << "];";
     return;
   }
   const auto &shape = abs->BuildShape();
   const auto &type = abs->BuildType();
+  const auto &value = abs->BuildValue();
   *oss << "O(" << (shape == nullptr ? "null_shape" : shape->ToString()) << ","
-       << (type == nullptr ? "null_type" : type->ToString()) << ");";
+       << (type == nullptr ? "null_type" : type->ToString()) << ","
+       << (value == nullptr ? "null_value" : value->ToString()) << ");";
 }
 
 std::string BuildInferCacheKey(const PrimitivePtr &prim, const std::vector<AbstractBasePtr> &input_abs) {
@@ -308,6 +318,13 @@ bool IsInferCacheableOutput(const AbstractBasePtr &output_abs) {
   const auto &value = output_abs->BuildValue();
   return value == nullptr || value->ContainsValueAny();
 }
+
+bool IsInferCacheablePrimitive(const PrimitivePtr &prim) {
+  // Tensor values are deliberately absent from the cache key. Operators whose
+  // inference depends on any input value must therefore use normal inference.
+  return prim != nullptr && ops::GetInputDependValueList(prim).empty();
+}
+#endif
 }  // namespace
 
 void PyBoostUtils::CreateOutputTensor(const TypeId &type_id, const ShapeVector &shape_vector,
@@ -686,19 +703,15 @@ AbstractBasePtr PyBoostUtils::InferByOpDef(const PrimitivePtr &prim, const std::
   }
 }
 
-bool PyBoostUtils::EnableMintInferCache() {
-  auto runtime_conf = runtime::RuntimeConf::GetInstance();
-  MS_EXCEPTION_IF_NULL(runtime_conf);
-  if (!runtime_conf->pynative_frontend_infer_cache_enabled()) {
-    return false;
-  }
-  return pynative::PyNativeExecutor::IsCurrentPyBoostMintApi();
+#ifdef ENABLE_LAZY_SCHEDULER
+bool PyBoostUtils::IsMintInferCacheEnabled() {
+  return pynative::PyNativeExecutor::IsLazySchedulerScopeActive() && pynative::PyNativeExecutor::IsInMintApiScope();
 }
 
 bool PyBoostUtils::TryGetInferCache(const PrimitivePtr &prim, const std::vector<AbstractBasePtr> &input_abs,
                                     AbstractBasePtr *output_abs) {
   MS_EXCEPTION_IF_NULL(output_abs);
-  if (!EnableMintInferCache()) {
+  if (!IsMintInferCacheEnabled() || !IsInferCacheablePrimitive(prim)) {
     return false;
   }
   const auto cache_key = BuildInferCacheKey(prim, input_abs);
@@ -713,7 +726,7 @@ bool PyBoostUtils::TryGetInferCache(const PrimitivePtr &prim, const std::vector<
 
 void PyBoostUtils::UpdateInferCache(const PrimitivePtr &prim, const std::vector<AbstractBasePtr> &input_abs,
                                     const AbstractBasePtr &output_abs) {
-  if (!EnableMintInferCache() || !IsInferCacheableOutput(output_abs)) {
+  if (!IsMintInferCacheEnabled() || !IsInferCacheablePrimitive(prim) || !IsInferCacheableOutput(output_abs)) {
     return;
   }
   const auto cache_key = BuildInferCacheKey(prim, input_abs);
@@ -740,24 +753,31 @@ void PyBoostUtils::UpdateInferCache(const PrimitivePtr &prim, const std::vector<
   }
 }
 
+void PyBoostUtils::ClearMintInferCache() {
+  std::unique_lock<std::shared_mutex> lock(g_mint_infer_cache_mutex);
+  g_mint_infer_cache.clear();
+  g_mint_infer_cache_order.clear();
+}
+#endif
+
 void PyBoostUtils::DispatchRun(const std::shared_ptr<runtime::PyBoostDeviceTask> &task) {
-  const bool need_dispatch_meta = NeedBuildDispatchMeta();
-  if (need_dispatch_meta) {
+#ifdef ENABLE_LAZY_SCHEDULER
+  const bool replay_capture_active = pynative::PyNativeExecutor::IsCurrentThreadLazySchedulerReplayCapturing();
+  if (replay_capture_active) {
     MaybeAttachDispatchMetaFromContext(task);
-  }
-  if (!g_compact_replay_task_recorders.empty()) {
-    if (task != nullptr) {
-      const auto persistent_task = task->ClonePersistent();
-      if (persistent_task != nullptr) {
-        g_compact_replay_task_recorders.back()->push_back(persistent_task);
+    if (!g_compact_replay_task_recorders.empty()) {
+      if (task != nullptr) {
+        const auto persistent_task = task->ClonePersistent();
+        if (persistent_task != nullptr) {
+          g_compact_replay_task_recorders.back()->push_back(persistent_task);
+        }
       }
+      return;
     }
-    return;
-  }
-  if (pynative::PyNativeExecutor::IsCurrentThreadLazySchedulerReplayCapturing()) {
     MaybeAttachCompactCustomReplayTask(task);
     pynative::PyNativeExecutor::GetInstance()->MaybeCaptureLazySchedulerReplayBackendTask(task);
   }
+#endif
   GilReleaseWithCheck no_gil;
   static auto need_sync = runtime::OpExecutor::NeedSync();
   if (need_sync && !runtime::OpExecutor::GetInstance().async_for_graph()) {
@@ -770,12 +790,9 @@ void PyBoostUtils::DispatchRun(const std::shared_ptr<runtime::PyBoostDeviceTask>
   }
 }
 
+#ifdef ENABLE_LAZY_SCHEDULER
 bool PyBoostUtils::NeedBuildDispatchMeta() {
-  if (pynative::PyNativeExecutor::IsCurrentThreadLazySchedulerReplayCapturing()) {
-    return true;
-  }
-  static const auto runtime_conf = runtime::RuntimeConf::GetInstance();
-  return runtime_conf != nullptr && runtime_conf->pynative_dispatch_opt_enabled();
+  return pynative::PyNativeExecutor::IsCurrentThreadLazySchedulerReplayCapturing();
 }
 
 bool PyBoostUtils::IsReplayCaptureActive() {
@@ -793,8 +810,8 @@ bool PyBoostUtils::IsReplayCaptureActive() {
 
 bool PyBoostUtils::NeedCompactReplayTask(const runtime::PyBoostDeviceTask::PyBoostDispatchMeta &dispatch_meta) {
   return pynative::PyNativeExecutor::IsCurrentThreadLazySchedulerReplayCapturing() &&
-         dispatch_meta.backend_replay_supported &&
-         !dispatch_meta.shape_value_dependent && !dispatch_meta.has_side_effect && !dispatch_meta.has_inplace_or_view;
+         dispatch_meta.backend_replay_supported && !dispatch_meta.shape_value_dependent &&
+         !dispatch_meta.has_side_effect && !dispatch_meta.has_inplace_or_view;
 }
 
 tensor::TensorPtr PyBoostUtils::CloneReplayValue(const tensor::TensorPtr &value) {
@@ -939,7 +956,6 @@ runtime::PyBoostDeviceTask::PyBoostDispatchMeta PyBoostUtils::RebindReplayDispat
   }
   auto replay_meta = RebindReplayDispatchMeta(dispatch_meta, replay_input_values, replay_op->outputs(),
                                               [replay_op](size_t stream_id) { replay_op->set_stream_id(stream_id); });
-  MaybeAttachCommReplayPreparation(replay_op, &replay_meta);
   return replay_meta;
 }
 
@@ -947,9 +963,22 @@ runtime::PyBoostDeviceTask::PyBoostDispatchMeta PyBoostUtils::RebindReplayDispat
   const runtime::PyBoostDeviceTask::PyBoostDispatchMeta &dispatch_meta,
   const runtime::PyBoostDeviceTask::PyBoostDispatchMeta &compact_dispatch_meta) {
   auto replay_meta = dispatch_meta;
-  if (!compact_dispatch_meta.backend_replay_supported ||
+  const auto descriptor_matches = [](const auto &captured, const auto &speculative) {
+    return captured.shape == speculative.shape && captured.dtype == speculative.dtype &&
+           captured.strides == speculative.strides && captured.storage_offset == speculative.storage_offset &&
+           captured.has_storage_info == speculative.has_storage_info &&
+           captured.is_contiguous == speculative.is_contiguous &&
+           captured.needs_contiguous == speculative.needs_contiguous;
+  };
+  if (!compact_dispatch_meta.backend_replay_supported || compact_dispatch_meta.op_name != replay_meta.op_name ||
+      compact_dispatch_meta.shape_value_dependent || compact_dispatch_meta.has_side_effect ||
+      compact_dispatch_meta.has_inplace_or_view ||
       compact_dispatch_meta.input_tensors.size() != replay_meta.input_tensors.size() ||
-      compact_dispatch_meta.output_tensors.size() != replay_meta.output_tensors.size()) {
+      compact_dispatch_meta.output_tensors.size() != replay_meta.output_tensors.size() ||
+      !std::equal(replay_meta.input_tensors.begin(), replay_meta.input_tensors.end(),
+                  compact_dispatch_meta.input_tensors.begin(), descriptor_matches) ||
+      !std::equal(replay_meta.output_tensors.begin(), replay_meta.output_tensors.end(),
+                  compact_dispatch_meta.output_tensors.begin(), descriptor_matches)) {
     replay_meta.backend_replay_supported = false;
     return replay_meta;
   }
@@ -961,10 +990,6 @@ runtime::PyBoostDeviceTask::PyBoostDispatchMeta PyBoostUtils::RebindReplayDispat
   }
   replay_meta.uses_compact_replay_descriptors = true;
   replay_meta.set_stream_id_func = compact_dispatch_meta.set_stream_id_func;
-  replay_meta.current_stream_id_func = compact_dispatch_meta.current_stream_id_func;
-  replay_meta.create_stream_func = compact_dispatch_meta.create_stream_func;
-  replay_meta.destroy_stream_func = compact_dispatch_meta.destroy_stream_func;
-  replay_meta.prepare_replay_func = compact_dispatch_meta.prepare_replay_func;
   return replay_meta;
 }
 
@@ -1027,7 +1052,7 @@ void PyBoostUtils::MaybeAttachCompactCustomReplayTask(const std::shared_ptr<runt
     factory_state->failed = true;
     if (LazySchedulerReplayVerboseEnabled()) {
       MS_LOG(INFO) << "[LazySchedulerReplay] skip compact custom replay task"
-                   << ", op=" << dispatch_meta.op_name << ", reason=dispatch arity mismatch"
+                   << ", op=" << dispatch_meta.op_name << ", reason=dispatch signature mismatch"
                    << ", original_inputs=" << dispatch_meta.input_tensors.size()
                    << ", compact_inputs=" << compact_task->dispatch_meta().input_tensors.size()
                    << ", original_outputs=" << dispatch_meta.output_tensors.size()
@@ -1035,6 +1060,11 @@ void PyBoostUtils::MaybeAttachCompactCustomReplayTask(const std::shared_ptr<runt
     }
     return;
   }
+  // A customized implementation may retain capture-shaped intermediate
+  // descriptors that are not represented by the outer operator's symbolic
+  // output guard. Reusing those descriptors after an input-shape change is
+  // unsafe even when the final output shape happens to stay unchanged.
+  replay_meta.requires_exact_input_shapes = true;
   compact_task->set_dispatch_meta(std::move(replay_meta));
   task->SetReplayTask(compact_task);
 }
@@ -1061,7 +1091,6 @@ runtime::PyBoostDeviceTask::PyBoostDispatchMeta PyBoostUtils::RebindReplayDispat
   }
   replay_meta.uses_compact_replay_descriptors = true;
   replay_meta.set_stream_id_func = set_stream_id_func;
-  replay_meta.prepare_replay_func = nullptr;
   return replay_meta;
 }
 
@@ -1127,8 +1156,7 @@ BaseRef PyBoostUtils::RunOperation(const PrimitivePtr &prim, const VectorRef &ar
 
 runtime::PyBoostDeviceTask::PyBoostDispatchMeta PyBoostUtils::BuildDispatchMeta(
   const PrimitivePtr &prim, const std::vector<ValuePtr> &input_values, const std::vector<tensor::TensorPtr> &outputs,
-  const device::DeviceContext *device_context, size_t default_stream_id,
-  const std::function<void(size_t)> &set_stream_id_func) {
+  const device::DeviceContext *, size_t default_stream_id, const std::function<void(size_t)> &set_stream_id_func) {
   if (!NeedBuildDispatchMeta()) {
     return {};
   }
@@ -1137,7 +1165,6 @@ runtime::PyBoostDeviceTask::PyBoostDispatchMeta PyBoostUtils::BuildDispatchMeta(
   meta.shape_value_dependent = IsValueDependentOutputShape(prim, input_values);
   meta.set_stream_id_func = set_stream_id_func;
   meta.default_stream_id = default_stream_id;
-  meta.is_mint_api = pynative::PyNativeExecutor::IsCurrentPyBoostMintApi();
   if (prim != nullptr) {
     meta.has_side_effect = prim->HasAttr(GRAPH_FLAG_SIDE_EFFECT_MEM) || prim->HasAttr(GRAPH_FLAG_SIDE_EFFECT_IO) ||
                            prim->HasAttr(GRAPH_FLAG_SIDE_EFFECT_HIDDEN);
@@ -1171,32 +1198,17 @@ runtime::PyBoostDeviceTask::PyBoostDispatchMeta PyBoostUtils::BuildDispatchMeta(
       item.resource_id = static_cast<uint64_t>(output->id());
       item.shape = output->shape();
       item.dtype = output->Dtype() == nullptr ? "Unknown" : output->Dtype()->ToString();
+      item.strides = output->stride();
+      item.storage_offset = static_cast<uint64_t>(output->storage_offset());
+      item.has_storage_info = output->storage_info() != nullptr;
+      item.is_contiguous = output->is_contiguous();
+      item.needs_contiguous = output->NeedContiguous();
       item.tensor = output;
       meta.output_tensors.push_back(std::move(item));
     }
   }
-  meta.has_valid_resources = !meta.read_resources.empty() || !meta.write_resources.empty();
-  meta.has_unknown_risk = !meta.has_valid_resources;
-  meta.backend_replay_supported =
-    meta.has_valid_resources && !meta.has_unknown_risk && meta.set_stream_id_func != nullptr;
-  if (!meta.is_mint_api && meta.backend_replay_supported && !g_replay_dispatch_context_stack.empty()) {
-    meta.is_mint_api = true;
-  }
-
-  if (device_context != nullptr && device_context->device_res_manager_ != nullptr) {
-    meta.current_stream_id_func = [device_context]() {
-      return device_context->device_res_manager_->GetCurrentStreamId();
-    };
-    meta.create_stream_func = [device_context](size_t *stream_id) {
-      if (stream_id == nullptr) {
-        return false;
-      }
-      return device_context->device_res_manager_->CreateStream(stream_id);
-    };
-    meta.destroy_stream_func = [device_context](size_t stream_id) {
-      (void)device_context->device_res_manager_->DestroyStream(stream_id);
-    };
-  }
+  const bool has_valid_resources = !meta.read_resources.empty() || !meta.write_resources.empty();
+  meta.backend_replay_supported = has_valid_resources && meta.set_stream_id_func != nullptr;
   return meta;
 }
 
@@ -1239,26 +1251,12 @@ void PyBoostUtils::MaybeAttachDispatchMetaFromContext(const std::shared_ptr<runt
   // View implementations may construct dispatch metadata before DispatchRun,
   // but still rely on the surrounding context for compact replay descriptors.
   MaybeAttachCompactViewReplayTask(task, context, current_meta);
-  if (current_meta.prepare_replay_func == nullptr && context.op != nullptr && context.op->comm_handle() != nullptr &&
-      current_meta.set_stream_id_func != nullptr) {
-    auto dispatch_meta = current_meta;
-    MaybeAttachCommReplayPreparation(context.op, &dispatch_meta);
-    task->set_dispatch_meta(std::move(dispatch_meta));
-    if (LazySchedulerReplayVerboseEnabled()) {
-      MS_LOG(INFO) << "[LazySchedulerReplay] reuse backend dispatch meta for comm op"
-                   << ", op=" << context.op->primitive()->name();
-    }
-    return;
-  }
-  if (current_meta.set_stream_id_func != nullptr || current_meta.current_stream_id_func != nullptr ||
-      current_meta.create_stream_func != nullptr || current_meta.destroy_stream_func != nullptr ||
-      current_meta.prepare_replay_func != nullptr || current_meta.backend_replay_supported) {
+  if (current_meta.set_stream_id_func != nullptr || current_meta.backend_replay_supported) {
     if (LazySchedulerReplayVerboseEnabled()) {
       MS_LOG(INFO) << "[LazySchedulerReplay] backend task already has dispatch meta"
                    << ", backend_replay_supported=" << current_meta.backend_replay_supported
                    << ", has_side_effect=" << current_meta.has_side_effect
-                   << ", has_inplace_or_view=" << current_meta.has_inplace_or_view
-                   << ", has_unknown_risk=" << current_meta.has_unknown_risk;
+                   << ", has_inplace_or_view=" << current_meta.has_inplace_or_view;
     }
     return;
   }
@@ -1267,7 +1265,6 @@ void PyBoostUtils::MaybeAttachDispatchMetaFromContext(const std::shared_ptr<runt
     dispatch_meta = BuildDispatchMeta(context.op->primitive(), context.input_values, context.op->outputs(),
                                       context.op->device_context(), context.op->stream_id(),
                                       [op = context.op](size_t stream_id) { op->set_stream_id(stream_id); });
-    MaybeAttachCommReplayPreparation(context.op, &dispatch_meta);
     MaybeAttachCompactViewReplayTask(task, context, dispatch_meta);
     task->set_dispatch_meta(std::move(dispatch_meta));
     if (LazySchedulerReplayVerboseEnabled()) {
@@ -1278,7 +1275,6 @@ void PyBoostUtils::MaybeAttachDispatchMetaFromContext(const std::shared_ptr<runt
                    << ", backend_replay_supported=" << attached_meta.backend_replay_supported
                    << ", has_side_effect=" << attached_meta.has_side_effect
                    << ", has_inplace_or_view=" << attached_meta.has_inplace_or_view
-                   << ", has_unknown_risk=" << attached_meta.has_unknown_risk
                    << ", read_resources=" << attached_meta.read_resources.size()
                    << ", write_resources=" << attached_meta.write_resources.size();
     }
@@ -1302,11 +1298,11 @@ void PyBoostUtils::MaybeAttachDispatchMetaFromContext(const std::shared_ptr<runt
                  << ", backend_replay_supported=" << attached_meta.backend_replay_supported
                  << ", has_side_effect=" << attached_meta.has_side_effect
                  << ", has_inplace_or_view=" << attached_meta.has_inplace_or_view
-                 << ", has_unknown_risk=" << attached_meta.has_unknown_risk
                  << ", read_resources=" << attached_meta.read_resources.size()
                  << ", write_resources=" << attached_meta.write_resources.size();
   }
 }
+#endif
 
 void PyBoostUtils::GetKernelTensor(const DeviceContext *device_context, size_t stream_id,
                                    const abstract::AbstractBasePtr &input_abs, size_t index,

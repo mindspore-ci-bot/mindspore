@@ -2,6 +2,10 @@ file(GLOB_RECURSE PYNATIVE_UTILS_SRC_LIST RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
         "*.cc"
         )
 
+if(NOT ENABLE_LAZY_SCHEDULER)
+    list(REMOVE_ITEM PYNATIVE_UTILS_SRC_LIST "lazy_scheduler_cost_registry.cc")
+endif()
+
 set_property(SOURCE ${PYNATIVE_UTILS_SRC_LIST}
         PROPERTY COMPILE_DEFINITIONS SUBMODULE_ID=mindspore::SubModuleId::SM_PYNATIVE)
 add_library(mindspore_pynative_utils SHARED ${PYNATIVE_UTILS_SRC_LIST})

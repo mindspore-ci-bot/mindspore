@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef MINDSPORE_MINDSPORE_CCSRC_PYNATIVE_MINT_LAZY_SCHEDULER_H_
-#define MINDSPORE_MINDSPORE_CCSRC_PYNATIVE_MINT_LAZY_SCHEDULER_H_
+#ifndef MINDSPORE_CCSRC_PYNATIVE_MINT_LAZY_SCHEDULER_H_
+#define MINDSPORE_CCSRC_PYNATIVE_MINT_LAZY_SCHEDULER_H_
 
 #include <cstddef>
 #include <cstdint>
@@ -81,7 +81,7 @@ class MintLazyScheduler {
     std::vector<size_t> dispatch_order{};
   };
 
-  struct LazySchedulePlan {
+  struct LazySchedulerPlan {
     device::DeviceType device_target{device::DeviceType::kUnknown};
     size_t window_size{0};
     uint64_t cost_registry_epoch{0};
@@ -106,7 +106,7 @@ class MintLazyScheduler {
     bool verbose{false};
     std::string scope_key{};
     std::string cache_key{};
-    std::shared_ptr<LazySchedulePlan> selected_plan{nullptr};
+    std::shared_ptr<LazySchedulerPlan> selected_plan{nullptr};
     std::vector<PlanNode> new_capture_nodes{};
     std::unordered_map<StubId, size_t> current_stub_producers{};
     std::unordered_map<size_t, PendingTaskStatePtr> arrived_tasks{};
@@ -135,7 +135,7 @@ class MintLazyScheduler {
                          double npu_us) const;
   void SwitchToRecapture(const std::string &reason) const;
   void FinalizeScope() const;
-  std::shared_ptr<LazySchedulePlan> CompilePlan(const std::vector<PlanNode> &nodes) const;
+  std::shared_ptr<LazySchedulerPlan> CompilePlan(const std::vector<PlanNode> &nodes) const;
   std::vector<size_t> BuildDispatchOrder(const std::vector<PlanNode> &nodes, size_t begin, size_t end) const;
   std::vector<double> BuildCaptureResidualHostPressure(const std::deque<PendingTaskStatePtr> &queue) const;
   std::vector<double> BuildPlanResidualHostPressure(const std::vector<PlanNode> &nodes, size_t begin, size_t end) const;
@@ -157,16 +157,17 @@ class MintLazyScheduler {
   void DispatchReplayAll() const;
   size_t DispatchArrivedTasksInSourceOrder() const;
   void DispatchCaptureReady(std::vector<PendingTaskStatePtr> *dispatch_tasks) const;
-  std::shared_ptr<LazySchedulePlan> LookupPlan(const std::string &cache_key) const;
-  void StorePlan(const std::string &cache_key, const std::shared_ptr<LazySchedulePlan> &plan) const;
+  std::shared_ptr<LazySchedulerPlan> LookupPlan(const std::string &cache_key) const;
+  void StorePlan(const std::string &cache_key, const std::shared_ptr<LazySchedulerPlan> &plan) const;
+  void ErasePlanIfMatch(const std::string &cache_key, const std::shared_ptr<LazySchedulerPlan> &plan) const;
   ReplaySession &Session() const;
   static std::string BuildPrimitiveAttrSignature(const PrimitivePtr &prim);
 
   mutable std::mutex cache_mutex_;
-  mutable std::unordered_map<std::string, std::shared_ptr<LazySchedulePlan>> plan_cache_;
+  mutable std::unordered_map<std::string, std::shared_ptr<LazySchedulerPlan>> plan_cache_;
   mutable std::deque<std::string> plan_cache_order_;
 };
 }  // namespace pynative
 }  // namespace mindspore
 
-#endif  // MINDSPORE_MINDSPORE_CCSRC_PYNATIVE_MINT_LAZY_SCHEDULER_H_
+#endif  // MINDSPORE_CCSRC_PYNATIVE_MINT_LAZY_SCHEDULER_H_

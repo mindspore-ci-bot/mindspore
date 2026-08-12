@@ -27,12 +27,15 @@ constexpr auto kPassthroughNamePyboost = "passthrough";
 constexpr auto kPassthroughNoWaitNamePyboost = "passthrough_no_wait";
 }  // namespace
 
+#ifdef ENABLE_LAZY_SCHEDULER
 const PyBoostDeviceTask::PyBoostDispatchMeta &PyBoostDeviceTask::DefaultDispatchMeta() {
   static const PyBoostDispatchMeta default_meta;
   return default_meta;
 }
+#endif
 
 DeviceOpRunTask::DeviceOpRunTask(std::shared_ptr<OpTaskContext> context,
+#ifdef ENABLE_LAZY_SCHEDULER
                                  std::function<void(const std::shared_ptr<OpTaskContext> &context)> run_func,
                                  bool persistent, bool manage_compiler_status)
     : DeviceOpTask(std::move(context), kDeviceOpTask),
@@ -42,26 +45,42 @@ DeviceOpRunTask::DeviceOpRunTask(std::shared_ptr<OpTaskContext> context,
   if (manage_compiler_status_ && context_ != nullptr && context_->op_compiler_info() != nullptr) {
     context_->op_compiler_info()->UpdateStatus(false);
   }
+#else
+                                 std::function<void(const std::shared_ptr<OpTaskContext> &context)> run_func)
+    : DeviceOpTask(std::move(context), kDeviceOpTask), run_func_(std::move(run_func)) {
+  context_->op_compiler_info()->UpdateStatus(false);
+#endif
 }
 
 DeviceOpRunTask::~DeviceOpRunTask() {
+#ifdef ENABLE_LAZY_SCHEDULER
   if (manage_compiler_status_ && context_ != nullptr && context_->op_compiler_info() != nullptr) {
     context_->op_compiler_info()->UpdateStatus(true);
   }
+#else
+  context_->op_compiler_info()->UpdateStatus(true);
+#endif
 }
 
 void DeviceOpRunTask::Run() {
   runtime::ProfilerRecorder profiler(runtime::ProfilerModule::kPynative, runtime::ProfilerEvent::kPyNativeDeviceTask,
                                      context_->op_run_info()->base_op_run_info.op_name, false, false, task_id_);
   Pipeline::Get().launch_stage()->Wait();
+#ifdef ENABLE_LAZY_SCHEDULER
   PrepareForReplay();
+#endif
   MS_EXCEPTION_IF_NULL(run_func_);
   run_func_(context_);
+#ifdef ENABLE_LAZY_SCHEDULER
   if (!persistent_) {
     run_func_ = nullptr;
   }
+#else
+  run_func_ = nullptr;
+#endif
 }
 
+#ifdef ENABLE_LAZY_SCHEDULER
 void DeviceOpRunTask::PrepareForReplay() const {
   if (prepare_func_ != nullptr) {
     prepare_func_(context_);
@@ -87,6 +106,7 @@ std::shared_ptr<DeviceOpRunTask> DeviceOpRunTask::CloneForReplay() const {
   task->SetReplayPrepareFunc(prepare_func_);
   return task;
 }
+#endif
 
 void DeviceLaunchTask::Run() {
   runtime::ProfilerRecorder profiler(runtime::ProfilerModule::kPynative, runtime::ProfilerEvent::kPyNativeLaunchTask,
@@ -107,6 +127,7 @@ void PyBoostDeviceTask::Run() {
   } else {
     MS_LOG(EXCEPTION) << "No run function!";
   }
+#ifdef ENABLE_LAZY_SCHEDULER
   if (post_run_func_ != nullptr) {
     auto post_run_func = std::move(post_run_func_);
     post_run_func();
@@ -117,8 +138,12 @@ void PyBoostDeviceTask::Run() {
     replay_task_ = nullptr;
     replay_dispatch_meta_ = nullptr;
   }
+#else
+  run_func_ = nullptr;
+#endif
 }
 
+#ifdef ENABLE_LAZY_SCHEDULER
 std::shared_ptr<PyBoostDeviceTask> PyBoostDeviceTask::ClonePersistent() const {
   if (replay_task_ != nullptr) {
     return replay_task_->ClonePersistent();
@@ -135,15 +160,10 @@ std::shared_ptr<PyBoostDeviceTask> PyBoostDeviceTask::ClonePersistent() const {
   return std::make_shared<PyBoostDeviceTask>(persistent_run_func, *persistent_dispatch_meta, true);
 }
 
-void PyBoostDeviceTask::PrepareForReplay() const {
-  const auto &meta = dispatch_meta();
-  if (meta.prepare_replay_func != nullptr) {
-    meta.prepare_replay_func();
-  }
-  ResetToDefaultStream();
-}
+void PyBoostDeviceTask::PrepareForReplay() const { ResetToDefaultStream(); }
 
 void PyBoostDeviceTask::ResetToDefaultStream() const { OverrideStreamId(dispatch_meta().default_stream_id); }
+#endif
 
 void PassthroughDeviceTask::Run() {
   runtime::ProfilerRecorder profiler(runtime::ProfilerModule::kPynative, runtime::ProfilerEvent::kPyNativeDeviceTask,

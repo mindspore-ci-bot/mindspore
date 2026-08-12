@@ -21,12 +21,16 @@
 #include <vector>
 #include <memory>
 #include <future>
+#ifdef ENABLE_LAZY_SCHEDULER
 #include <cstdint>
 #include <functional>
 #include <string>
 #include <unordered_set>
+#endif
 
+#ifdef ENABLE_LAZY_SCHEDULER
 #include "include/utils/stream_util.h"
+#endif
 #include "runtime/pipeline/task/task.h"
 #include "include/backend/common/kernel_graph/session_basic.h"
 #include "include/pynative/utils/runtime/op_compiler.h"
@@ -75,11 +79,17 @@ class PYNATIVE_UTILS_EXPORT DeviceOpTask : public AsyncTask {
 
 class PYNATIVE_UTILS_EXPORT DeviceOpRunTask : public DeviceOpTask {
  public:
+#ifdef ENABLE_LAZY_SCHEDULER
   DeviceOpRunTask(std::shared_ptr<OpTaskContext> context,
                   std::function<void(const std::shared_ptr<OpTaskContext> &context)> run_func, bool persistent = false,
                   bool manage_compiler_status = true);
+#else
+  DeviceOpRunTask(std::shared_ptr<OpTaskContext> context,
+                  std::function<void(const std::shared_ptr<OpTaskContext> &context)> run_func);
+#endif
   ~DeviceOpRunTask() override;
   void Run() override;
+#ifdef ENABLE_LAZY_SCHEDULER
   std::shared_ptr<DeviceOpRunTask> ClonePersistent() const;
   std::shared_ptr<DeviceOpRunTask> CloneForReplay() const;
   void SetReplayPrepareFunc(std::function<void(const std::shared_ptr<OpTaskContext> &context)> prepare_func) {
@@ -88,47 +98,54 @@ class PYNATIVE_UTILS_EXPORT DeviceOpRunTask : public DeviceOpTask {
   void SetReplayRunFunc(std::function<void(const std::shared_ptr<OpTaskContext> &context)> replay_run_func) {
     replay_run_func_ = std::move(replay_run_func);
   }
+  void ClearReplayFunctions() {
+    prepare_func_ = nullptr;
+    replay_run_func_ = nullptr;
+  }
   void PrepareForReplay() const;
+#endif
 
  private:
   std::function<void(const std::shared_ptr<OpTaskContext> &context)> run_func_;
+#ifdef ENABLE_LAZY_SCHEDULER
   std::function<void(const std::shared_ptr<OpTaskContext> &context)> prepare_func_{nullptr};
   std::function<void(const std::shared_ptr<OpTaskContext> &context)> replay_run_func_{nullptr};
   bool persistent_{false};
   bool manage_compiler_status_{true};
+#endif
 };
 
 class PYNATIVE_UTILS_EXPORT PyBoostDeviceTask : public AsyncTask {
  public:
+#ifdef ENABLE_LAZY_SCHEDULER
   struct TensorMetadata {
     uint64_t resource_id{0};
     ShapeVector shape{};
     std::string dtype{};
+    ShapeVector strides{};
+    uint64_t storage_offset{0};
+    bool has_storage_info{false};
+    bool is_contiguous{true};
+    bool needs_contiguous{false};
     std::weak_ptr<tensor::Tensor> tensor{};
   };
 
   struct PyBoostDispatchMeta {
     std::string op_name{};
-    bool is_mint_api{false};
     bool backend_replay_supported{false};
     bool uses_compact_replay_descriptors{false};
     bool has_side_effect{true};
     bool has_inplace_or_view{true};
     bool is_inplace{false};
     bool is_view{false};
-    bool has_unknown_risk{true};
     bool shape_value_dependent{true};
-    bool has_valid_resources{false};
+    bool requires_exact_input_shapes{false};
     size_t default_stream_id{kDefaultStreamIndex};
     std::unordered_set<uint64_t> read_resources{};
     std::unordered_set<uint64_t> write_resources{};
     std::vector<TensorMetadata> input_tensors{};
     std::vector<TensorMetadata> output_tensors{};
     std::function<void(size_t)> set_stream_id_func{nullptr};
-    std::function<size_t()> current_stream_id_func{nullptr};
-    std::function<bool(size_t *)> create_stream_func{nullptr};
-    std::function<void(size_t)> destroy_stream_func{nullptr};
-    std::function<void()> prepare_replay_func{nullptr};
   };
 
   explicit PyBoostDeviceTask(std::function<void()> run_func)
@@ -171,17 +188,27 @@ class PYNATIVE_UTILS_EXPORT PyBoostDeviceTask : public AsyncTask {
   void ResetToDefaultStream() const;
   bool persistent() const { return persistent_; }
   bool has_replay_task() const { return replay_run_func_ != nullptr || replay_task_ != nullptr; }
+#else
+  explicit PyBoostDeviceTask(std::function<void()> run_func) : AsyncTask(kPyBoostOpTask), run_func_(run_func) {}
+  ~PyBoostDeviceTask() = default;
+
+  void Run() override;
+#endif
 
  private:
+#ifdef ENABLE_LAZY_SCHEDULER
   static const PyBoostDispatchMeta &DefaultDispatchMeta();
+#endif
 
   std::function<void()> run_func_;
+#ifdef ENABLE_LAZY_SCHEDULER
   std::function<void()> replay_run_func_{nullptr};
   std::shared_ptr<PyBoostDeviceTask> replay_task_{nullptr};
   std::function<void()> post_run_func_{nullptr};
   bool persistent_{false};
   std::unique_ptr<PyBoostDispatchMeta> dispatch_meta_{nullptr};
   std::unique_ptr<PyBoostDispatchMeta> replay_dispatch_meta_{nullptr};
+#endif
 };
 
 class PYNATIVE_UTILS_EXPORT DeviceLaunchTask : public AsyncTask {

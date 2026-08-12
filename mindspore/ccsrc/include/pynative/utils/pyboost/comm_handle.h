@@ -48,8 +48,6 @@ class PYBOOST_API CommHandle : public std::enable_shared_from_this<CommHandle> {
 
   void Wait();
 
-  void ResetForReplay();
-
  private:
   DeviceEventPtr event_{nullptr};
   // Transfer between multi-stage pipelines

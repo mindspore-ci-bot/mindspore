@@ -26,6 +26,9 @@
 #include "include/runtime/memory/mem_pool/mem_tracker.h"
 #include "runtime/pipeline/task/task.h"
 #include "include/pynative/utils/pynative_utils.h"
+#ifdef ENABLE_LAZY_SCHEDULER
+#include "include/pynative/utils/pynative_execute.h"
+#endif
 #include "mindspore/ccsrc/include/pynative/utils/pyboost/functions/auto_generate/functions.h"
 #include "include/pynative/utils/pyboost/functions/auto_grad_guard.h"
 #include "mindspore/core/include/utils/stream_guard.h"
@@ -43,16 +46,44 @@ device::DeviceAddressPtr CreateTempDeviceAddress(const device::DeviceAddressPtr 
   return new_device_address;
 }
 
+#ifdef ENABLE_LAZY_SCHEDULER
+std::shared_ptr<pynative::LazySchedulerReplayHandle> CaptureStorageCopyLazySchedulerReplayHandle() {
+  auto replay_handle = pynative::PyNativeExecutor::GetCurrentLazySchedulerReplayHandle();
+  if (replay_handle != nullptr) {
+    pynative::PyNativeExecutor::GetInstance()->MarkLazySchedulerReplayUnsupported(
+      "storage copy frontend tasks are not represented in LazyScheduler replay");
+  }
+  return replay_handle;
+}
+#endif
+
 class StorageCopyTask : public runtime::AsyncTask {
  public:
+#ifdef ENABLE_LAZY_SCHEDULER
+  explicit StorageCopyTask(std::function<void(void)> run_func)
+      : AsyncTask(runtime::kFrontendTask),
+        run_func_(std::move(run_func)),
+        lazy_scheduler_replay_handle_(CaptureStorageCopyLazySchedulerReplayHandle()) {}
+  explicit StorageCopyTask(std::function<void(void)> run_func, std::function<void()> set_exception_func)
+      : AsyncTask(runtime::kFrontendTask),
+        run_func_(std::move(run_func)),
+        set_exception_func_(std::move(set_exception_func)),
+        lazy_scheduler_replay_handle_(CaptureStorageCopyLazySchedulerReplayHandle()) {}
+#else
   explicit StorageCopyTask(std::function<void(void)> run_func)
       : AsyncTask(runtime::kFrontendTask), run_func_(std::move(run_func)) {}
   explicit StorageCopyTask(std::function<void(void)> run_func, std::function<void()> set_exception_func)
       : AsyncTask(runtime::kFrontendTask),
         run_func_(std::move(run_func)),
         set_exception_func_(std::move(set_exception_func)) {}
+#endif
   ~StorageCopyTask() override = default;
-  void Run() override { run_func_(); };
+  void Run() override {
+#ifdef ENABLE_LAZY_SCHEDULER
+    pynative::LazySchedulerReplayThreadContextGuard replay_context_guard(lazy_scheduler_replay_handle_);
+#endif
+    run_func_();
+  };
   void SetException(const std::exception_ptr &e) override {
     if (set_exception_func_ == nullptr) {
       MS_LOG(ERROR) << "set_exception_func_ is null";
@@ -64,6 +95,9 @@ class StorageCopyTask : public runtime::AsyncTask {
  private:
   std::function<void(void)> run_func_;
   std::function<void()> set_exception_func_;
+#ifdef ENABLE_LAZY_SCHEDULER
+  std::shared_ptr<pynative::LazySchedulerReplayHandle> lazy_scheduler_replay_handle_{nullptr};
+#endif
 };
 };  // namespace
 

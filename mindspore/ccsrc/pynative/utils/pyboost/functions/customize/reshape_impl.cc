@@ -49,6 +49,7 @@ mindspore::tensor::TensorPtr reshape_impl(const mindspore::tensor::TensorPtr &in
     kernel::pyboost::PyBoostUtils::CreateOutputTensor(device_context, input, storage_info, &outputs);
 
     // Async
+#ifdef ENABLE_LAZY_SCHEDULER
     static const auto reshape_prim = std::make_shared<Primitive>("Reshape");
     auto set_stream_id_func = [device_context](size_t stream_id) {
       if (device_context != nullptr && device_context->device_res_manager_ != nullptr) {
@@ -69,6 +70,13 @@ mindspore::tensor::TensorPtr reshape_impl(const mindspore::tensor::TensorPtr &in
       device_task->set_dispatch_meta(std::move(dispatch_meta));
     }
     kernel::pyboost::PyBoostUtils::DispatchRun(device_task);
+#else
+    kernel::pyboost::PyBoostUtils::DispatchRun(std::make_shared<runtime::PyBoostDeviceTask>([input, device_context]() {
+      MS_LOG(DEBUG) << "View device task Reshape start";
+      kernel::pyboost::PyBoostUtils::MallocOpInputsForView(device_context, input);
+      MS_LOG(DEBUG) << "View device task Reshape end";
+    }));
+#endif
 
     static auto reshape_grad_func = AutoGradFactory::Get().ops_auto_grad_registers().ReshapeGradFuncObj;
     reshape_grad_func(outputs[0], input, shape);

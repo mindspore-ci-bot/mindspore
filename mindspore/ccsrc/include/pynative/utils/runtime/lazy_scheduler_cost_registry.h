@@ -14,21 +14,22 @@
  * limitations under the License.
  */
 
-#ifndef MINDSPORE_MINDSPORE_CCSRC_RUNTIME_PYNATIVE_LAZY_SCHEDULER_COST_REGISTRY_H_
-#define MINDSPORE_MINDSPORE_CCSRC_RUNTIME_PYNATIVE_LAZY_SCHEDULER_COST_REGISTRY_H_
+#ifndef MINDSPORE_CCSRC_INCLUDE_PYNATIVE_UTILS_RUNTIME_LAZY_SCHEDULER_COST_REGISTRY_H_
+#define MINDSPORE_CCSRC_INCLUDE_PYNATIVE_UTILS_RUNTIME_LAZY_SCHEDULER_COST_REGISTRY_H_
 
+#ifdef ENABLE_LAZY_SCHEDULER
 #include <atomic>
-#include <memory>
+#include <cstdint>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
 #include "mindapi/base/shape_vector.h"
-#include "include/backend/visible.h"
+#include "include/utils/visible.h"
 
 namespace mindspore {
 namespace runtime {
-class BACKEND_EXPORT LazySchedulerCostRegistry {
+class PYNATIVE_UTILS_EXPORT LazySchedulerCostRegistry {
  public:
   struct OpCost {
     double cpu_us{0.0};
@@ -61,5 +62,6 @@ class BACKEND_EXPORT LazySchedulerCostRegistry {
 };
 }  // namespace runtime
 }  // namespace mindspore
+#endif  // ENABLE_LAZY_SCHEDULER
 
-#endif  // MINDSPORE_MINDSPORE_CCSRC_RUNTIME_PYNATIVE_LAZY_SCHEDULER_COST_REGISTRY_H_
+#endif  // MINDSPORE_CCSRC_INCLUDE_PYNATIVE_UTILS_RUNTIME_LAZY_SCHEDULER_COST_REGISTRY_H_

@@ -1,5 +1,6 @@
   ProfileTrackerTask();
   ${check_expression}
+#ifdef ENABLE_LAZY_SCHEDULER
   PyBoostUtils::ReplayDispatchContextGuard replay_dispatch_context_guard(get_op(), ${call_args});
   if (PyBoostUtils::IsReplayCaptureActive()) {
     replay_dispatch_context_guard.SetCompactReplayTaskFactory(
@@ -14,6 +15,7 @@
           }, replay_args);
       });
   }
+#endif
   ${customize_func}(get_op(), ${call_args});
   get_op()->CreateOutputSimpleInfo();
   ProfileTrackerInput(${call_args});

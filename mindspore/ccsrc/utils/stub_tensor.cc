@@ -14,11 +14,6 @@
  * limitations under the License.
  */
 #include "include/utils/stub_tensor.h"
-
-#include <memory>
-#include <utility>
-#include <vector>
-
 #include "utils/ms_exception.h"
 #include "include/utils/convert_utils_py.h"
 #include "utils/convert_utils.h"
@@ -102,11 +97,13 @@ void StubNode::SetValue(const ValuePtr &val) {
   cond_var_.notify_all();
 }
 
+#ifdef ENABLE_LAZY_SCHEDULER
 void StubNode::ClearValue() {
   std::unique_lock<std::mutex> lock(mutex_);
   value_ = nullptr;
   e_ptr_ = nullptr;
 }
+#endif
 
 void StubNode::SetException(const std::exception_ptr &e_ptr) {
   // cppcheck-suppress unreadVariable
@@ -115,11 +112,11 @@ void StubNode::SetException(const std::exception_ptr &e_ptr) {
   cond_var_.notify_all();
 }
 
+#ifdef ENABLE_LAZY_SCHEDULER
 void StubNode::SetPreWaitFlushCallback(const PreWaitFlushCallback &callback) {
   std::lock_guard<std::mutex> lock(pre_wait_callback_mutex_);
   pre_wait_flush_callback_ = callback;
 }
-
 void StubNode::InvokePreWaitFlushCallback() {
   if (!pre_wait_flush_callback_enabled_) {
     return;
@@ -133,13 +130,16 @@ void StubNode::InvokePreWaitFlushCallback() {
     callback();
   }
 }
+#endif
 
 ValuePtr StubNode::WaitValue() {
   runtime::ProfilerStageRecorder recorder(runtime::ProfilerStage::kWaitPipeline);
   // cppcheck-suppress unreadVariable
   GilReleaseWithCheck gil_release;
 
+#ifdef ENABLE_LAZY_SCHEDULER
   InvokePreWaitFlushCallback();
+#endif
 
   std::unique_lock<std::mutex> lock(mutex_);
   cond_var_.wait(lock, [this] { return value_.get() != nullptr || e_ptr_ != nullptr; });
@@ -156,7 +156,9 @@ void StubNode::WaitPipeline() {
   // cppcheck-suppress unreadVariable
   GilReleaseWithCheck gil_release;
 
+#ifdef ENABLE_LAZY_SCHEDULER
   InvokePreWaitFlushCallback();
+#endif
 
   std::unique_lock<std::mutex> lock(mutex_);
   cond_var_.wait(lock, [this] {
@@ -169,10 +171,12 @@ void StubNode::WaitPipeline() {
   }
 }
 
+#ifdef ENABLE_LAZY_SCHEDULER
 AbstractBasePtr StubNode::TryGetAbstract() {
   std::unique_lock<std::mutex> lock(mutex_);
   return abstract_;
 }
+#endif
 
 AbstractBasePtr StubNode::ToAbstract() {
   WaitPipeline();

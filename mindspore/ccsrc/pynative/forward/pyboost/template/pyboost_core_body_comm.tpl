@@ -13,7 +13,10 @@ PyObject* ${func_name}_OP(const PrimitivePtr &prim, const std::vector<ops::OP_DT
 
     auto py_output = tensor::MakeTuple<tensor::TensorWrapper, ${output_num}, ${has_side_effect}>();
     auto promises = tensor::TransformPromise(py_output);
+#ifdef ENABLE_LAZY_SCHEDULER
+    op_run_info->lazy_is_communication_op = true;
     PyNativeAlgo::PyBoost::PrepareLazySchedulerNode(op_run_info, promises, ${op_args});
+#endif
 
     auto comm_handle_py = std::make_shared<hal::CommHandlePy>(runtime::OpRunner::GetDeviceContext(target));
     auto comm_handle_py_obj = py::cast(comm_handle_py);
@@ -24,33 +27,28 @@ PyObject* ${func_name}_OP(const PrimitivePtr &prim, const std::vector<ops::OP_DT
     {
         GilReleaseWithCheck release_gil;
         op_run_info->source_type = source_type;
-        auto run_task = [${op_args}, comm_handle, target, promises](const PyboostOpRunInfoPtr &op_run_info) {
-            PyNativeAlgo::PyBoost::MintApiScopeGuard mint_api_scope_guard(op_run_info);
-            PyNativeAlgo::PyBoost::ExplicitReplayOpScopeGuard replay_scope_guard(op_run_info);
-            MS_LOG(DEBUG) << "Run frontend task ${func_name} start";
-
-           // stub tensor to tensor.
-           ${convert_stub}
-           ${implicit_cast}
-
-            kernel::pyboost::OpRunStatus::Get().set_run_info(
-                        kernel::pyboost::OpStatus(op_run_info->async_status.disable_mix_precision,
-                                                  op_run_info->device_target));
-            kernel::pyboost::RequireGradGuard require_grad_guard(op_run_info->requires_grad);
-            // Run op
-            auto outputs = kernel::pyboost::${operator_name}_inner(${cast_args}, comm_handle, target);
-            auto op = kernel::pyboost::OpRunStatus::Get().GetLastOp();
-            tensor::SetPromise(promises, outputs);
-            MS_LOG(DEBUG) << "Run frontend task ${func_name} end";
-        };
-        auto set_exception_task = [promises]() {
-          tensor::SetException(promises);
-        };
-        PyNativeAlgo::PyBoost::MaybeCaptureLazySchedulerReplayNode(op_run_info, run_task, set_exception_task);
         DispatchOp(
             std::make_shared<PyboostPromiseTask>(
-            run_task,
-            set_exception_task, op_run_info)
+            [${op_args}, comm_handle, target, promises](const PyboostOpRunInfoPtr &op_run_info) {
+                MS_LOG(DEBUG) << "Run frontend task ${func_name} start";
+
+               // stub tensor to tensor.
+               ${convert_stub}
+               ${implicit_cast}
+
+                kernel::pyboost::OpRunStatus::Get().set_run_info(
+                            kernel::pyboost::OpStatus(op_run_info->async_status.disable_mix_precision,
+                                                      op_run_info->device_target));
+                kernel::pyboost::RequireGradGuard require_grad_guard(op_run_info->requires_grad);
+                // Run op
+                auto outputs = kernel::pyboost::${operator_name}_inner(${cast_args}, comm_handle, target);
+                auto op = kernel::pyboost::OpRunStatus::Get().GetLastOp();
+                tensor::SetPromise(promises, outputs);
+                MS_LOG(DEBUG) << "Run frontend task ${func_name} end";
+            },
+            [promises]() {
+              tensor::SetException(promises);
+            }, op_run_info)
         );
         MS_LOG(DEBUG) << "Run ${func_name} end";
     }

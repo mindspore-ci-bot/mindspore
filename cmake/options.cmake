@@ -26,6 +26,7 @@ option(USE_MS_THREADPOOL_FOR_DNNL "Use ms threadpool for onednn ops" ON)
 option(ONLY_BUILD_DEVICE_PLUGINS "Only build device plugins" OFF)
 option(ENABLE_AIO "Enable aio plugin on linux" OFF)
 option(ENABLE_DVM "enable dvm" OFF)
+option(ENABLE_LAZY_SCHEDULER "Enable PyNative LazyScheduler" OFF)
 option(ENABLE_FFMPEG "Enable ffmpeg" ON)
 option(EXPERIMENT_A5 "enable experiment A5" OFF)
 
@@ -181,6 +182,10 @@ endif()
 
 if(ENABLE_DVM)
     add_compile_definitions(ENABLE_DVM)
+endif()
+
+if(ENABLE_LAZY_SCHEDULER)
+    add_compile_definitions(ENABLE_LAZY_SCHEDULER)
 endif()
 
 if(EXPERIMENT_A5)

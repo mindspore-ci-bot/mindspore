@@ -25,7 +25,7 @@
 #include "include/pynative/forward/pyboost/forward_task.h"
 #include "include/pynative/utils/pynative_execute.h"
 #include "include/runtime/pipeline/pipeline.h"
-#include "pynative/utils/runtime/lazy_scheduler_cost_registry.h"
+#include "include/pynative/utils/runtime/lazy_scheduler_cost_registry.h"
 #include "include/runtime/utils/runtime_conf/runtime_conf.h"
 #include "utils/flags.h"
 #include "utils/ms_context.h"
@@ -158,7 +158,8 @@ void MintLazyScheduler::VerboseLog(const std::string &tag, const PendingTaskStat
 
 bool MintLazyScheduler::IsSafetyCandidate(const PyboostOpRunInfoPtr &op_run_info) const {
   const auto *lazy_metadata = op_run_info == nullptr ? nullptr : op_run_info->lazy_scheduler_metadata.get();
-  if (lazy_metadata == nullptr || op_run_info->op_prim == nullptr) {
+  if (lazy_metadata == nullptr || op_run_info->op_prim == nullptr || !op_run_info->is_mint_api ||
+      op_run_info->lazy_is_communication_op) {
     return false;
   }
   const auto &prim = op_run_info->op_prim;
@@ -387,6 +388,7 @@ void MintLazyScheduler::SwitchToRecapture(const std::string &reason) const {
   session.next_dispatch_index = 0;
   session.host_backlog_us = 0.0;
   session.device_busy_until_us = 0.0;
+  ErasePlanIfMatch(session.cache_key, session.selected_plan);
   session.selected_plan = nullptr;
   session.mode = SessionMode::kRecapture;
 }
@@ -716,7 +718,6 @@ void MintLazyScheduler::SetExceptionForTasks(const std::vector<PendingTaskStateP
 }
 
 void MintLazyScheduler::DispatchStates(const std::vector<PendingTaskStatePtr> &states) const {
-  const auto &pynative_executor = PyNativeExecutor::GetInstance();
   for (size_t i = 0; i < states.size(); ++i) {
     const auto &state = states[i];
     if (state == nullptr || state->task == nullptr) {
@@ -724,16 +725,15 @@ void MintLazyScheduler::DispatchStates(const std::vector<PendingTaskStatePtr> &s
     }
     VerboseLog("DISPATCH", state);
     try {
-      pynative_executor->RecordLazySchedulerReplayDispatch(state->task);
       runtime::Pipeline::Get().frontend_stage()->Push(state->task);
     } catch (...) {
       const auto e_ptr = std::current_exception();
-      std::vector<PendingTaskStatePtr> remaining_tasks;
-      remaining_tasks.reserve(states.size() - i - 1);
-      for (size_t j = i + 1; j < states.size(); ++j) {
-        remaining_tasks.push_back(states[j]);
+      std::vector<PendingTaskStatePtr> failed_tasks;
+      failed_tasks.reserve(states.size() - i);
+      for (size_t j = i; j < states.size(); ++j) {
+        failed_tasks.push_back(states[j]);
       }
-      SetExceptionForTasks(remaining_tasks, e_ptr);
+      SetExceptionForTasks(failed_tasks, e_ptr);
       throw;
     }
   }
@@ -955,9 +955,9 @@ std::vector<size_t> MintLazyScheduler::BuildDispatchOrder(const std::vector<Plan
   return dispatch_order;
 }
 
-std::shared_ptr<MintLazyScheduler::LazySchedulePlan> MintLazyScheduler::CompilePlan(
+std::shared_ptr<MintLazyScheduler::LazySchedulerPlan> MintLazyScheduler::CompilePlan(
   const std::vector<PlanNode> &nodes) const {
-  auto plan = std::make_shared<LazySchedulePlan>();
+  auto plan = std::make_shared<LazySchedulerPlan>();
   plan->device_target = CurrentScopeDeviceTarget();
   plan->window_size = WindowSize();
   plan->cost_registry_epoch = runtime::LazySchedulerCostRegistry::GetInstance().GetEpoch();
@@ -995,7 +995,8 @@ std::shared_ptr<MintLazyScheduler::LazySchedulePlan> MintLazyScheduler::CompileP
   return plan;
 }
 
-std::shared_ptr<MintLazyScheduler::LazySchedulePlan> MintLazyScheduler::LookupPlan(const std::string &cache_key) const {
+std::shared_ptr<MintLazyScheduler::LazySchedulerPlan> MintLazyScheduler::LookupPlan(
+  const std::string &cache_key) const {
   std::lock_guard<std::mutex> lock(cache_mutex_);
   auto iter = plan_cache_.find(cache_key);
   if (iter == plan_cache_.end() || iter->second == nullptr) {
@@ -1016,7 +1017,7 @@ std::shared_ptr<MintLazyScheduler::LazySchedulePlan> MintLazyScheduler::LookupPl
   return iter->second;
 }
 
-void MintLazyScheduler::StorePlan(const std::string &cache_key, const std::shared_ptr<LazySchedulePlan> &plan) const {
+void MintLazyScheduler::StorePlan(const std::string &cache_key, const std::shared_ptr<LazySchedulerPlan> &plan) const {
   if (plan == nullptr) {
     return;
   }
@@ -1039,6 +1040,23 @@ void MintLazyScheduler::StorePlan(const std::string &cache_key, const std::share
   }
 }
 
+void MintLazyScheduler::ErasePlanIfMatch(const std::string &cache_key,
+                                         const std::shared_ptr<LazySchedulerPlan> &plan) const {
+  if (plan == nullptr) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(cache_mutex_);
+  const auto iter = plan_cache_.find(cache_key);
+  if (iter == plan_cache_.end() || iter->second != plan) {
+    return;
+  }
+  plan_cache_.erase(iter);
+  const auto order_iter = std::find(plan_cache_order_.begin(), plan_cache_order_.end(), cache_key);
+  if (order_iter != plan_cache_order_.end()) {
+    plan_cache_order_.erase(order_iter);
+  }
+}
+
 void MintLazyScheduler::FinalizeScope() const {
   auto &session = Session();
   if (session.mode == SessionMode::kDisabled) {
@@ -1054,6 +1072,7 @@ void MintLazyScheduler::FinalizeScope() const {
     if (!session.new_capture_nodes.empty()) {
       session.new_capture_nodes.back().dispatch_fence_after = true;
     }
+    ErasePlanIfMatch(session.cache_key, session.selected_plan);
     session.selected_plan = nullptr;
     session.mode = SessionMode::kRecapture;
   }

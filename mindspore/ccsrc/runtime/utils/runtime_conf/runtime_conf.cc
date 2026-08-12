@@ -21,9 +21,6 @@ namespace mindspore {
 namespace runtime {
 constexpr uint32_t kDefaultDispatchThreadsNum = 5;
 constexpr uint32_t kDefaultOpThreadsNum = 25;
-constexpr uint32_t kDefaultPyNativeDispatchParallelWorkers = 0;
-constexpr uint32_t kDefaultPyNativeDispatchWindowSize = 64;
-constexpr uint32_t kDefaultPyNativeLazySchedulerWindowSize = 64;
 constexpr float kDefaultMemInitSize = 2.0;
 constexpr float kDefaultMemBlockIncreaseSize = 1.0;
 constexpr float kDefaultMemMaxSize = 1024.0;
@@ -31,18 +28,10 @@ constexpr float kDefaultMemMaxSize = 1024.0;
 std::shared_ptr<RuntimeConf> RuntimeConf::inst_context_ = nullptr;
 RuntimeConf::RuntimeConf()
     : launch_blocking_(false),
-      pynative_dispatch_opt_enabled_(false),
-      pynative_frontend_infer_cache_enabled_(false),
-      pynative_frontend_parallel_infer_enabled_(false),
-      pynative_lazy_scheduler_enabled_(false),
-      pynative_lazy_scheduler_verbose_(false),
       dispatch_threads_num_(kDefaultDispatchThreadsNum),
       op_threads_num_(kDefaultOpThreadsNum),
       group_launch_thread_num_(0),
       kernel_group_num_(0),
-      pynative_dispatch_parallel_workers_(kDefaultPyNativeDispatchParallelWorkers),
-      pynative_dispatch_window_size_(kDefaultPyNativeDispatchWindowSize),
-      pynative_lazy_scheduler_window_size_(kDefaultPyNativeLazySchedulerWindowSize),
       mem_init_size_(kDefaultMemInitSize),
       mem_block_increase_size_(kDefaultMemBlockIncreaseSize),
       mem_max_size_(kDefaultMemMaxSize),

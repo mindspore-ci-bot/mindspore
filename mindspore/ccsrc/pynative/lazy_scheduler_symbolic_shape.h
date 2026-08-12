@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef MINDSPORE_MINDSPORE_CCSRC_PYNATIVE_LAZY_SCHEDULER_SYMBOLIC_SHAPE_H_
-#define MINDSPORE_MINDSPORE_CCSRC_PYNATIVE_LAZY_SCHEDULER_SYMBOLIC_SHAPE_H_
+#ifndef MINDSPORE_CCSRC_PYNATIVE_LAZY_SCHEDULER_SYMBOLIC_SHAPE_H_
+#define MINDSPORE_CCSRC_PYNATIVE_LAZY_SCHEDULER_SYMBOLIC_SHAPE_H_
 
 #include <cstdint>
 #include <memory>
@@ -35,12 +35,17 @@ struct ReplayTensorMetadata {
   uint64_t resource_id{0};
   ShapeVector shape{};
   std::string dtype{};
+  ShapeVector strides{};
+  uint64_t storage_offset{0};
+  bool has_storage_info{false};
+  bool is_contiguous{true};
+  bool needs_contiguous{false};
 };
 
 using ReplayRuntimeShapes = std::unordered_map<uint64_t, ShapeVector>;
 using SymbolicEvaluationCache = std::unordered_map<const void *, std::optional<int64_t>>;
 
-// The runtime subset of the symbolic domain described in DyGE Section 4.2:
+// The runtime symbolic domain used by LazyScheduler replay:
 //   e ::= c | s | phi(e1, ..., ek) | Any.
 // Nodes are immutable and shared so expressions propagated through a long
 // operator trace remain compact.
@@ -119,4 +124,4 @@ class PYNATIVE_EXPORT SymbolicShapeAnalyzer {
 };
 }  // namespace mindspore::pynative
 
-#endif  // MINDSPORE_MINDSPORE_CCSRC_PYNATIVE_LAZY_SCHEDULER_SYMBOLIC_SHAPE_H_
+#endif  // MINDSPORE_CCSRC_PYNATIVE_LAZY_SCHEDULER_SYMBOLIC_SHAPE_H_

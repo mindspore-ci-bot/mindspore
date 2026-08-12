@@ -34,30 +34,7 @@ void RegRuntimeConf(py::module *m) {
     .def("set_memory", &RuntimeConf::set_memory, "Set memory")
     .def("is_memory_configured", &RuntimeConf::IsMemoryConfigured, "Is memory configured")
     .def("is_launch_blocking", &RuntimeConf::IsSetLaunchBlocking, "Check whether launch blocking configured.")
-    .def("set_pynative_dispatch_opt_enabled", &RuntimeConf::set_pynative_dispatch_opt_enabled,
-         "Enable/disable pynative dispatch optimization")
-    .def("get_pynative_dispatch_opt_enabled", &RuntimeConf::pynative_dispatch_opt_enabled,
-         "Get pynative dispatch optimization flag")
-    .def("set_pynative_dispatch_parallel_workers", &RuntimeConf::set_pynative_dispatch_parallel_workers,
-         "Set backend stream lanes for pynative dispatch optimization")
-    .def("get_pynative_dispatch_parallel_workers", &RuntimeConf::pynative_dispatch_parallel_workers,
-         "Get backend stream lanes for pynative dispatch optimization")
-    .def("set_pynative_dispatch_window_size", &RuntimeConf::set_pynative_dispatch_window_size,
-         "Set dependency window size for pynative dispatch scheduler")
-    .def("get_pynative_dispatch_window_size", &RuntimeConf::pynative_dispatch_window_size,
-         "Get dependency window size for pynative dispatch scheduler")
-    .def("set_pynative_frontend_infer_cache_enabled", &RuntimeConf::set_pynative_frontend_infer_cache_enabled,
-         "Enable/disable frontend infer cache for pynative dispatch optimization")
-    .def("get_pynative_frontend_infer_cache_enabled", &RuntimeConf::pynative_frontend_infer_cache_enabled,
-         "Get frontend infer cache flag for pynative dispatch optimization")
-    .def("set_pynative_frontend_parallel_infer_enabled", &RuntimeConf::set_pynative_frontend_parallel_infer_enabled,
-         "Enable/disable frontend infer parallel for pynative dispatch optimization (deprecated/no-op in mint-only mode)")
-    .def("get_pynative_frontend_parallel_infer_enabled", &RuntimeConf::pynative_frontend_parallel_infer_enabled,
-         "Get frontend infer parallel flag for pynative dispatch optimization (deprecated/no-op in mint-only mode)")
-    .def("set_pynative_lazy_scheduler_enabled", &RuntimeConf::set_pynative_lazy_scheduler_enabled,
-         "Enable/disable lazy scheduler for mint-tagged PyBoost path")
-    .def("get_pynative_lazy_scheduler_enabled", &RuntimeConf::pynative_lazy_scheduler_enabled,
-         "Get lazy scheduler flag for mint-tagged PyBoost path")
+#ifdef ENABLE_LAZY_SCHEDULER
     .def("set_pynative_lazy_scheduler_window_size", &RuntimeConf::set_pynative_lazy_scheduler_window_size,
          "Set window size for lazy scheduler op reordering")
     .def("get_pynative_lazy_scheduler_window_size", &RuntimeConf::pynative_lazy_scheduler_window_size,
@@ -66,6 +43,7 @@ void RegRuntimeConf(py::module *m) {
          "Enable/disable runtime verbose logging for lazy scheduler")
     .def("get_pynative_lazy_scheduler_verbose", &RuntimeConf::pynative_lazy_scheduler_verbose,
          "Get runtime verbose logging flag for lazy scheduler")
+#endif
     .def("is_thread_bind_core_configured", &RuntimeConf::IsThreadBindCoreConfigured,
          "Check whether thread_bind_core configured.")
     .def("set_thread_bind_core_configured", &RuntimeConf::SetThreadBindCoreConfigured,

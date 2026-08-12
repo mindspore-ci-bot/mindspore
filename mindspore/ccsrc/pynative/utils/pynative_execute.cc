@@ -15,7 +15,12 @@
  */
 
 #include "include/pynative/utils/pynative_execute.h"
+#ifdef ENABLE_LAZY_SCHEDULER
 #include "pynative/lazy_scheduler_replay.h"
+#include "include/pynative/utils/pyboost/pyboost_utils.h"
+#include "include/runtime/pipeline/task/run_graph_task.h"
+#include "include/runtime/utils/runtime_conf/runtime_conf.h"
+#endif
 #include "include/pynative/utils/pynative_utils.h"
 #include "pynative/backward/hook/function_py.h"
 #include "pynative/forward/pyboost/auto_grad_register.h"
@@ -31,9 +36,9 @@
 #include "include/pynative/utils/runtime/lazy_fusion.h"
 #include "tools/profiler/profiler.h"
 #include "tools/profiler/profiling.h"
-#include "pynative/utils/runtime/lazy_scheduler_cost_registry.h"
-#include "runtime/pipeline/dispatch_opt_queue.h"
-#include "runtime/pipeline/frontend_dispatch_opt_queue.h"
+#ifdef ENABLE_LAZY_SCHEDULER
+#include "include/pynative/utils/runtime/lazy_scheduler_cost_registry.h"
+#endif
 #include "ir/cell.h"
 #include "include/utils/python_utils.h"
 #include "include/pynative/utils/pyboost/kernel_mod_cache.h"
@@ -43,17 +48,23 @@
 #include "include/utils/pynative/variable.h"
 #include "include/pynative/forward/pyboost/fallback.h"
 #include "pybind_api/pynative/pynative_api.h"
-#include "include/runtime/utils/runtime_conf/runtime_conf.h"
+#ifdef ENABLE_LAZY_SCHEDULER
 #include "pynative/mint_lazy_scheduler.h"
+#endif
 
 namespace mindspore::pynative {
 std::shared_ptr<PyNativeExecutor> PyNativeExecutor::executor_ = nullptr;
 ForwardExecutorPtr PyNativeExecutor::forward_executor_ = nullptr;
 GradExecutorPtr PyNativeExecutor::grad_executor_ = nullptr;
+#ifdef ENABLE_LAZY_SCHEDULER
 std::shared_ptr<MintLazyScheduler> PyNativeExecutor::lazy_scheduler_ = nullptr;
+#endif
 std::mutex PyNativeExecutor::instance_lock_;
+#ifdef ENABLE_LAZY_SCHEDULER
 std::recursive_mutex PyNativeExecutor::lazy_scheduler_lock_;
+#endif
 namespace {
+#ifdef ENABLE_LAZY_SCHEDULER
 bool LazySchedulerReplayVerboseEnabled() {
   auto runtime_conf = runtime::RuntimeConf::GetInstance();
   return runtime_conf != nullptr && runtime_conf->pynative_lazy_scheduler_verbose();
@@ -72,6 +83,22 @@ std::string GetReplayOpName(const session::BackendOpRunInfoPtr &op_run_info) {
   }
   return op_run_info->base_op_run_info.op_name.empty() ? "Unknown" : op_run_info->base_op_run_info.op_name;
 }
+
+void MarkLazySchedulerGraphCaptureUnsupported(void *context) {
+  auto *replay_handle = static_cast<LazySchedulerReplayHandle *>(context);
+  if (replay_handle != nullptr) {
+    replay_handle->MarkUnsupported("compiled graph execution is not represented in LazyScheduler replay");
+  }
+}
+
+std::pair<runtime::RunGraphTask::LazySchedulerCaptureObserver, void *> MakeLazySchedulerGraphCaptureObserver(
+  const std::shared_ptr<LazySchedulerReplayHandle> &handle) {
+  if (handle == nullptr) {
+    return {nullptr, nullptr};
+  }
+  return {&MarkLazySchedulerGraphCaptureUnsupported, static_cast<void *>(handle.get())};
+}
+#endif
 
 template <typename T, typename... Args>
 T PyNativeExecutorTry(const std::function<T(const Args &...)> &method, const Args &...args) {
@@ -102,14 +129,6 @@ void SetCallbackForInputTensor(const std::vector<ValuePtr> &input_values) {
     }
   }
 }
-
-py::object WrapOutput(const ValuePtr &value) {
-  if (PyGILState_Check() == 0) {
-    py::gil_scoped_acquire acquire;
-    return py::reinterpret_steal<py::object>(tensor::Wrap(value));
-  }
-  return py::reinterpret_steal<py::object>(tensor::Wrap(value));
-}
 }  // namespace
 
 void PyNativeExecutor::StoreAsyncStatus(const PyboostOpRunInfoPtr &op_run_info) const {
@@ -137,6 +156,7 @@ py::object PyNativeExecutor::RunOpStub(const py::args &args) const {
   FrontendOpRunInfoPtr op_run_info = forward_executor()->GenerateOpRunInfo(args, true);
   runtime::ProfilerRecorder profiler(runtime::ProfilerModule::kPynative, runtime::ProfilerEvent::kRunOp,
                                      op_run_info->base_op_run_info.op_name, false, true);
+
   if (CheckHasFallback(op_run_info)) {
     auto op_call =
       std::make_shared<OpCall>(op_run_info->base_op_run_info.op_name,
@@ -145,24 +165,31 @@ py::object PyNativeExecutor::RunOpStub(const py::args &args) const {
   }
 
   SetCallbackForInputTensor(op_run_info->op_grad_info->input_value);
+
   StoreAsyncStatus(op_run_info);
+#ifdef ENABLE_LAZY_SCHEDULER
   FlushLazyPendingAll();
+#endif
   forward_executor()->WaitForwardTask();
+  // RunOp sync
   PyNativeExecutorTry(forward_executor()->RunOpS, op_run_info);
-  return WrapOutput(op_run_info->real_out);
+  return py::reinterpret_steal<py::object>(tensor::Wrap(op_run_info->real_out));
 }
 
 py::object PyNativeExecutor::RunSliceOpStub(const std::vector<ValuePtr> &input_values,
                                             const std::vector<SliceOpInfoPtr> &slice_op_infos) const {
   runtime::ProfilerStageRecorder recorder(runtime::ProfilerStage::kRunOp);
+
+#ifdef ENABLE_LAZY_SCHEDULER
   FlushLazyPendingAll();
+#endif
   forward_executor()->Init();
   auto stream_id = CurrentStream::id();
   SetCallbackForInputTensor(input_values);
   auto requires_grad = GradState::Get().RequiresGrad();
   forward_executor()->WaitForwardTask();
   auto ret = forward_executor()->RunSliceOpFrontend(input_values, slice_op_infos, requires_grad, nullptr, stream_id);
-  return WrapOutput(ret);
+  return py::reinterpret_steal<py::object>(tensor::Wrap(ret));
 }
 
 void PyNativeExecutor::SetCreationType(const py::object &obj, autograd::CreationType creation_type) {
@@ -179,13 +206,20 @@ void PyNativeExecutor::SetCreationType(const py::object &obj, autograd::Creation
 }
 
 py::object PyNativeExecutor::RealRunOp(const py::args &args) const {
+#ifdef ENABLE_LAZY_SCHEDULER
   FlushLazyPendingAll();
+#endif
   FrontendOpRunInfoPtr op_run_info = forward_executor()->GenerateOpRunInfo(args);
   StoreAsyncStatus(op_run_info);
   PyNativeExecutorTry(forward_executor()->RunOpS, op_run_info);
-  return WrapOutput(op_run_info->real_out);
+  if (PyGILState_Check() == 0) {
+    py::gil_scoped_acquire acquire;
+    return py::reinterpret_steal<py::object>(tensor::Wrap(op_run_info->real_out));
+  }
+  return py::reinterpret_steal<py::object>(tensor::Wrap(op_run_info->real_out));
 }
 
+#ifdef ENABLE_LAZY_SCHEDULER
 bool PyNativeExecutor::RegisterLazySchedulerOpCost(const std::string &op_name,
                                                    const std::vector<ShapeVector> &input_shapes,
                                                    const std::vector<std::string> &input_dtypes, double cpu_us,
@@ -205,7 +239,7 @@ void PyNativeExecutor::MintApiScopeExit() const {
   --mint_api_scope_depth_;
 }
 
-bool PyNativeExecutor::IsInMintApiScope() const { return mint_api_scope_depth_ > 0; }
+bool PyNativeExecutor::IsInMintApiScope() { return mint_api_scope_depth_ > 0; }
 
 bool PyNativeExecutor::IsLazySchedulerInScope() const { return lazy_scheduler_scope_depth_ > 0; }
 
@@ -230,12 +264,14 @@ std::shared_ptr<LazySchedulerReplayHandle> PyNativeExecutor::CreateLazyScheduler
 }
 
 bool PyNativeExecutor::IsCurrentThreadLazySchedulerReplayCapturing() {
-  if (!IsLazySchedulerReplayCaptureActive()) {
-    return false;
-  }
-  return lazy_scheduler_replay_handle_ != nullptr ||
-         (!lazy_scheduler_replay_op_scope_stack_.empty() &&
-          lazy_scheduler_replay_op_scope_stack_.back().replay_handle != nullptr);
+  const bool has_capture_provenance =
+    lazy_scheduler_replay_handle_ != nullptr || (!lazy_scheduler_replay_op_scope_stack_.empty() &&
+                                                 lazy_scheduler_replay_op_scope_stack_.back().replay_handle != nullptr);
+  // Keep the process-global check behind the thread-local provenance gate.
+  // Ordinary feature-enabled eager tasks avoid an atomic load, while a
+  // ClearRes/fork invalidation still prevents stale thread-local state from
+  // being treated as an active capture.
+  return has_capture_provenance && IsLazySchedulerReplayCaptureActive();
 }
 
 std::shared_ptr<LazySchedulerReplayHandle> PyNativeExecutor::GetCurrentLazySchedulerReplayHandle() {
@@ -258,11 +294,18 @@ LazySchedulerReplayThreadContextGuard::LazySchedulerReplayThreadContextGuard(
   }
   previous_handle_ = PyNativeExecutor::lazy_scheduler_replay_handle_;
   PyNativeExecutor::lazy_scheduler_replay_handle_ = handle;
+  const auto observer = MakeLazySchedulerGraphCaptureObserver(handle);
+  const auto previous_observer =
+    runtime::RunGraphTask::ExchangeLazySchedulerCaptureObserver(observer.first, observer.second);
+  previous_graph_capture_observer_ = previous_observer.first;
+  previous_graph_capture_context_ = previous_observer.second;
   active_ = true;
 }
 
 LazySchedulerReplayThreadContextGuard::~LazySchedulerReplayThreadContextGuard() {
   if (active_) {
+    (void)runtime::RunGraphTask::ExchangeLazySchedulerCaptureObserver(previous_graph_capture_observer_,
+                                                                      previous_graph_capture_context_);
     PyNativeExecutor::lazy_scheduler_replay_handle_ = previous_handle_;
   }
 }
@@ -290,6 +333,8 @@ void PyNativeExecutor::SetLazySchedulerReplayHandle(const std::shared_ptr<LazySc
     lazy_scheduler_replay_capture_active_.store(global_capture_handle_ != nullptr, std::memory_order_release);
   }
   lazy_scheduler_replay_handle_ = handle;
+  const auto observer = MakeLazySchedulerGraphCaptureObserver(handle);
+  (void)runtime::RunGraphTask::ExchangeLazySchedulerCaptureObserver(observer.first, observer.second);
   if (handle == nullptr) {
     lazy_scheduler_replay_op_scope_stack_.clear();
   }
@@ -298,9 +343,7 @@ void PyNativeExecutor::SetLazySchedulerReplayHandle(const std::shared_ptr<LazySc
   }
 }
 
-bool PyNativeExecutor::IsLazySchedulerReplayCapturing() const {
-  return IsCurrentThreadLazySchedulerReplayCapturing();
-}
+bool PyNativeExecutor::IsLazySchedulerReplayCapturing() const { return IsCurrentThreadLazySchedulerReplayCapturing(); }
 
 bool PyNativeExecutor::IsLazySchedulerReplayGradientCapture() const {
   const auto capture_handle = GetCurrentLazySchedulerReplayHandle();
@@ -344,25 +387,38 @@ void PyNativeExecutor::EnterLazySchedulerReplayOp(const PyboostOpRunInfoPtr &op_
   }
 }
 
-void PyNativeExecutor::ExitLazySchedulerReplayOp() const {
+void PyNativeExecutor::ExitLazySchedulerReplayOp() const noexcept {
   if (lazy_scheduler_replay_op_scope_stack_.empty()) {
     return;
   }
   const auto state = lazy_scheduler_replay_op_scope_stack_.back();
   lazy_scheduler_replay_op_scope_stack_.pop_back();
-  if (state.replay_handle != nullptr && state.op_run_info != nullptr) {
-    state.replay_handle->FinalizePyBoostCapture(state.op_run_info);
-  }
-  if (LazySchedulerReplayVerboseEnabled() && state.op_run_info != nullptr) {
-    MS_LOG(INFO) << "[LazySchedulerReplay] exit op scope"
-                 << ", op=" << GetReplayOpName(state.op_run_info)
-                 << ", remaining_stack_depth=" << lazy_scheduler_replay_op_scope_stack_.size();
+  try {
+    if (state.replay_handle != nullptr && state.op_run_info != nullptr) {
+      state.replay_handle->FinalizePyBoostCapture(state.op_run_info);
+    }
+    if (LazySchedulerReplayVerboseEnabled() && state.op_run_info != nullptr) {
+      MS_LOG(INFO) << "[LazySchedulerReplay] exit op scope"
+                   << ", op=" << GetReplayOpName(state.op_run_info)
+                   << ", remaining_stack_depth=" << lazy_scheduler_replay_op_scope_stack_.size();
+    }
+  } catch (...) {
+    // This function is called by a scope-guard destructor. Never let capture
+    // bookkeeping terminate the frontend worker during stack unwinding; make
+    // the partial plan unusable and let FinishCapture report a normal failure.
+    if (state.replay_handle != nullptr) {
+      try {
+        state.replay_handle->MarkUnsupported("failed to finalize a captured PyBoost operator");
+      } catch (...) {
+        // The original finalization failure already makes this capture unusable.
+      }
+    }
   }
 }
 
 void PyNativeExecutor::MaybeCaptureLazySchedulerReplayBackendTask(
   const std::shared_ptr<runtime::PyBoostDeviceTask> &task) const {
-  if (!IsLazySchedulerReplayCaptureActive() || task == nullptr) {
+  if (!IsCurrentThreadLazySchedulerReplayCapturing() || task == nullptr) {
     return;
   }
   if (!lazy_scheduler_replay_op_scope_stack_.empty()) {
@@ -378,7 +434,6 @@ void PyNativeExecutor::MaybeCaptureLazySchedulerReplayBackendTask(
                    << ", backend_replay_supported=" << dispatch_meta.backend_replay_supported
                    << ", has_side_effect=" << dispatch_meta.has_side_effect
                    << ", has_inplace_or_view=" << dispatch_meta.has_inplace_or_view
-                   << ", has_unknown_risk=" << dispatch_meta.has_unknown_risk
                    << ", read_resources=" << dispatch_meta.read_resources.size()
                    << ", write_resources=" << dispatch_meta.write_resources.size();
     }
@@ -395,7 +450,6 @@ void PyNativeExecutor::MaybeCaptureLazySchedulerReplayBackendTask(
                  << ", captured=" << captured << ", backend_replay_supported=" << dispatch_meta.backend_replay_supported
                  << ", has_side_effect=" << dispatch_meta.has_side_effect
                  << ", has_inplace_or_view=" << dispatch_meta.has_inplace_or_view
-                 << ", has_unknown_risk=" << dispatch_meta.has_unknown_risk
                  << ", read_resources=" << dispatch_meta.read_resources.size()
                  << ", write_resources=" << dispatch_meta.write_resources.size();
   }
@@ -403,7 +457,7 @@ void PyNativeExecutor::MaybeCaptureLazySchedulerReplayBackendTask(
 
 void PyNativeExecutor::MaybeCaptureLazySchedulerReplayBackendTask(
   const std::shared_ptr<runtime::DeviceOpRunTask> &task) const {
-  if (!IsLazySchedulerReplayCaptureActive() || task == nullptr || task->context() == nullptr ||
+  if (!IsCurrentThreadLazySchedulerReplayCapturing() || task == nullptr || task->context() == nullptr ||
       task->context()->op_run_info() == nullptr) {
     return;
   }
@@ -418,24 +472,6 @@ void PyNativeExecutor::MaybeCaptureLazySchedulerReplayBackendTask(
                  << ", op=" << GetReplayOpName(op_run_info) << ", captured=" << captured
                  << ", is_infer=" << op_run_info->is_infer;
   }
-}
-
-void PyNativeExecutor::RecordLazySchedulerReplayDispatch(const std::shared_ptr<runtime::AsyncTask> &task) const {
-  if (lazy_scheduler_replay_handle_ == nullptr) {
-    return;
-  }
-  lazy_scheduler_replay_handle_->RecordDispatch(task);
-}
-
-void PyNativeExecutor::MarkLazySchedulerBackendReplayUnsupported(const std::string &reason) const {
-  auto replay_handle = lazy_scheduler_replay_handle_;
-  if (replay_handle == nullptr && !lazy_scheduler_replay_op_scope_stack_.empty()) {
-    replay_handle = lazy_scheduler_replay_op_scope_stack_.back().replay_handle;
-  }
-  if (replay_handle == nullptr) {
-    return;
-  }
-  replay_handle->MarkBackendUnsupported(reason);
 }
 
 void PyNativeExecutor::MarkLazySchedulerReplayUnsupported(const std::string &reason) const {
@@ -512,6 +548,10 @@ bool PyNativeExecutor::TryEnqueueLazyTask(const std::shared_ptr<runtime::AsyncTa
   if (!IsLazySchedulerInScope() || task == nullptr) {
     return false;
   }
+  static const bool need_sync = runtime::OpExecutor::NeedSync();
+  if (need_sync && !runtime::OpExecutor::GetInstance().async_for_graph()) {
+    return false;
+  }
   std::shared_ptr<MintLazyScheduler> scheduler;
   {
     std::lock_guard<std::recursive_mutex> lock(lazy_scheduler_lock_);
@@ -537,6 +577,7 @@ void PyNativeExecutor::FlushLazyPendingAll() const {
   }
   scheduler->FlushAll();
 }
+#endif
 
 py::object PyNativeExecutor::CallConstantFolding(const py::args &args) const {
   return forward_executor()->infer_operation()->CallConstantFolding(args);
@@ -561,6 +602,8 @@ void PyNativeExecutor::set_kernel_build_server_dir(const py::object &kernel_buil
 }
 
 void PyNativeExecutor::ClearRes() const {
+#ifdef ENABLE_LAZY_SCHEDULER
+  lazy_scheduler_replay_generation_.fetch_add(1, std::memory_order_acq_rel);
   try {
     FlushLazyPendingAll();
   } catch (...) {
@@ -568,7 +611,11 @@ void PyNativeExecutor::ClearRes() const {
       lazy_scheduler_->Reset(std::current_exception());
     }
   }
+#endif
   runtime::Pipeline::Get().WaitAll();
+#ifdef ENABLE_LAZY_SCHEDULER
+  kernel::pyboost::PyBoostUtils::ClearMintInferCache();
+#endif
   // Clear forward tasks before clear op graphs cache.
   pynative::OpCompiler::GetInstance().ClearAllCache();
   kernel::KernelModCache::GetInstance().ClearAllCache();
@@ -588,9 +635,11 @@ void PyNativeExecutor::ClearRes() const {
   if (grad_executor_ != nullptr) {
     grad_executor_->ClearRes();
   }
+#ifdef ENABLE_LAZY_SCHEDULER
   if (lazy_scheduler_ != nullptr) {
     lazy_scheduler_->Reset();
   }
+  (void)runtime::RunGraphTask::ExchangeLazySchedulerCaptureObserver(nullptr, nullptr);
   lazy_scheduler_replay_handle_ = nullptr;
   {
     std::lock_guard<std::mutex> lock(global_capture_handle_mutex_);
@@ -600,8 +649,8 @@ void PyNativeExecutor::ClearRes() const {
   lazy_scheduler_replay_op_scope_stack_.clear();
   lazy_scheduler_scope_depth_ = 0;
   mint_api_scope_depth_ = 0;
-  current_pyboost_mint_api_ = false;
   stub::StubNode::SetPreWaitFlushCallbackEnabled(false);
+#endif
   ad::ClearDFunctor();
   pipeline::ReclaimOptimizer();
   MS_LOG(DEBUG) << "Clear all res";
@@ -615,35 +664,25 @@ void PyNativeExecutor::Init() {
   grad_executor_->Init();
   forward_executor_->set_grad_executor(grad_executor_);
   forward_executor_->RefreshForwardCallback();
+#ifdef ENABLE_LAZY_SCHEDULER
   lazy_scheduler_ = std::make_shared<MintLazyScheduler>();
+  (void)runtime::RunGraphTask::ExchangeLazySchedulerCaptureObserver(nullptr, nullptr);
   lazy_scheduler_scope_depth_ = 0;
   mint_api_scope_depth_ = 0;
-  current_pyboost_mint_api_ = false;
   lazy_scheduler_replay_capture_active_.store(false, std::memory_order_release);
   stub::StubNode::SetPreWaitFlushCallbackEnabled(false);
   lazy_scheduler_replay_op_scope_stack_.clear();
   stub::StubNode::SetPreWaitFlushCallback([]() { PyNativeExecutor::GetInstance()->FlushLazyPendingAll(); });
+#endif
   runtime::ProfilerAnalyzer::GetInstance().SetThreadIdToName(std::this_thread::get_id(), "Python");
   LazyFusionInit();
-  auto ms_context = MsContext::GetInstance();
-  if (ms_context != nullptr && ms_context->get_param<std::string>(MS_CTX_DEVICE_TARGET) == kAscendDevice) {
-    auto &pipeline = runtime::Pipeline::Get();
-    if (dynamic_cast<runtime::FrontendDispatchOptQueue *>(pipeline.frontend_stage().get()) == nullptr) {
-      pipeline.UpdateFrontendStage(std::make_unique<runtime::FrontendDispatchOptQueue>(
-        "frontend_queue", runtime::kThreadWaitLevel::kLevelFrontend));
-      MS_LOG(INFO) << "PyNative frontend dispatch stage is replaced by FrontendDispatchOptQueue.";
-    }
-    if (dynamic_cast<runtime::DispatchOptQueue *>(pipeline.backend_stage().get()) == nullptr) {
-      pipeline.UpdateBackendStage(
-        std::make_unique<runtime::DispatchOptQueue>("backend_queue", runtime::kThreadWaitLevel::kLevelBackend));
-      MS_LOG(INFO) << "PyNative backend dispatch stage is replaced by DispatchOptQueue.";
-    }
-  }
   OpsAutoGradImplRegister();
 }
 
 void PyNativeExecutor::Sync() const {
+#ifdef ENABLE_LAZY_SCHEDULER
   FlushLazyPendingAll();
+#endif
   PyNativeExecutorTry(forward_executor()->SyncData, true);
 }
 
@@ -668,14 +707,18 @@ py::object PyNativeExecutor::CheckAlreadyRun(const prim::GradOperationPtr &grad,
 void PyNativeExecutor::NewGraph(const py::object &obj, const py::args &args) const {
   runtime::ProfilerRecorder profiler(runtime::ProfilerModule::kPynative, runtime::ProfilerEvent::kPyNativeNewGraph,
                                      runtime::ProfilerRecorder::kNoName, false);
+#ifdef ENABLE_LAZY_SCHEDULER
   FlushLazyPendingAll();
+#endif
   PyNativeExecutorTry(grad_executor()->InitGraph, obj, args);
 }
 
 void PyNativeExecutor::EndGraph(const py::object &obj, const py::object &out, const py::args &args) const {
   runtime::ProfilerRecorder profiler(runtime::ProfilerModule::kPynative, runtime::ProfilerEvent::kPyNativeEndGraph,
                                      runtime::ProfilerRecorder::kNoName, false);
+#ifdef ENABLE_LAZY_SCHEDULER
   FlushLazyPendingAll();
+#endif
   PyNativeExecutorTry(grad_executor()->LinkGraph, obj, out, args);
 }
 
@@ -701,6 +744,7 @@ void PyNativeExecutor::SetMixedPrecisionType(const MixedPrecisionType mix_type, 
 }
 
 void PyNativeExecutor::WorkerJoin() {
+#ifdef ENABLE_LAZY_SCHEDULER
   try {
     FlushLazyPendingAll();
   } catch (...) {
@@ -708,6 +752,7 @@ void PyNativeExecutor::WorkerJoin() {
       lazy_scheduler_->Reset(std::current_exception());
     }
   }
+#endif
   GilReleaseWithCheck release_gil;
   runtime::Pipeline::Get().frontend_stage()->WorkerJoin();
   runtime::Pipeline::Get().stress_detect()->WorkerJoin();
@@ -736,6 +781,7 @@ py::object PyNativeExecutor::GetDynamicInput(const py::object &actual_input) con
 
 void PyNativeExecutor::ParentBeforeFork() {
   MS_LOG(DEBUG) << "PyNativeExecutor prepare before fork.";
+#ifdef ENABLE_LAZY_SCHEDULER
   try {
     FlushLazyPendingAll();
   } catch (...) {
@@ -743,15 +789,19 @@ void PyNativeExecutor::ParentBeforeFork() {
       lazy_scheduler_->Reset(std::current_exception());
     }
   }
+#endif
   runtime::Pipeline::Get().ParentBeforeFork();
   MS_LOG(DEBUG) << "PyNativeExecutor prepare before fork done.";
 }
 
 void PyNativeExecutor::ChildAfterFork() {
   MS_LOG(DEBUG) << "PyNativeExecutor reinitialize after fork.";
+#ifdef ENABLE_LAZY_SCHEDULER
+  lazy_scheduler_replay_generation_.fetch_add(1, std::memory_order_acq_rel);
   if (lazy_scheduler_ != nullptr) {
     lazy_scheduler_->Reset();
   }
+  (void)runtime::RunGraphTask::ExchangeLazySchedulerCaptureObserver(nullptr, nullptr);
   lazy_scheduler_replay_handle_ = nullptr;
   {
     std::lock_guard<std::mutex> lock(global_capture_handle_mutex_);
@@ -761,10 +811,13 @@ void PyNativeExecutor::ChildAfterFork() {
   lazy_scheduler_replay_op_scope_stack_.clear();
   lazy_scheduler_scope_depth_ = 0;
   mint_api_scope_depth_ = 0;
-  current_pyboost_mint_api_ = false;
   stub::StubNode::SetPreWaitFlushCallbackEnabled(false);
+#endif
   MS_LOG(DEBUG) << "Clear OpCompiler Cache.";
   runtime::Pipeline::Get().ChildAfterFork();
+#ifdef ENABLE_LAZY_SCHEDULER
+  kernel::pyboost::PyBoostUtils::ClearMintInferCache();
+#endif
   pynative::OpCompiler::GetInstance().ClearAllCache();
   if (forward_executor_ != nullptr) {
     MS_LOG(DEBUG) << "Clear forward_executor_ resources.";
@@ -783,7 +836,9 @@ void PyNativeExecutor::ChildAfterFork() {
   }
   runtime::OpRunner::ChildAfterFork();
   OpsAutoGradImplRegister();
+#ifdef ENABLE_LAZY_SCHEDULER
   stub::StubNode::SetPreWaitFlushCallback([]() { PyNativeExecutor::GetInstance()->FlushLazyPendingAll(); });
+#endif
   MS_LOG(DEBUG) << "PyNativeExecutor reinitialize after fork done.";
 }
 
@@ -857,6 +912,7 @@ void RegPyNativeExecutor(const py::module *m) {
     .value("MULTI_OUTPUT", CreationType::kMultiOutput)
     .value("CUSTOM_BPROP", CreationType::kCustomBprop);
 
+#ifdef ENABLE_LAZY_SCHEDULER
   (void)py::class_<LazySchedulerReplayHandle, std::shared_ptr<LazySchedulerReplayHandle>>(*m,
                                                                                           "LazySchedulerReplayHandle_")
     .def("begin_capture", &LazySchedulerReplayHandle::BeginCapture, py::arg("static_args") = py::tuple(),
@@ -871,9 +927,10 @@ void RegPyNativeExecutor(const py::module *m) {
          "check whether explicit replay requires a backend-only queue")
     .def("last_invalid_reason", &LazySchedulerReplayHandle::LastInvalidReason, "get the last replay invalid reason")
     .def("timing_stats", &LazySchedulerReplayHandle::TimingStats, py::arg("log_summary") = false,
-         "return accumulated DyGE planning and guard-validation timings")
+         "return accumulated LazyScheduler planning and guard-validation timings")
     .def("reset_timing_stats", &LazySchedulerReplayHandle::ResetTimingStats,
-         "reset accumulated DyGE planning and guard-validation timings");
+         "reset accumulated LazyScheduler planning and guard-validation timings");
+#endif
 
   (void)py::class_<PyNativeExecutor, std::shared_ptr<PyNativeExecutor>>(*m, "PyNativeExecutor_")
     .def_static("get_instance", &PyNativeExecutor::GetInstance, "PyNativeExecutor get_instance.")
@@ -906,11 +963,14 @@ void RegPyNativeExecutor(const py::module *m) {
     .def("set_is_run_recompute", &PyNativeExecutor::SetIsRunRecompute, "set grad is in recompile status.")
     .def("real_run_op", &PyNativeExecutor::RealRunOp, "run op synchronously")
     .def("run_op_async", &PyNativeExecutor::RunOpStub, "run op asynchronously")
+#ifdef ENABLE_LAZY_SCHEDULER
     .def("create_lazy_scheduler_replay_handle", &PyNativeExecutor::CreateLazySchedulerReplayHandle,
          "create an explicit lazy-scheduler replay handle")
     .def("record_lazy_scheduler_python_shape_guard", &PyNativeExecutor::RecordLazySchedulerPythonShapeGuard,
          py::arg("tensor"), py::arg("dim"), py::arg("expected"),
          "record a Python-observed tensor extent while capturing a replay plan")
+    .def("mark_lazy_scheduler_replay_unsupported", &PyNativeExecutor::MarkLazySchedulerReplayUnsupported,
+         py::arg("reason"), "mark the current explicit lazy-scheduler capture as unsupported")
     .def("register_lazy_scheduler_op_cost", &PyNativeExecutor::RegisterLazySchedulerOpCost,
          "register lazy scheduler op cost by op_name + input_shape + input_dtype")
     .def("clear_lazy_scheduler_op_costs", &PyNativeExecutor::ClearLazySchedulerOpCosts,
@@ -921,6 +981,7 @@ void RegPyNativeExecutor(const py::module *m) {
          "enter lazy scheduler scope")
     .def("lazy_scheduler_scope_exit", &PyNativeExecutor::LazySchedulerScopeExit, py::arg("scope_key") = py::str(""),
          "exit lazy scheduler scope")
+#endif
     .def("set_async_for_graph", &PyNativeExecutor::SetAsyncForGraph, py::arg("flag") = py::bool_(false),
          "Executor set async flag.")
     .def("constant_folding", &PyNativeExecutor::CallConstantFolding, "Call Constant Folding Primitive")

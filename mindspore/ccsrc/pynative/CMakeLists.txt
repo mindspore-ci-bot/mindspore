@@ -13,6 +13,14 @@ file(GLOB _PYNATIVE_SRC_LIST RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
         "parallel/*.cc"
         "*.cc"
 )
+
+if(NOT ENABLE_LAZY_SCHEDULER)
+    list(REMOVE_ITEM _PYNATIVE_SRC_LIST
+        "lazy_scheduler_replay.cc"
+        "lazy_scheduler_symbolic_shape.cc"
+        "mint_lazy_scheduler.cc"
+        "mint_lazy_scheduler_reorder_strategy.cc")
+endif()
 set_property(SOURCE ${_PYNATIVE_SRC_LIST} PROPERTY COMPILE_DEFINITIONS SUBMODULE_ID=mindspore::SubModuleId::SM_PYNATIVE)
 
 if("${ENABLE_HIDDEN}" STREQUAL "OFF" AND NOT MSVC)

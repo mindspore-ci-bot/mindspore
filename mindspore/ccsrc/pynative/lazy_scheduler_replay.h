@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef MINDSPORE_MINDSPORE_CCSRC_PYNATIVE_LAZY_SCHEDULER_REPLAY_H_
-#define MINDSPORE_MINDSPORE_CCSRC_PYNATIVE_LAZY_SCHEDULER_REPLAY_H_
+#ifndef MINDSPORE_CCSRC_PYNATIVE_LAZY_SCHEDULER_REPLAY_H_
+#define MINDSPORE_CCSRC_PYNATIVE_LAZY_SCHEDULER_REPLAY_H_
 
 #include <atomic>
 #include <memory>
@@ -65,9 +65,7 @@ class PYNATIVE_EXPORT LazySchedulerReplayHandle : public std::enable_shared_from
                           const std::shared_ptr<runtime::PyBoostDeviceTask> &task);
   bool CaptureBackendTask(const std::shared_ptr<runtime::DeviceOpRunTask> &task);
   void FinalizePyBoostCapture(const PyboostOpRunInfoPtr &op_run_info);
-  void RecordDispatch(const std::shared_ptr<runtime::AsyncTask> &task);
   void RecordPythonShapeGuard(const tensor::TensorPtr &tensor, int64_t dim, int64_t expected);
-  void MarkBackendUnsupported(const std::string &reason);
   void MarkUnsupported(const std::string &reason);
 
  private:
@@ -143,6 +141,7 @@ class PYNATIVE_EXPORT LazySchedulerReplayHandle : public std::enable_shared_from
     uint64_t identity_output_resource_id{0};
     bool device_identity_bridge{false};
     bool backend_shape_specializable{false};
+    bool requires_exact_input_shapes{false};
     bool backend_capture_failed{false};
     bool capture_finalized{false};
     // A failed Python shape guard triggers eager replanning. If a replay
@@ -174,8 +173,8 @@ class PYNATIVE_EXPORT LazySchedulerReplayHandle : public std::enable_shared_from
     uint64_t static_guard_calls{0};
     uint64_t symbolic_guard_ns{0};
     uint64_t symbolic_guard_calls{0};
-    // Paper-aligned proxy: one guard at the beginning of each maximal
-    // contiguous run of entries selected for Device-stage replay.
+    // One guard at the beginning of each maximal contiguous run of entries
+    // selected for Device-stage replay.
     uint64_t device_region_guard_ns{0};
     uint64_t device_region_guard_calls{0};
     uint64_t replay_calls{0};
@@ -195,6 +194,14 @@ class PYNATIVE_EXPORT LazySchedulerReplayHandle : public std::enable_shared_from
     size_t output_index{SIZE_MAX};
   };
 
+  struct ReplayRootTensorGuard {
+    uint64_t resource_id{0};
+    std::string dtype{};
+    device::DeviceType device_type{device::DeviceType::kUnknown};
+    uint32_t device_id{0};
+    bool has_concrete_device{false};
+  };
+
   using ReplayTensorBindings = std::unordered_map<uint64_t, tensor::TensorPtr>;
 
   bool EnsureOwnerThread();
@@ -210,11 +217,12 @@ class PYNATIVE_EXPORT LazySchedulerReplayHandle : public std::enable_shared_from
   bool BuildDeviceBindingPlans();
   void BuildReplayStageCache(const std::vector<runtime::ReplayTaskStage> &stages);
   void OptimizeDeviceBindingPlans();
-  bool ValidateDeviceRegionGuard(const DeviceRegionGuard &region,
-                                 const ReplayTensorBindings &runtime_tensors);
+  bool ValidateDeviceRegionGuard(const DeviceRegionGuard &region, const ReplayTensorBindings &runtime_tensors);
   bool ReplayCapturedQueue();
   void CaptureStorageAliases();
   bool IsReplayRootResource(uint64_t resource_id) const;
+  void BuildReplayRootTensorGuards();
+  bool ValidateReplayRootTensorGuards();
   void BuildPythonShapeGuardPlan();
   void BuildLifetimePlan();
   ReplayRuntimeShapes BuildRuntimeShapes() const;
@@ -232,7 +240,7 @@ class PYNATIVE_EXPORT LazySchedulerReplayHandle : public std::enable_shared_from
   bool ValidatePythonShapeGuardsBeforeReplay(const ReplayRuntimeShapes &runtime_shapes,
                                              SymbolicEvaluationCache *evaluation_cache);
   bool ValidatePythonShapeGuards(const ReplayQueueEntry &entry, const ReplayRuntimeShapes &runtime_shapes);
-  bool InputDtypesMatch(const ReplayQueueEntry &entry, const ReplayTensorBindings &runtime_tensors) const;
+  bool InputMetadataMatches(const ReplayQueueEntry &entry, const ReplayTensorBindings &runtime_tensors) const;
   bool DeviceOutputsAvailable(const ReplayQueueEntry &entry) const;
   bool RebindDeviceOutputs(const ReplayQueueEntry &entry) const;
   runtime::ReplayTaskStage SelectReplayStage(const ReplayQueueEntry &entry, const ReplayRuntimeShapes &runtime_shapes,
@@ -248,6 +256,8 @@ class PYNATIVE_EXPORT LazySchedulerReplayHandle : public std::enable_shared_from
   bool HasFrontendReplayEntries() const;
   bool HasBackendReplayEntries() const;
   bool AnyReplayTierAvailable() const;
+  bool ExecutorGenerationMatches() const;
+  void DiscardIncompletePyBoostBackendCapture(ReplayQueueEntry &entry);
   void RefreshLastInvalidReason();
 
   State state_{State::kIdle};
@@ -294,9 +304,12 @@ class PYNATIVE_EXPORT LazySchedulerReplayHandle : public std::enable_shared_from
   std::unordered_map<uint64_t, std::vector<PythonShapeGuard>> python_shape_guards_by_resource_{};
   std::vector<PythonShapeGuard> python_root_shape_guards_{};
   std::vector<PythonShapePrecheck> python_shape_prechecks_{};
+  std::vector<ReplayRootTensorGuard> replay_root_tensor_guards_{};
+  uint64_t executor_generation_{0};
   device::DeviceType captured_device_target_{device::DeviceType::kUnknown};
   std::thread::id owner_thread_{};
   bool requires_backend_replay_{false};
+  bool replay_observable_mutation_dispatched_{false};
   std::string frontend_unavailable_reason_{};
   std::string backend_unavailable_reason_{};
   std::string last_invalid_reason_{};
@@ -305,4 +318,4 @@ class PYNATIVE_EXPORT LazySchedulerReplayHandle : public std::enable_shared_from
 };
 }  // namespace mindspore::pynative
 
-#endif  // MINDSPORE_MINDSPORE_CCSRC_PYNATIVE_LAZY_SCHEDULER_REPLAY_H_
+#endif  // MINDSPORE_CCSRC_PYNATIVE_LAZY_SCHEDULER_REPLAY_H_

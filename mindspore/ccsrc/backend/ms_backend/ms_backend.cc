@@ -88,6 +88,9 @@ void MSBackend::ProcessBeforeRunActor(const GraphCompilerInfo &graph_compiler_in
 
 void MSBackend::RunGraphByActors(BackendGraphId graph_id, const GraphCompilerInfo &graph_compiler_info,
                                  const VectorRef &args, VectorRef *outputs) {
+#ifdef ENABLE_LAZY_SCHEDULER
+  runtime::RunGraphTask::NotifyLazySchedulerGraphExecution();
+#endif
   MS_LOG(INFO) << "Status record: begin run actor: " << graph_id;
   MS_EXCEPTION_IF_NULL(graph_compiler_);
   auto graphs = graph_compiler_info.graphs_;

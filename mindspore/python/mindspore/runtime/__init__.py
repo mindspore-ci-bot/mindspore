@@ -18,7 +18,6 @@ The runtime interface.
 """
 
 from mindspore.runtime.executor import launch_blocking, dispatch_threads_num, set_cpu_affinity,\
-                                    dispatch_optimization,\
                                     lazy_scheduler,\
                                     register_lazy_scheduler_op_cost, register_lazy_scheduler_op_costs, \
                                     clear_lazy_scheduler_op_costs, \
@@ -37,7 +36,7 @@ from .executor import launch_blocking
 
 
 __all__ = [
-    "launch_blocking", "dispatch_threads_num", "set_cpu_affinity", "dispatch_optimization", "lazy_scheduler",
+    "launch_blocking", "dispatch_threads_num", "set_cpu_affinity", "lazy_scheduler",
     "register_lazy_scheduler_op_cost", "register_lazy_scheduler_op_costs", "clear_lazy_scheduler_op_costs",
     "set_kernel_launch_group", "set_kernel_launch_capture",
     "Stream", "communication_stream", "synchronize", "set_cur_stream", "current_stream", "default_stream", "StreamCtx",

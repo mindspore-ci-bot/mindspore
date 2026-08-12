@@ -17,16 +17,21 @@
 #ifndef MINDSPORE_CCSRC_PIPELINE_PYNATIVE_PYNATIVE_EXECUTE_H_
 #define MINDSPORE_CCSRC_PIPELINE_PYNATIVE_PYNATIVE_EXECUTE_H_
 
+#ifdef ENABLE_LAZY_SCHEDULER
 #include <atomic>
+#include <cstdint>
 #include <functional>
+#endif
 #include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 #include "pynative/forward/op_graph/forward.h"
 #include "pynative/backward/grad.h"
+#ifdef ENABLE_LAZY_SCHEDULER
 #include "mindapi/base/shape_vector.h"
 #include "include/pynative/utils/runtime/task/device_task.h"
+#endif
 
 #include "pybind11/pybind11.h"
 #include "include/frontend/operator/composite/grad_operation.h"
@@ -37,7 +42,9 @@
 namespace mindspore::pynative {
 namespace py = pybind11;
 
+#ifdef ENABLE_LAZY_SCHEDULER
 class LazySchedulerReplayThreadContextGuard;
+#endif
 
 class PYNATIVE_EXPORT PyNativeExecutor : public std::enable_shared_from_this<PyNativeExecutor> {
  public:
@@ -67,18 +74,22 @@ class PYNATIVE_EXPORT PyNativeExecutor : public std::enable_shared_from_this<PyN
   // Generate stub tensor and dispatch async task.
   py::object RunOpStub(const py::args &args) const;
   py::object RealRunOp(const py::args &args) const;
+#ifdef ENABLE_LAZY_SCHEDULER
   bool RegisterLazySchedulerOpCost(const std::string &op_name, const std::vector<ShapeVector> &input_shapes,
                                    const std::vector<std::string> &input_dtypes, double cpu_us, double npu_us) const;
   void ClearLazySchedulerOpCosts() const;
   void MintApiScopeEnter() const;
   void MintApiScopeExit() const;
-  bool IsInMintApiScope() const;
+  static bool IsInMintApiScope();
   bool NeedPrepareLazySchedulerNode() const;
   void PrepareLazySchedulerNode(const PyboostOpRunInfoPtr &op_run_info) const;
   std::shared_ptr<class LazySchedulerReplayHandle> CreateLazySchedulerReplayHandle() const;
   void SetLazySchedulerReplayHandle(const std::shared_ptr<class LazySchedulerReplayHandle> &handle) const;
   static bool IsLazySchedulerReplayCaptureActive() {
     return lazy_scheduler_replay_capture_active_.load(std::memory_order_acquire);
+  }
+  static uint64_t LazySchedulerReplayGeneration() {
+    return lazy_scheduler_replay_generation_.load(std::memory_order_acquire);
   }
   static bool IsCurrentThreadLazySchedulerReplayCapturing();
   static std::shared_ptr<class LazySchedulerReplayHandle> GetCurrentLazySchedulerReplayHandle();
@@ -89,18 +100,15 @@ class PYNATIVE_EXPORT PyNativeExecutor : public std::enable_shared_from_this<PyN
                                            const std::function<void(const PyboostOpRunInfoPtr &)> &run_func,
                                            const std::function<void()> &set_exception_func) const;
   void EnterLazySchedulerReplayOp(const PyboostOpRunInfoPtr &op_run_info) const;
-  void ExitLazySchedulerReplayOp() const;
+  void ExitLazySchedulerReplayOp() const noexcept;
   void MaybeCaptureLazySchedulerReplayBackendTask(const std::shared_ptr<runtime::PyBoostDeviceTask> &task) const;
   void MaybeCaptureLazySchedulerReplayBackendTask(const std::shared_ptr<runtime::DeviceOpRunTask> &task) const;
-  void RecordLazySchedulerReplayDispatch(const std::shared_ptr<runtime::AsyncTask> &task) const;
-  void MarkLazySchedulerBackendReplayUnsupported(const std::string &reason) const;
   void MarkLazySchedulerReplayUnsupported(const std::string &reason) const;
   void LazySchedulerScopeEnter(const std::string &scope_key = "") const;
   void LazySchedulerScopeExit(const std::string &scope_key = "") const;
   static bool IsLazySchedulerScopeActive() { return lazy_scheduler_scope_depth_ > 0; }
   bool TryEnqueueLazyTask(const std::shared_ptr<runtime::AsyncTask> &task) const;
-  static void SetCurrentPyBoostMintApi(bool is_mint_api) { current_pyboost_mint_api_ = is_mint_api; }
-  static bool IsCurrentPyBoostMintApi() { return current_pyboost_mint_api_; }
+#endif
   void SetAsyncForGraph(bool flag) const;
   py::object CallConstantFolding(const py::args &args) const;
   bool grad_flag() const;
@@ -136,7 +144,9 @@ class PYNATIVE_EXPORT PyNativeExecutor : public std::enable_shared_from_this<PyN
                             const std::vector<SliceOpInfoPtr> &slice_op_infos) const;
   void SetCreationType(const py::object &obj, autograd::CreationType creation_type);
   void QueueBackwardFinalCallback(const py::object &callback) const;
+#ifdef ENABLE_LAZY_SCHEDULER
   void FlushLazyPendingAll() const;
+#endif
   void PushSavedTensorHook(const py::function &pack_hook, const py::function &unpack_hook);
   void PopSavedTensorHook();
   std::optional<std::string> DisableSavedTensorHook(const string &error_msg, bool is_error_on_outer_hook);
@@ -147,15 +157,19 @@ class PYNATIVE_EXPORT PyNativeExecutor : public std::enable_shared_from_this<PyN
   int64_t CurrentAutoDiffEngineId();
 
  private:
+#ifdef ENABLE_LAZY_SCHEDULER
   friend class LazySchedulerReplayThreadContextGuard;
+#endif
   PyNativeExecutor() = default;
+#ifdef ENABLE_LAZY_SCHEDULER
   bool IsLazySchedulerInScope() const;
+#endif
   static std::shared_ptr<PyNativeExecutor> executor_;
   static std::mutex instance_lock_;
+#ifdef ENABLE_LAZY_SCHEDULER
   static std::recursive_mutex lazy_scheduler_lock_;
   inline static thread_local size_t lazy_scheduler_scope_depth_{0};
   inline static thread_local size_t mint_api_scope_depth_{0};
-  inline static thread_local bool current_pyboost_mint_api_{false};
   inline static thread_local std::shared_ptr<class LazySchedulerReplayHandle> lazy_scheduler_replay_handle_{nullptr};
   // Process-global ownership marker used only to serialize captures and provide
   // a cheap active-capture gate. Worker access to the handle itself is
@@ -163,16 +177,23 @@ class PYNATIVE_EXPORT PyNativeExecutor : public std::enable_shared_from_this<PyN
   inline static std::shared_ptr<class LazySchedulerReplayHandle> global_capture_handle_{nullptr};
   inline static std::mutex global_capture_handle_mutex_;
   inline static std::atomic<bool> lazy_scheduler_replay_capture_active_{false};
+  // ClearRes and fork reinitialization invalidate closures that retain
+  // compiler-cache entries, device contexts, or executor-owned descriptors.
+  inline static std::atomic<uint64_t> lazy_scheduler_replay_generation_{1};
   struct LazySchedulerReplayOpScopeState {
     PyboostOpRunInfoPtr op_run_info{nullptr};
     std::shared_ptr<class LazySchedulerReplayHandle> replay_handle{nullptr};
   };
   inline static thread_local std::vector<LazySchedulerReplayOpScopeState> lazy_scheduler_replay_op_scope_stack_{};
+#endif
   static ForwardExecutorPtr forward_executor_;
   static GradExecutorPtr grad_executor_;
+#ifdef ENABLE_LAZY_SCHEDULER
   static std::shared_ptr<class MintLazyScheduler> lazy_scheduler_;
+#endif
 };
 
+#ifdef ENABLE_LAZY_SCHEDULER
 // Propagates capture provenance across the existing asynchronous PyNative
 // pipeline without exposing a process-global capture handle to unrelated
 // threads. A task stores the current handle when it is dispatched and
@@ -186,7 +207,10 @@ class PYNATIVE_EXPORT LazySchedulerReplayThreadContextGuard {
 
  private:
   std::shared_ptr<class LazySchedulerReplayHandle> previous_handle_{nullptr};
+  void (*previous_graph_capture_observer_)(void *){nullptr};
+  void *previous_graph_capture_context_{nullptr};
   bool active_{false};
 };
+#endif
 }  // namespace mindspore::pynative
 #endif  // MINDSPORE_CCSRC_PIPELINE_PYNATIVE_PYNATIVE_EXECUTE_H_

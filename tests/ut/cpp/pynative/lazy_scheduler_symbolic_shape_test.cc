@@ -25,7 +25,11 @@
 namespace mindspore::pynative {
 namespace {
 ReplayTensorMetadata Tensor(uint64_t id, ShapeVector shape) {
-  return ReplayTensorMetadata{id, std::move(shape), "Float32"};
+  ReplayTensorMetadata metadata;
+  metadata.resource_id = id;
+  metadata.shape = std::move(shape);
+  metadata.dtype = "Float32";
+  return metadata;
 }
 }  // namespace
 
@@ -39,6 +43,7 @@ TEST(LazySchedulerSymbolicShape, MatMulGuard) {
   ASSERT_TRUE(SymbolicShapeAnalyzer::IsPrecise(symbolic));
   EXPECT_TRUE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {2, 3}}, {2, {3, 4}}}));
   EXPECT_FALSE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {5, 3}}, {2, {3, 4}}}));
+  EXPECT_FALSE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {2, 5}}, {2, {5, 4}}}));
 }
 
 /// Feature: LazyScheduler symbolic-shape dataflow.
@@ -98,6 +103,18 @@ TEST(LazySchedulerSymbolicShape, BroadcastGuard) {
 }
 
 /// Feature: LazyScheduler symbolic-shape functions.
+/// Description: Concat requires equal input extents outside its concatenation axis.
+/// Expectation: A non-axis mismatch cannot reach a cached Device task even when the captured output expression fits.
+TEST(LazySchedulerSymbolicShape, ConcatGuardsNonAxisExtents) {
+  SymbolicShapeAnalyzer analyzer;
+  const auto output = Tensor(3, {6, 3});
+  const auto symbolic = analyzer.Analyze("Concat", {Tensor(1, {2, 3}), Tensor(2, {4, 3})}, {output});
+  ASSERT_TRUE(SymbolicShapeAnalyzer::IsPrecise(symbolic));
+  EXPECT_TRUE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {2, 3}}, {2, {4, 3}}}));
+  EXPECT_FALSE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {2, 3}}, {2, {4, 5}}}));
+}
+
+/// Feature: LazyScheduler symbolic-shape functions.
 /// Description: Split outputs propagate untouched extents and guard partitioned extents.
 /// Expectation: The captured partition validates, while a changed partitioned source extent falls back.
 TEST(LazySchedulerSymbolicShape, SplitGuard) {
@@ -134,6 +151,30 @@ TEST(LazySchedulerSymbolicShape, SliceViewUsesSliceTransfer) {
   EXPECT_FALSE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {2, 9, 4}}}));
 }
 
+/// Feature: LazyScheduler reshape symbolic-shape safety.
+/// Description: A reshape transfer can map every output extent while leaving an input extent otherwise unused.
+/// Expectation: Changing the ignored extent invalidates the captured element-count identity.
+TEST(LazySchedulerSymbolicShape, ReshapeGuardsIgnoredInputExtents) {
+  SymbolicShapeAnalyzer analyzer;
+  const auto output = Tensor(2, {2, 3});
+  const auto symbolic = analyzer.Analyze("Reshape", {Tensor(1, {2, 3, 1})}, {output});
+  ASSERT_TRUE(SymbolicShapeAnalyzer::IsPrecise(symbolic));
+  EXPECT_TRUE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {2, 3, 1}}}));
+  EXPECT_FALSE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {2, 3, 2}}}));
+}
+
+/// Feature: LazyScheduler view symbolic-shape safety.
+/// Description: DiagonalView is a view operator, but it does not have reshape semantics.
+/// Expectation: Static replay uses exact-shape specialization instead of a generic reshape transfer.
+TEST(LazySchedulerSymbolicShape, GenericViewDoesNotUseReshapeTransfer) {
+  SymbolicShapeAnalyzer analyzer;
+  const auto output = Tensor(2, {3});
+  const auto symbolic = analyzer.Analyze("DiagonalView", {Tensor(1, {3, 4})}, {output}, true);
+  ASSERT_TRUE(SymbolicShapeAnalyzer::IsPrecise(symbolic));
+  EXPECT_TRUE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {3, 4}}}));
+  EXPECT_FALSE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {3, 2}}}));
+}
+
 /// Feature: LazyScheduler replay resource lifetime.
 /// Description: A reusable stub can release a completed intermediate value.
 /// Expectation: The intermediate is destroyed while the replay descriptor remains reusable.
@@ -152,8 +193,8 @@ TEST(LazySchedulerSymbolicShape, ReusableStubReleasesIntermediateValue) {
 /// Description: The only overflowing signed division is evaluated by a shape guard.
 /// Expectation: Evaluation fails conservatively instead of invoking undefined behavior.
 TEST(LazySchedulerSymbolicShape, FloorDivOverflowIsRejected) {
-  const auto expression = SymbolicDim::FloorDiv(SymbolicDim::Constant(std::numeric_limits<int64_t>::min()),
-                                                SymbolicDim::Constant(-1));
+  const auto expression =
+    SymbolicDim::FloorDiv(SymbolicDim::Constant(std::numeric_limits<int64_t>::min()), SymbolicDim::Constant(-1));
   EXPECT_FALSE(expression.Evaluate({}).has_value());
 }
 }  // namespace mindspore::pynative

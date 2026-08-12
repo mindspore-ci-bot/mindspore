@@ -21,8 +21,16 @@ import numpy as np
 import pytest
 
 import mindspore as ms
-from mindspore import Tensor, mint, ops
+from mindspore import Tensor, _lazy_scheduler_state, mint, ops
+from mindspore._c_expression import pyboost_detach
+from mindspore.common.api import _pynative_executor
 from tests.mark_utils import arg_mark
+
+
+pytestmark = pytest.mark.skipif(
+    not _lazy_scheduler_state.is_lazy_scheduler_available(),
+    reason="requires MindSpore built with ENABLE_LAZY_SCHEDULER=ON",
+)
 
 
 @arg_mark(plat_marks=['platform_ascend'],
@@ -295,6 +303,64 @@ def test_lazy_scheduler_legacy_backend_consumes_compact_device_output():
           level_mark='level0',
           card_mark='onecard',
           essential_mark='essential')
+def test_lazy_scheduler_legacy_static_backend_replans_changed_input_shape():
+    """
+    Feature: LazyScheduler legacy static backend replay guards.
+    Description: A closure-owned ReduceMean input changes only along its reduced dimension.
+    Expectation: The static compiled task is rejected and eagerly replanned even though its output shape is unchanged.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE, jit_config={"jit_level": "O0"})
+    ms.set_device("Ascend", 0)
+    closure_input = Tensor(np.arange(64, dtype=np.float32).reshape(2, 32)).to("Ascend")
+
+    def workload():
+        return closure_input.mean(-1, keep_dims=True)
+
+    scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
+    captured = scheduler.capture(workload)
+    assert np.array_equal(captured.asnumpy(), np.arange(64, dtype=np.float32).reshape(2, 32).mean(-1, keepdims=True))
+
+    changed = np.arange(32, dtype=np.float32).reshape(2, 16)
+    closure_input.assign_value(Tensor(changed).to("Ascend"))
+    replayed = scheduler.replay()
+    assert np.array_equal(replayed.asnumpy(), changed.mean(-1, keepdims=True))
+    stats = scheduler.timing_stats()
+    assert stats["fallback_calls"] == 1
+    assert stats["replanning_calls"] == 1
+
+
+@arg_mark(plat_marks=['platform_ascend'],
+          level_mark='level0',
+          card_mark='onecard',
+          essential_mark='essential')
+def test_lazy_scheduler_scalar_output_uses_frontend_for_changed_input_shape():
+    """
+    Feature: LazyScheduler scalar-output Device guards and Frontend fallback.
+    Description: A closure-owned reduction input changes shape while its output remains scalar.
+    Expectation: Replay rejects the capture-shaped Device descriptor and rebuilds it without Python replanning.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE, jit_config={"jit_level": "O0"})
+    ms.set_device("Ascend", 0)
+    closure_input = Tensor(np.arange(8, dtype=np.float32).reshape(2, 4)).to("Ascend")
+
+    scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
+    captured = scheduler.capture(lambda: mint.sum(closure_input))
+    assert np.array_equal(captured.asnumpy(), np.array(28.0, np.float32))
+
+    changed = (np.arange(12, dtype=np.float32) + 10.0).reshape(3, 4)
+    closure_input.assign_value(Tensor(changed).to("Ascend"))
+    replayed = scheduler.replay()
+    assert replayed is captured
+    assert np.array_equal(replayed.asnumpy(), np.array(changed.sum(), np.float32))
+    stats = scheduler.timing_stats()
+    assert stats["fallback_calls"] == 0
+    assert stats["replanning_calls"] == 0
+
+
+@arg_mark(plat_marks=['platform_ascend'],
+          level_mark='level0',
+          card_mark='onecard',
+          essential_mark='essential')
 def test_lazy_scheduler_nested_offset_views_keep_storage_metadata():
     """
     Feature: LazyScheduler mixed Frontend and Device replay.
@@ -496,7 +562,7 @@ def test_lazy_scheduler_inplace_copy_preserves_full_slice_base():
           essential_mark='essential')
 def test_lazy_scheduler_overhead_stats_and_cache_miss_replanning():
     """
-    Feature: DyGE overhead accounting and explicit replay plan cache.
+    Feature: LazyScheduler overhead accounting and explicit replay plan cache.
     Description: Replays hit the cached plan; clearing the cache triggers eager recapture and replanning.
     Expectation: Timings and hit/miss counters are populated and both plans produce correct results.
     """
@@ -604,6 +670,255 @@ def test_lazy_scheduler_unsupported_capture_restores_uncaptured_state():
     replayed = scheduler.replay()
     assert replayed is captured
     assert np.array_equal(replayed.asnumpy(), np.arange(8, dtype=np.float32) + 2.0)
+
+
+@arg_mark(plat_marks=['platform_ascend'],
+          level_mark='level0',
+          card_mark='onecard',
+          essential_mark='essential')
+def test_lazy_scheduler_rejects_unrecorded_frontend_task():
+    """
+    Feature: LazyScheduler explicit capture completeness.
+    Description: Detach, raw storage copy, and compiled graphs enqueue work with no replay representation.
+    Expectation: Capture rejects each incomplete queue instead of replaying capture-time state.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE, jit_config={"jit_level": "O0"})
+    ms.set_device("Ascend", 0)
+    x = Tensor(np.arange(8, dtype=np.float32)).to("Ascend")
+    scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
+
+    def workload(value):
+        return mint.add(pyboost_detach(value), 1.0)
+
+    with pytest.raises(RuntimeError, match="passthrough frontend tasks are not represented"):
+        scheduler.capture(workload, x)
+
+    storage_target = Tensor(np.zeros(8, dtype=np.float32)).to("Ascend")
+
+    def storage_workload(value):
+        storage_target.untyped_storage().copy_(value.untyped_storage())
+        return mint.add(storage_target, 1.0)
+
+    with pytest.raises(RuntimeError, match="storage copy frontend tasks are not represented"):
+        scheduler.capture(storage_workload, x)
+
+    @ms.jit
+    def graph_stage(value):
+        return value * 2.0
+
+    assert np.array_equal(graph_stage(x).asnumpy(), np.arange(8, dtype=np.float32) * 2.0)
+    with pytest.raises(RuntimeError, match="compiled graph execution is not represented"):
+        scheduler.capture(lambda value: mint.add(graph_stage(value), 1.0), x)
+
+    captured = scheduler.capture(lambda value: mint.mul(value, 2.0), x)
+    replayed = scheduler.replay()
+    assert replayed is captured
+    assert np.array_equal(replayed.asnumpy(), np.arange(8, dtype=np.float32) * 2.0)
+
+
+@arg_mark(plat_marks=['platform_ascend'],
+          level_mark='level0',
+          card_mark='onecard',
+          essential_mark='essential')
+def test_lazy_scheduler_rejects_python_generator_state_capture():
+    """
+    Feature: LazyScheduler explicit capture and random-generator state.
+    Description: mint.rand advances its Python Generator before submitting the random operator.
+    Expectation: Strict capture rejects a plan that would reuse the capture-time random offset.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE, jit_config={"jit_level": "O0"})
+    ms.set_device("Ascend", 0)
+    scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
+
+    with pytest.raises(RuntimeError, match="Generator state advancement cannot be replayed"):
+        scheduler.capture(lambda: mint.rand(8))
+
+    x = Tensor(np.arange(8, dtype=np.float32)).to("Ascend")
+    with pytest.raises(RuntimeError, match="Generator state advancement cannot be replayed"):
+        scheduler.capture(lambda value: mint.nn.functional.dropout(value, p=0.5, training=True), x)
+
+    for p, training in ((0.0, True), (0.5, False)):
+        scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
+        captured = scheduler.capture(
+            lambda value: mint.add(mint.nn.functional.dropout(value, p=p, training=training), 1.0), x
+        )
+        replayed = scheduler.replay()
+        assert replayed is captured
+        assert np.array_equal(replayed.asnumpy(), np.arange(8, dtype=np.float32) + 1.0)
+
+    scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
+    captured = scheduler.capture(lambda value: mint.add(value, 1.0), x)
+    replayed = scheduler.replay()
+    assert replayed is captured
+    assert np.array_equal(replayed.asnumpy(), np.arange(8, dtype=np.float32) + 1.0)
+
+
+@arg_mark(plat_marks=['platform_ascend'],
+          level_mark='level0',
+          card_mark='onecard',
+          essential_mark='essential')
+def test_lazy_scheduler_rejects_python_tensor_value_control_flow():
+    """
+    Feature: LazyScheduler explicit capture and Python Tensor value observation.
+    Description: A workload selects an operator by materializing a Tensor scalar with item().
+    Expectation: Capture rejects the data-dependent trace instead of replaying a stale branch.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE, jit_config={"jit_level": "O0"})
+    ms.set_device("Ascend", 0)
+    x = Tensor(np.array(1.0, np.float32)).to("Ascend")
+    observers = ((lambda value: value.item(), "item"),
+                 (lambda value: value.asnumpy().item(), "asnumpy"),
+                 (lambda value: len(value.stride()), "stride"),
+                 (lambda value: len(repr(value)), "__repr__"),
+                 (lambda value: value.data_ptr(), "data_ptr"))
+    for observer, operation in observers:
+        scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
+
+        def workload(value):
+            if observer(value) > 0:
+                return mint.add(value, 1.0)
+            return mint.mul(value, 2.0)
+
+        with pytest.raises(RuntimeError, match=rf"Tensor\.{operation} value observation cannot be replayed"):
+            scheduler.capture(workload, x)
+
+    scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
+    captured = scheduler.capture(lambda value: mint.add(value, 2.0), x)
+    replayed = scheduler.replay()
+    assert replayed is captured
+    assert np.array_equal(replayed.asnumpy(), np.array(3.0, np.float32))
+
+
+@arg_mark(plat_marks=['platform_ascend'],
+          level_mark='level0',
+          card_mark='onecard',
+          essential_mark='essential')
+def test_lazy_scheduler_replay_guards_layout_changes():
+    """
+    Feature: LazyScheduler Device replay layout guards.
+    Description: Inputs change between contiguous and transposed storage, including a changed-shape closure input.
+    Expectation: Replay selects a compatible tier, preserves values, and does not require Python replanning.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE, jit_config={"jit_level": "O0"})
+    ms.set_device("Ascend", 0)
+    x = Tensor(np.arange(6, dtype=np.float32).reshape(2, 3)).to("Ascend")
+    scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
+    captured = scheduler.capture(lambda value: mint.add(value, 1.0), x)
+    assert np.array_equal(captured.asnumpy(), np.arange(6, dtype=np.float32).reshape(2, 3) + 1.0)
+
+    transposed = ops.transpose(
+        Tensor(np.arange(6, dtype=np.float32).reshape(3, 2)).to("Ascend"), (1, 0)
+    )
+    transposed_expected = transposed.asnumpy().copy() + 1.0
+    assert not transposed.is_contiguous()
+    x.assign_value(transposed)
+    assert not x.is_contiguous()
+    replayed = scheduler.replay()
+    assert replayed is captured
+    assert np.array_equal(replayed.asnumpy(), transposed_expected)
+    assert scheduler.timing_stats()["fallback_calls"] == 0
+
+    contiguous = Tensor(np.full((2, 3), 7.0, np.float32)).to("Ascend")
+    x.assign_value(contiguous)
+    replayed = scheduler.replay()
+    assert replayed is captured
+    assert np.array_equal(replayed.asnumpy(), np.full((2, 3), 8.0, np.float32))
+    assert scheduler.timing_stats()["fallback_calls"] == 0
+
+    closure_input = Tensor(np.arange(6, dtype=np.float32).reshape(2, 3)).to("Ascend")
+    closure_scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
+    closure_output = closure_scheduler.capture(lambda: mint.add(closure_input, 1.0))
+    changed_shape_view = ops.transpose(
+        Tensor(np.arange(8, dtype=np.float32).reshape(2, 4)).to("Ascend"), (1, 0)
+    )
+    changed_shape_expected = changed_shape_view.asnumpy().copy() + 1.0
+    assert not changed_shape_view.is_contiguous()
+    closure_input.assign_value(changed_shape_view)
+    assert not closure_input.is_contiguous()
+    replayed = closure_scheduler.replay()
+    assert replayed is closure_output
+    assert np.array_equal(replayed.asnumpy(), changed_shape_expected)
+    assert closure_scheduler.timing_stats()["fallback_calls"] == 0
+
+
+@arg_mark(plat_marks=['platform_ascend'],
+          level_mark='level0',
+          card_mark='onecard',
+          essential_mark='essential')
+def test_lazy_scheduler_replans_changed_closure_tensor_dtype():
+    """
+    Feature: LazyScheduler replay-root guards.
+    Description: Python control flow selects an operation from the dtype of a closure-owned Tensor.
+    Expectation: Changing that Tensor's dtype invalidates the trace before dispatch and eagerly replans the branch.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE, jit_config={"jit_level": "O0"})
+    ms.set_device("Ascend", 0)
+    closure_input = Tensor(np.arange(4, dtype=np.float32)).to("Ascend")
+
+    def workload():
+        if closure_input.dtype == ms.float32:
+            return mint.add(closure_input, 1.0)
+        return mint.mul(closure_input, 2.0)
+
+    scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
+    captured = scheduler.capture(workload)
+    assert np.array_equal(captured.asnumpy(), np.arange(4, dtype=np.float32) + 1.0)
+
+    closure_input.assign_value(Tensor(np.arange(4, dtype=np.float16)).to("Ascend"))
+    replayed = scheduler.replay()
+    assert np.array_equal(replayed.asnumpy(), np.arange(4, dtype=np.float16) * 2.0)
+    stats = scheduler.timing_stats()
+    assert stats["fallback_calls"] == 1
+    assert stats["replanning_calls"] == 1
+
+
+@arg_mark(plat_marks=['platform_ascend'],
+          level_mark='level0',
+          card_mark='onecard',
+          essential_mark='essential')
+def test_lazy_scheduler_rejects_non_tensor_output_leaves():
+    """
+    Feature: LazyScheduler output publication.
+    Description: A captured workload returns a Tensor together with a Python scalar.
+    Expectation: Capture rejects the scalar instead of returning its stale capture-time value on replay.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE, jit_config={"jit_level": "O0"})
+    ms.set_device("Ascend", 0)
+    x = Tensor(np.arange(8, dtype=np.float32)).to("Ascend")
+    scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
+
+    with pytest.raises(RuntimeError, match="only supports Tensor leaves"):
+        scheduler.capture(lambda value: (mint.add(value, 1.0), 1), x)
+
+    captured = scheduler.capture(lambda value: mint.mul(value, 2.0), x)
+    replayed = scheduler.replay()
+    assert replayed is captured
+    assert np.array_equal(replayed.asnumpy(), np.arange(8, dtype=np.float32) * 2.0)
+
+
+@arg_mark(plat_marks=['platform_ascend'],
+          level_mark='level0',
+          card_mark='onecard',
+          essential_mark='essential')
+def test_lazy_scheduler_replans_after_executor_resource_reset():
+    """
+    Feature: LazyScheduler replay-plan lifetime.
+    Description: PyNative executor resources and compiler caches are cleared after capture.
+    Expectation: The stale queue is not reused and replay installs a freshly captured plan.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE, jit_config={"jit_level": "O0"})
+    ms.set_device("Ascend", 0)
+    x = Tensor(np.arange(8, dtype=np.float32)).to("Ascend")
+
+    scheduler = ms.runtime.lazy_scheduler(window_size=4, verbose=False)
+    scheduler.capture(lambda value: mint.add(value, 3.0), x)
+    _pynative_executor.clear_res()
+
+    replayed = scheduler.replay()
+    assert np.array_equal(replayed.asnumpy(), np.arange(8, dtype=np.float32) + 3.0)
+    stats = scheduler.timing_stats()
+    assert stats["fallback_calls"] == 1
+    assert stats["replanning_calls"] == 1
 
 
 @arg_mark(plat_marks=['platform_ascend'],

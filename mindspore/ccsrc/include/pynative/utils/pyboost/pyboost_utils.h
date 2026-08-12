@@ -18,18 +18,24 @@
 #define MINDSPORE_MINDSPORE_CCSRC_KERNEL_PYBOOST_PYBOOST_UTILS_H_
 
 #include <memory>
+#ifdef ENABLE_LAZY_SCHEDULER
 #include <functional>
 #include <optional>
+#endif
 #include <string>
 #include <utility>
 #include <vector>
 #include <set>
 #include <tuple>
 #include "utils/convert_utils.h"
+#ifdef ENABLE_LAZY_SCHEDULER
 #include <type_traits>
 #include "include/utils/tensor_future.h"
+#endif
 #include "include/pynative/utils/runtime/op_executor.h"
+#ifdef ENABLE_LAZY_SCHEDULER
 #include "include/pynative/utils/runtime/task/device_task.h"
+#endif
 #include "view/view_strides_calculator.h"
 #include "include/backend/common/device_address_utils.h"
 #include "include/utils/operator/primitive_utils.h"
@@ -46,10 +52,13 @@ namespace pyboost {
 using AbstractConverter = pynative::AbstractConverter;
 using AddressInfoPair = std::pair<std::vector<kernel::KernelTensor *>, std::vector<kernel::KernelTensorPtr>>;
 using Tensor = tensor::Tensor;
+#ifdef ENABLE_LAZY_SCHEDULER
 class OpRunner;
+#endif
 
 class PYBOOST_API PyBoostUtils {
  public:
+#ifdef ENABLE_LAZY_SCHEDULER
   struct CompactReplayTaskFactoryState {
     std::function<void()> factory{nullptr};
     std::vector<std::shared_ptr<runtime::PyBoostDeviceTask>> recorded_tasks{};
@@ -120,15 +129,20 @@ class PYBOOST_API PyBoostUtils {
    private:
     bool active_{false};
   };
+#endif
 
   static AbstractBasePtr InferByOpDef(const PrimitivePtr &prim, const std::vector<AbstractBasePtr> &input_abs);
-  static bool EnableMintInferCache();
+#ifdef ENABLE_LAZY_SCHEDULER
+  static bool IsMintInferCacheEnabled();
   static bool TryGetInferCache(const PrimitivePtr &prim, const std::vector<AbstractBasePtr> &input_abs,
                                AbstractBasePtr *output_abs);
   static void UpdateInferCache(const PrimitivePtr &prim, const std::vector<AbstractBasePtr> &input_abs,
                                const AbstractBasePtr &output_abs);
+  static void ClearMintInferCache();
+#endif
 
   static void DispatchRun(const std::shared_ptr<runtime::PyBoostDeviceTask> &task);
+#ifdef ENABLE_LAZY_SCHEDULER
   static bool NeedBuildDispatchMeta();
   static bool IsReplayCaptureActive();
   static bool NeedCompactReplayTask(const runtime::PyBoostDeviceTask::PyBoostDispatchMeta &dispatch_meta);
@@ -225,6 +239,7 @@ class PYBOOST_API PyBoostUtils {
     (CollectDispatchInputValues(&input_values, args), ...);
     return BuildDispatchMeta(prim, input_values, outputs, device_context, set_stream_id_func);
   }
+#endif
 
   static DeviceAddressPtr MakeContiguousDeviceAddress(const tensor::TensorPtr &input_tensor);
 
@@ -234,6 +249,7 @@ class PYBOOST_API PyBoostUtils {
                                                                            const std::string &op_name);
 
  private:
+#ifdef ENABLE_LAZY_SCHEDULER
   static void PrepareCustomReplayInputDescriptors(const device::DeviceContext *device_context, size_t stream_id,
                                                   const std::vector<ValuePtr> &input_values);
   static runtime::PyBoostDeviceTask::PyBoostDispatchMeta RebindReplayDispatchMeta(
@@ -250,6 +266,7 @@ class PYBOOST_API PyBoostUtils {
                                                const ReplayDispatchContext &context,
                                                const runtime::PyBoostDeviceTask::PyBoostDispatchMeta &dispatch_meta);
   static void MaybeAttachCompactCustomReplayTask(const std::shared_ptr<runtime::PyBoostDeviceTask> &task);
+#endif
   // Create view output tensor
   static tensor::TensorPtr CreateOutputTensor(const DeviceContext *device_context, const tensor::TensorPtr &input,
                                               const TensorStorageInfoPtr &storage_info, const TypeId output_type);
@@ -553,6 +570,7 @@ class PYBOOST_API PyBoostUtils {
                                   device::DeviceType device_type, bool is_dynamic_shape,
                                   mindspore::HashSet<size_t> *input_to_attr_index);
 
+#ifdef ENABLE_LAZY_SCHEDULER
  private:
   static void PushReplayDispatchContext(ReplayDispatchContext context);
   static void PopReplayDispatchContext();
@@ -590,7 +608,7 @@ class PYBOOST_API PyBoostUtils {
   }
   template <typename T>
   static void CollectDispatchInputValues(std::vector<ValuePtr> *, const T &) {}
-  inline static uint32_t cur_stream_id_ = kDefaultStreamIndex;
+#endif
 };
 
 template <typename T>

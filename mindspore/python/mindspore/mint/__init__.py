@@ -2106,6 +2106,3 @@ __all__.extend(optim.__all__)
 __all__.extend(linalg.__all__)
 __all__.extend(special.__all__)
 __all__.extend(distributed.__all__)
-
-from mindspore.mint._api_scope import wrap_exported_callables as _wrap_exported_callables
-_wrap_exported_callables(globals(), __all__)
