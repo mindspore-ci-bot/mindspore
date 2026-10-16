@@ -65,6 +65,7 @@
 #include "plugin/ascend/res_manager/hal_manager/ascend_err_manager.h"
 #include "runtime/hardware_abstract/device_context/device_context.h"
 #include "runtime/hardware_abstract/device_context/device_context_manager.h"
+#include "utils/ms_exception.h"
 
 namespace mindspore {
 namespace device {
@@ -707,9 +708,9 @@ bool SyncStreamForCopy(const AscendResManager *const res_manager, size_t stream_
     MS_LOG(WARNING) << "Uce flag: " << UCEException::GetInstance().get_uce_flag()
                     << ", force stop flag: " << UCEException::GetInstance().get_force_stop_flag();
     if (UCEException::GetInstance().get_uce_flag()) {
-      MS_LOG(EXCEPTION) << "UCEError occurs when execute.";
+      MS_LOG(EXCEPTION) << UCEException::GetInstance().GetUceErrorMsg();
     } else if (UCEException::GetInstance().get_force_stop_flag()) {
-      MS_LOG(EXCEPTION) << "ForceStopError occurs when execute.";
+      MS_LOG(EXCEPTION) << UCEException::GetInstance().GetForceStopErrorMsg();
     }
     MS_LOG(EXCEPTION) << "Sync stream error!";
   }

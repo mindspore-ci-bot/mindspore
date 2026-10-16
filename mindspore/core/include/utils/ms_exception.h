@@ -163,6 +163,7 @@ class MS_CORE_API UCEException {
   bool get_hcce_flag() const { return uce_error_type_ == UCEError::kCommOpRetryFailError; }
   bool get_suspect_remote_flag() const { return uce_error_type_ == UCEError::kSuspectRemoteError; }
   void clear_uce_error() { uce_error_type_ = UCEError::kNoneError; }
+  bool get_hbm_multibit_flag() const { return uce_error_type_ == UCEError::kHbmMultBitEccError; }
 
   void set_reboot_node(bool flag) { is_reboot_node_ = flag; }
   bool is_reboot_node() const { return is_reboot_node_; }
@@ -204,11 +205,12 @@ class MS_CORE_API UCEException {
 
   void SetGraphPipelineCompiled(bool value) { is_graph_pipeline_compiled_ = value; }
 
-  const char *GetUceErrorMsg() const {
+  std::string GetUceErrorMsg() const {
     if (uce_error_type_ == UCEError::kDeviceMemError) {
-      return "UCEError error occurs when execute, error_code=507053";
+      return "UCE ERROR, UCEError error occurs when execute, error_code=507053";
     } else if (uce_error_type_ == UCEError::kHbmMultBitEccError) {
-      return "UCEError error occurs when execute, error_code=507054";
+      return "HBM MULTI BIT ECC, UCEError error occurs when execute, error_code=507054, time us="
+      + std::to_string(uce_occur_time_);
     } else if (uce_error_type_ == UCEError::kCommOpRetryFailError) {
       return "HCCEError error occurs when execute, error_code=507904";
     } else if (uce_error_type_ == UCEError::kSuspectRemoteError) {
@@ -220,7 +222,7 @@ class MS_CORE_API UCEException {
     }
   }
 
-  const char *GetForceStopErrorMsg() const { return "ForceStopError error occurs when execute"; }
+  std::string GetForceStopErrorMsg() const { return "FOECE STOP, ForceStopError error occurs when execute"; }
 
  private:
   UCEException() = default;
