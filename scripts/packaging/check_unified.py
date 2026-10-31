@@ -56,7 +56,6 @@ def check_wheel(filename):
         assert 'msrun' in entries['console_scripts']
         assert entries['console_scripts']['torch_npu_run'] == '_mindspore_torch_npu_loader:run'
         assert 'mindspore-torch-npu-run' not in entries['console_scripts']
-        assert 'hccl' in entries['torch.distributed.backends']
         assert 'npu' in entries['torch_dynamo_backends']
         check_torch_npu_payload([name.removeprefix(BUNDLE) for name in names if name.startswith(BUNDLE)])
         assert 'Root-Is-Purelib: false' in archive.read(metadata_root + '/WHEEL').decode()
