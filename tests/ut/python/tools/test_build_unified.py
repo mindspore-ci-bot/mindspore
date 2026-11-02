@@ -34,6 +34,7 @@ mkdir -p dist
 printf native-torch_npu > dist/torch_npu-test.whl
 ''')
         self.write('scripts/packaging/merge_whl.py', '''import os, pathlib, sys
+assert '' not in sys.argv[1:], 'Unexpected empty argument'
 with open(os.environ['TRACE'], 'a') as f:
     f.write('merge ' + ' '.join(sys.argv[1:]) + '\\n')
 assert pathlib.Path(sys.argv[-1]).read_text() == 'native-ms'
@@ -73,6 +74,18 @@ assert pathlib.Path(sys.argv[sys.argv.index('--module-wheel') + 1]).read_text() 
         result, trace = self.run_build('--prepare-only')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(trace, 'git submodule update --init --recursive -- third_party/torch_npu\n')
+
+    def test_empty_optional_arguments_reach_merge(self):
+        """Empty native/merge options must not abort under nounset or add empty arguments."""
+        native = self.root / 'third_party/torch_npu/ci/build.sh'
+        native.write_text(native.read_text() + '\n[[ $# == 1 && "$1" == --python=* ]] || exit 19\n')
+        for numpy_version in ('1.26.4', '2.0.0'):
+            with self.subTest(numpy_version=numpy_version):
+                self.write('numpy.py', f'__version__ = "{numpy_version}"\n')
+                result, trace = self.run_build()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('merge ', trace)
+                self.assertEqual('--require numpy<2' in trace, numpy_version.startswith('1.'))
 
     def test_failed_native_build_never_merges(self):
         for stage, code in (('ms', 17), ('torch_npu', 18)):

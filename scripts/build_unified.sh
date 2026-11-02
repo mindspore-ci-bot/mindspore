@@ -66,12 +66,13 @@ if [[ -n "${_GLIBCXX_USE_CXX11_ABI:-}" && "$_GLIBCXX_USE_CXX11_ABI" != "$torch_n
     exit 1
 fi
 if ! $device_selected; then
-    ms_args=(-e ascend "${ms_args[@]}")
+    # Bash < 4.4 treats empty arrays as unset under nounset; guard optional arguments.
+    ms_args=(-e ascend ${ms_args[@]+"${ms_args[@]}"})
     if ! $version_selected; then
-        ms_args=(-V 910b "${ms_args[@]}")
+        ms_args=(-V 910b ${ms_args[@]+"${ms_args[@]}"})
     fi
 fi
-bash build.sh "${ms_args[@]}"
+bash build.sh ${ms_args[@]+"${ms_args[@]}"}
 shopt -s nullglob
 ms_wheels=("$root"/output/*.whl)
 [[ ${#ms_wheels[@]} == 1 ]] || { echo 'Expected one native MindSpore wheel' >&2; exit 1; }
@@ -81,7 +82,7 @@ ms_wheels=("$root"/output/*.whl)
     if $clean; then
         "$python_command" setup.py clean
     fi
-    bash ci/build.sh "--python=$python_version" "${torch_npu_args[@]}"
+    bash ci/build.sh "--python=$python_version" ${torch_npu_args[@]+"${torch_npu_args[@]}"} || exit "$?"
 )
 torch_npu_wheels=("$root"/third_party/torch_npu/dist/*.whl)
 [[ ${#torch_npu_wheels[@]} == 1 ]] || { echo 'Expected one native torch_npu wheel; clear stale dist/ wheels and retry' >&2; exit 1; }
@@ -90,5 +91,5 @@ requirements=()
 if [[ $("$python_command" -c 'import numpy; print(numpy.__version__.split(".")[0])') == 1 ]]; then
     requirements+=(--require 'numpy<2')
 fi
-"$python_command" scripts/packaging/merge_whl.py "${requirements[@]}" \
+"$python_command" scripts/packaging/merge_whl.py ${requirements[@]+"${requirements[@]}"} \
     --module-wheel "${torch_npu_wheels[0]}" --output-dir "$root/output/unified" "${ms_wheels[0]}"
