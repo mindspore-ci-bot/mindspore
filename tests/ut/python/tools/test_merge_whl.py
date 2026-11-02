@@ -353,6 +353,35 @@ assert sys.meta_path == before
         bad = self.wheel('wrong module abi', torch_npu=True, native=True, tag='cp999')
         self.assertIn('Incompatible module', self.run_merge(self.wheel('second base'), module=bad, succeeds=False))
 
+    def test_official_manylinux_module_keeps_generic_linux_tag(self):
+        """Preserve MindSpore tags while retaining the official module's native payload."""
+        architecture = platform.machine()
+        base = self.wheel('linux base', platform_tag=f'linux_{architecture}')
+        module = self.wheel('official', torch_npu=True, native=True,
+                            platform_tag=f'manylinux_2_28_{architecture}.manylinux_2_34_{architecture}')
+        wheel = self.run_merge(base, module=module)
+        self.assertTrue(wheel.name.endswith(f'-linux_{architecture}.whl'))
+        with zipfile.ZipFile(wheel) as archive:
+            info = next(name for name in archive.namelist() if name.endswith('.dist-info/WHEEL'))
+            metadata = BytesParser().parsebytes(archive.read(info))
+            self.assertEqual(metadata.get_all('Tag'), [f'{PYTAG}-{PYTAG}-linux_{architecture}'])
+            self.assertIn('mindspore/_bundled/torch_npu/torch_npu/lib/libtorch_npu.so', archive.namelist())
+
+    def test_official_wheel_tag_mismatches_are_rejected(self):
+        """Do not admit a different architecture, Python ABI, libc, or manylinux baseline."""
+        architecture = platform.machine()
+        other_architecture = 'x86_64' if architecture == 'aarch64' else 'aarch64'
+        for index, (base_platform, module_platform, python_tag) in enumerate((
+                (f'linux_{architecture}', f'manylinux_2_28_{other_architecture}', PYTAG),
+                (f'linux_{architecture}', f'manylinux_2_28_{architecture}', 'cp999'),
+                (f'linux_{architecture}', f'musllinux_1_2_{architecture}', PYTAG),
+                (f'manylinux_2_17_{architecture}', f'manylinux_2_28_{architecture}', PYTAG))):
+            with self.subTest(platform=module_platform, python=python_tag):
+                base = self.wheel(f'base {index}', platform_tag=base_platform)
+                module = self.wheel(f'module {index}', torch_npu=True, native=True,
+                                    platform_tag=module_platform, tag=python_tag)
+                self.assertIn('Incompatible module', self.run_merge(base, module=module, succeeds=False))
+
     def test_rejects_conflicting_torch_npu_versions_and_native_files(self):
         first = self.wheel('first', torch_npu=True)
         message = self.run_merge(first, self.wheel('other version', torch_npu=True, torch_npu_version='2.14.0'),

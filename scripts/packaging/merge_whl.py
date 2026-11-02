@@ -314,6 +314,20 @@ def repack(base, inputs, output_dir, requirements):
     return destination
 
 
+def module_tags_match(base_tags, module_tags):
+    """Check matching Python ABI and architecture for generic Linux and manylinux inputs."""
+    if base_tags == module_tags:
+        return True
+    if len(base_tags) != 1:
+        return False
+    base = next(iter(base_tags))
+    if not base.platform.startswith('linux_'):
+        return False
+    platform_pattern = r'manylinux(?:[0-9]+|_[0-9]+_[0-9]+)_' + re.escape(base.platform[6:])
+    return any(tag.interpreter == base.interpreter and tag.abi == base.abi
+               and re.fullmatch(platform_pattern, tag.platform) for tag in module_tags)
+
+
 def merge(wheels, output_dir, module_wheel=None, requirements=()):
     """Merge compatible MindSpore wheels with a mandatory torch_npu provider."""
     with tempfile.TemporaryDirectory(prefix='merge-wheel-') as temporary:
@@ -332,7 +346,7 @@ def merge(wheels, output_dir, module_wheel=None, requirements=()):
             if len(candidates) != 1:
                 raise ValueError('Expected exactly one module wheel: ' + str(candidates))
             module = unpack(candidates[0], work / 'module')
-            if module['name'] != 'torch-npu' or module['tags'] != base['tags']:
+            if module['name'] != 'torch-npu' or not module_tags_match(base['tags'], module['tags']):
                 raise ValueError('Incompatible module distribution or wheel tags: ' + str(candidates[0]))
             inputs.append(module)
         prepare_module(inputs, base)
