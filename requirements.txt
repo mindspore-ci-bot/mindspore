@@ -18,3 +18,6 @@ astunparse >= 1.6.3
 safetensors >= 0.4.4
 pyyaml >= 6.0               # for the automatic generation and compilation of operator code.
 dill >=0.3.7
+
+# Native torch_npu build dependencies for PyTorch 2.13.
+-r third_party/torch_npu/requirements_2.13-build.txt
