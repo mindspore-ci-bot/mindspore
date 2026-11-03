@@ -143,4 +143,4 @@ if [[ $("$python_command" -c 'import numpy; print(numpy.__version__.split(".")[0
     requirements+=(--require 'numpy<2')
 fi
 "$python_command" scripts/packaging/merge_whl.py ${requirements[@]+"${requirements[@]}"} \
-    --module-wheel "${torch_npu_wheels[0]}" --output-dir "$root/output/unified" "${ms_wheels[0]}"
+    --module-wheel "${torch_npu_wheels[0]}" --output-dir "$root/output" "${ms_wheels[0]}"

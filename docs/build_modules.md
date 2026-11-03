@@ -7,7 +7,7 @@ torch_npu 当前临时默认下载官方 2.13.0 wheel，也可显式选择原生
 build.sh                           → output/mindspore-*.whl
 third_party/torch_npu/ci/build.sh   → third_party/torch_npu/dist/torch_npu-*.whl
 或官网 torch_npu wheel 下载直链     → 临时下载目录（退出时清理）
-scripts/packaging/merge_whl.py      → output/unified/mindspore-*.whl
+scripts/packaging/merge_whl.py      → output/mindspore-*.whl
 ```
 
 最终包名与版本以 MindSpore 的 `version.txt` 为准。下文用 `xxx` 表示版本号，
@@ -104,7 +104,7 @@ bash scripts/build_unified.sh --torch-npu-wheel="$TORCH_NPU_WHEEL_URL" -e ascend
 下载成功后才编译 MindSpore，最后复用同一个合包入口；下载失败直接退出，不回退到源码编译。
 此模式跳过 torch_npu 子模块初始化、编译和本地 PyTorch ABI 探测；不能同时传入 `--prepare-only`、
 `--clean` 或上述 torch_npu 构建选项。MindSpore 自身的构建依赖仍需满足。
-下载目录在退出时清理；最终产物仍位于 `output/unified/`。
+下载目录在退出时清理；最终产物仍位于 `output/`。
 运行时须使用与所选官方 wheel 匹配的 PyTorch、CANN 和系统运行库；例如 2.13.0 的
 `manylinux_2_28` wheel 要求 glibc ≥ 2.28，合包不会降低这一要求。
 GitCode 的 `v26.2.0-pytorch2.13.0` Release 当前注明配套 CANN 9.2.0；下载合包成功不代表
@@ -113,8 +113,11 @@ GitCode 的 `v26.2.0-pytorch2.13.0` Release 当前注明配套 CANN 9.2.0；下�
 但不能据此认为该 CI 可以运行内置 torch_npu。请按最终部署环境选择官方包；
 合包检查 Python/ABI 和架构标签，不验证 CANN、PyTorch 或运行库的实际兼容性。
 
-原生 MindSpore wheel 位于 `output/`，torch_npu wheel 位于 `third_party/torch_npu/dist/`，
-联合 wheel 位于 `output/unified/`。MindSpore 打包会重建 `output/`，再次构建前请保存历史产物。
+原生 MindSpore wheel 先生成到 `output/`；合包完成后，以联合 wheel 替换同名原生包，并更新
+对应的 `.whl.sha256`，最终 `output/` 只保留联合 wheel，不另建 `unified/` 子目录。
+合包器在临时目录完成打包后才替换原生 wheel，避免打包失败提前丢失原生包。
+源码构建的 torch_npu wheel 仍位于 `third_party/torch_npu/dist/`。
+MindSpore 打包会重建 `output/`，再次构建前请保存历史产物。
 失败时以脚本退出码为准，不使用残留 wheel。使用 NumPy 1.x 构建时，脚本给最终包补充 `numpy<2` 运行依赖。
 
 ## 源码版本
@@ -141,7 +144,7 @@ git add third_party/torch_npu
 python scripts/packaging/merge_whl.py ms-ascend/mindspore-*.whl \
     ms-gpu/mindspore-*.whl --module-wheel torch_npu/torch_npu-*.whl --output-dir merged
 # 也支持把已含 torch_npu 的统一 wheel 与 GPU wheel 再合并
-bash scripts/build/merge_whl_package.sh unified/mindspore-*.whl gpu/mindspore-*.whl --output-dir merged
+bash scripts/build/merge_whl_package.sh output/mindspore-*.whl gpu/mindspore-*.whl --output-dir merged
 ```
 
 MS 输入必须同版本、同 Python/平台标签，torch_npu 的 Python/ABI 标签须匹配。
@@ -160,9 +163,9 @@ torch_npu 完整复制，冲突时报错。依赖、入口、许可来自原生 
 ## 安装与验证
 
 ```bash
-pip install output/unified/mindspore-*.whl
+pip install output/mindspore-*.whl
 # MindSpore 不要求安装 torch；使用 torch_npu 时另装匹配 PyTorch，或安装 mindspore[torch_npu]。
-python scripts/packaging/check_unified.py --wheel output/unified/mindspore-*.whl
+python scripts/packaging/check_unified.py --wheel output/mindspore-*.whl
 python scripts/packaging/check_unified.py --runtime --device 0
 # 验证内置 torch_npu；另装独立 torch_npu 后，改为 --torch-npu-source external
 python scripts/packaging/check_unified.py --runtime --torch-npu-source bundled --device 0

@@ -45,6 +45,7 @@ assert '' not in sys.argv[1:], 'Unexpected empty argument'
 with open(os.environ['TRACE'], 'a') as f:
     f.write('merge ' + ' '.join(sys.argv[1:]) + '\\n')
 assert pathlib.Path(sys.argv[-1]).read_text() == 'native-ms'
+assert pathlib.Path(sys.argv[sys.argv.index('--output-dir') + 1]) == pathlib.Path(sys.argv[-1]).parent
 assert pathlib.Path(sys.argv[sys.argv.index('--module-wheel') + 1]).read_text() == 'native-torch_npu'
 ''')
         self.env = dict(os.environ, PATH=str(self.root / 'bin') + ':' + os.environ['PATH'],

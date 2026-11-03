@@ -345,6 +345,26 @@ assert sys.meta_path == before
             info = next(name for name in archive.namelist() if name.endswith('.dist-info/METADATA'))
             self.assertIn('numpy<2', BytesParser().parsebytes(archive.read(info)).get_all('Requires-Dist'))
 
+    def test_merge_replaces_native_wheel_in_its_output_directory(self):
+        """Keep the native artifact on validation failure, then replace it after successful packing."""
+        base = self.wheel('native output')
+        self.output = base.parent
+        (self.output / 'keep.txt').write_text('existing output', encoding='utf-8')
+        checksum = Path(str(base) + '.sha256')
+        checksum.write_text(hashlib.sha256(base.read_bytes()).hexdigest() + '  ' + base.name + '\n', encoding='utf-8')
+        original_checksum = checksum.read_bytes()
+        bad = self.wheel('bad module', torch_npu=True, native=True, tag='cp999')
+        self.assertIn('Incompatible module', self.run_merge(base, module=bad, succeeds=False))
+        self.assertEqual(checksum.read_bytes(), original_checksum)
+        module = self.wheel('official module', torch_npu=True, native=True)
+        result = self.run_merge(base, module=module)
+        self.assertEqual(result, base)
+        self.assertNotEqual(checksum.read_bytes(), original_checksum)
+        self.assertFalse((self.output / 'unified').exists())
+        self.assertFalse(any(path.is_dir() for path in self.output.iterdir()))
+        with zipfile.ZipFile(result) as archive:
+            self.assertIn('mindspore/_bundled/torch_npu/torch_npu/lib/libtorch_npu.so', archive.namelist())
+
     def test_native_component_selection_and_tags(self):
         native = self.wheel('without fxrt', torch_npu=True, native=True, omit='torch_npu/fxrt/_fxrt_api.so')
         wheel = self.run_merge(self.wheel('base'), module=native)
