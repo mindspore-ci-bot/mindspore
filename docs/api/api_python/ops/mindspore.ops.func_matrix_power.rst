@@ -11,17 +11,18 @@ mindspore.ops.matrix_power
         这是一个实验性API，后续可能修改或删除。
 
     参数：
-        - **input** (Tensor) - 一个3-D Tensor。支持的数据类型为float16和float32。
+        - **input** (Tensor) - 一个3-D Tensor。支持的数据类型为uint8、int8、int16、int32、int64、float32和float64。
           shape为 :math:`(b, m, m)` ，表示b个m-D的方阵。
-        - **n** (int) - 指数，必须是整数。
+        - **n** (int) - 指数，必须是整数。当输入为整数类型时，必须非负。
 
     返回：
         一个3-D Tensor，与 `input` 的shape和数据类型均相同。
 
     异常：
         - **TypeError** - 如果 `n` 的数据类型不是整数。
-        - **TypeError** - 如果 `input` 的数据类型既不是float16，又不是float32。
+        - **TypeError** - 如果 `input` 的数据类型不是uint8、int8、int16、int32、int64、float32或float64。
         - **TypeError** - 如果 `input` 不是Tensor。
         - **ValueError** - 如果 `input` 不是一个3-D Tensor。
         - **ValueError** - 如果 `input` 的shape[1]和shape[2]不同。
         - **ValueError** - 如果 `n` 为负数，但是输入 `input` 中存在奇异矩阵。
+        - **ValueError** - 如果 `n` 为负数且 `input` 为整数类型。

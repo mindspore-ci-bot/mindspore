@@ -10872,20 +10872,21 @@ def matrix_power(input, n):
         This is an experimental API that is subject to change or deletion.
 
     Args:
-        input (Tensor): A 3-D Tensor. Supported data types are float16 and float32.
+        input (Tensor): A 3-D Tensor. Supported dtypes: uint8, int8, int16, int32, int64, float32, float64.
             The shape is :math:`(b, m, m)` , represents b m-D square matrices.
-        n (int): The exponent, a required int.
+        n (int): The exponent, a required int. Must be non-negative for integer inputs.
 
     Returns:
         A 3-D Tensor. Data type and shape are the same as `input` 's.
 
     Raises:
         TypeError: If the data type of `n` is not int.
-        TypeError: If the data type of `input` is neither float32 nor float16.
+        TypeError: If the dtype of `input` is not one of: uint8, int8, int16, int32, int64, float32, float64.
         TypeError: If `input` is not a Tensor.
         ValueError: If `input` is not a 3-D tensor.
         ValueError: If shape[1] and shape[2] of `input` are not the same.
         ValueError: If `n` is negative but got input `input` has singular matrices.
+        ValueError: If `n` is negative and `input` has an integer dtype.
 
     Supported Platforms:
         ``CPU``
