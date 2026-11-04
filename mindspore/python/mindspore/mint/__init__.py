@@ -1369,8 +1369,8 @@ def scatter(input, dim, index, src):
     Args:
         input (Tensor): The target tensor. The rank of `input` must be at least 1.
         dim (int): The axis along which to scatter. Accepted range is [-r, r) where r = rank(input).
-        index (Tensor): The index to do update operation whose data type must be mindspore.int32
-            or mindspore.int64. Same rank as `input`.
+        index (Tensor): The index to do update operation with dtype mindspore.int32 or mindspore.int64.
+            On CPU, mindspore.int16 is also supported. Same rank as `input`.
         src (Tensor, float): The data doing the update operation with `input`. Can be a tensor with the same data type
             as `input` or a float number to scatter.
 
@@ -1378,7 +1378,7 @@ def scatter(input, dim, index, src):
         Tensor, has the same shape and type as `input` .
 
     Raises:
-        TypeError: If `index` is neither int32 nor int64.
+        TypeError: If the dtype of `index` is not supported on the current platform.
         ValueError: If rank of any of `input` , `index` and `src` is less than 1.
         ValueError: If the rank of `src` is not equal to the rank of `input` .
         TypeError: If the data types of `input` and `src` have different dtypes.

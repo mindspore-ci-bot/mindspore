@@ -22,14 +22,14 @@ mindspore.mint.scatter
     参数：
         - **input** (Tensor) - 输入Tensor。其秩必须至少为1。
         - **dim** (int) - 要进行更新操作的轴。取值范围是[-r, r)，其中r是 `input` 的秩。
-        - **index** (Tensor) - 输入Tensor的索引，数据类型为int32或int64。其秩必须和 `input` 一致。
+        - **index** (Tensor) - 输入Tensor的索引，数据类型为int32或int64。在CPU上还支持int16。其秩必须和 `input` 一致。
         - **src** (Tensor, float) - 指定对 `input` 进行更新操作的数据。可以为Tensor，此时其数据类型必须与输入 `input` 的数据类型相同。也可以是个float类型的标量。
 
     返回：
         Tensor，shape和数据类型与输入 `input` 相同。
 
     异常：
-        - **TypeError** - `index` 的数据类型既不是int32，也不是int64。
+        - **TypeError** - 当前平台不支持 `index` 的数据类型。
         - **ValueError** - `input` 、 `index` 和 `src` 中，任意一者的秩小于1。
         - **ValueError** - `src` 的秩和 `input` 的秩不一样。
         - **TypeError** - `input` 的数据类型和 `src` 的数据类型不一致。
