@@ -16,6 +16,10 @@ mindspore.ops.linspace
         ``mindspore.ops.linspace(start, end, steps, *, dtype=None)`` 。
         该变更与当前版本兼容，不使用 `dtype` 参数时行为不变。
 
+    .. note::
+        Python数值会被转换为float32 Tensor，转换后的 `start` 和 `end` 必须具有相同的数据类型。
+        Tensor与Python数值混用时，Tensor的数据类型必须为float32。
+
     参数：
         - **start** (Union[Tensor, int, float]) - 区间的起始值。
         - **end** (Union[Tensor, int, float]) - 区间的末尾值。
@@ -23,3 +27,6 @@ mindspore.ops.linspace
 
     返回：
         Tensor
+
+    异常：
+        - **TypeError** - 将Python数值转换为float32 Tensor后，`start` 和 `end` 的数据类型不同。

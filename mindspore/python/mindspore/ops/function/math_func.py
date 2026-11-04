@@ -2726,6 +2726,11 @@ def linspace(start, end, steps):
         The signature will change to ``mindspore.ops.linspace(start, end, steps, *, dtype=None)``.
         This change is backward-compatible; behavior is unchanged when `dtype` is not specified.
 
+    Note:
+        Python numbers are converted to float32 tensors. The converted `start` and `end`
+        must have the same dtype. When mixing a Tensor with a Python number, the Tensor
+        must have dtype float32.
+
     Args:
         start (Union[Tensor, int, float]): Start value of interval.
         end (Union[Tensor, int, float]): Last value of interval.
@@ -2733,6 +2738,9 @@ def linspace(start, end, steps):
 
     Returns:
         Tensor
+
+    Raises:
+        TypeError: If `start` and `end` have different dtypes after converting Python numbers to float32 tensors.
 
     Supported Platforms:
         ``Ascend`` ``GPU`` ``CPU``
