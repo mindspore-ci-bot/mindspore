@@ -22,7 +22,7 @@ mindspore.ops.prelu
 
     参数：
         - **input** (Tensor) - 激活函数的输入Tensor。
-        - **weight** (Tensor) - 权重Tensor。其大小为1或者等于输入Tensor `input` 的通道数。
+        - **weight** (Tensor) - 权重Tensor。其大小为1或者等于输入Tensor `input` 的通道数。在CPU上，`weight` 必须为1-D Tensor。
 
     返回：
         Tensor，其shape和数据类型与 `input` 相同。
@@ -30,4 +30,4 @@ mindspore.ops.prelu
 
     异常：
         - **TypeError** - `input` 或 `weight` 不是Tensor。
-        - **ValueError** - `weight` 不是0-D或1-D Tensor。
+        - **ValueError** - `weight` 不是0-D或1-D Tensor，或者在CPU上不是1-D Tensor。

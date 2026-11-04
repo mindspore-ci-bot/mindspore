@@ -22,6 +22,7 @@ prelu:
         Args:
             input (Tensor): The input Tensor of the activation function.
             weight (Tensor): Weight Tensor. The size of the weight should be 1 or the number of channels of Tensor `input`.
+                On CPU, `weight` must be a 1-D Tensor.
 
         Returns:
             Tensor, with the same shape and dtype as `input`.
@@ -29,7 +30,7 @@ prelu:
 
         Raises:
             TypeError: If the `input` or the `weight` is not a Tensor.
-            ValueError: If the `weight` is not a 0-D or 1-D Tensor.
+            ValueError: If the `weight` is not a 0-D or 1-D Tensor, or is not a 1-D Tensor on CPU.
 
         Supported Platforms:
             ``Ascend`` ``GPU`` ``CPU``
