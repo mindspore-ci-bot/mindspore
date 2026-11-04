@@ -9,11 +9,11 @@ mindspore.ops.lgamma
         \text{out}_{i} = \ln \Gamma(|\text{input}_{i}|)
 
     参数：
-        - **input** (Tensor) - 输入Tensor，数据类型是float16、float32或float64。
+        - **input** (Tensor) - 输入Tensor，数据类型是float16、float32或float64。在CPU上还支持int32。
 
     返回：
-        Tensor，数据类型和 `input` 一样。
+        Tensor，当 `input` 的数据类型为int32时，输出的数据类型为float32；否则与 `input` 相同。
 
     异常：
         - **TypeError** - `input` 不是Tensor。
-        - **TypeError** - `input` 的数据类型不是float16、float32或float64。
+        - **TypeError** - 当前平台不支持 `input` 的数据类型。

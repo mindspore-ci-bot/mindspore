@@ -10333,14 +10333,15 @@ def lgamma(input):
         \text{out}_{i} = \ln \Gamma(|\text{input}_{i}|)
 
     Args:
-        input (Tensor): The input tensor. With type of float16 or float32 or float64.
+        input (Tensor): The input tensor. Supported dtypes: float16, float32, float64.
+            On CPU, int32 is also supported.
 
     Returns:
-        Tensor, has the same dtype as `input`.
+        Tensor, has dtype float32 if `input` has dtype int32; otherwise, has the same dtype as `input`.
 
     Raises:
         TypeError: If `input` is not a Tensor.
-        TypeError: If dtype of `input` is not float16 or float32 or float64.
+        TypeError: If dtype of `input` is not supported on the current platform.
 
     Supported Platforms:
         ``GPU`` ``CPU``
