@@ -19,7 +19,7 @@ mindspore.ops.celu
         :align: center
 
     参数：
-        - **x** (Tensor) - celu的输入，数据类型为float16或float32。
+        - **x** (Tensor) - celu的输入，数据类型为float16或float32。CPU和GPU平台还支持float64。
         - **alpha** (float，可选) - celu公式定义的阈值 :math:`\alpha` 。默认 ``1.0`` 。
 
     返回：
@@ -28,5 +28,4 @@ mindspore.ops.celu
     异常：
         - **TypeError** - `alpha` 不是float。
         - **TypeError** - `x` 不是Tensor。
-        - **TypeError** - `x` 的dtype既不是float16也不是float32。
         - **ValueError** - `alpha` 的值为0。

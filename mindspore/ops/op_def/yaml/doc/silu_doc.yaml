@@ -24,13 +24,10 @@ silu:
 
         Args:
             input (Tensor): `input` is :math:`x` in the preceding formula. Input with the data type of
-                float16 or float32.
+                float16 or float32. float64 is also supported on CPU and GPU.
 
         Returns:
             Tensor, with the same type and shape as the `input`.
-
-        Raises:
-            TypeError: If dtype of `input` is neither float16 nor float32.
 
         Supported Platforms:
             ``Ascend`` ``GPU`` ``CPU``

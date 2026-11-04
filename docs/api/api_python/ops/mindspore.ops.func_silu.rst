@@ -25,10 +25,7 @@ mindspore.ops.silu
         该变更与当前版本兼容，不使用 `inplace` 参数时行为不变。
 
     参数：
-        - **input** (Tensor) - `input` 即为上述公式中的 :math:`x`。数据类型为float16或float32的输入。
+        - **input** (Tensor) - `input` 即为上述公式中的 :math:`x`。数据类型为float16或float32的输入。CPU和GPU平台还支持float64。
 
     返回：
         Tensor，数据类型和shape与 `input` 的相同。
-
-    异常：
-        - **TypeError** - `input` 的数据类型不是float16或float32。

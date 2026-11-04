@@ -3512,13 +3512,11 @@ def logsigmoid(x):
 
     Args:
         x (Tensor): The input of LogSigmoid with data type of float16 or float32.
+          float64 is also supported on CPU and GPU.
           The shape is :math:`(N,*)` where :math:`*` means, any number of additional dimensions.
 
     Returns:
         Tensor, with the same type and shape as the `x`.
-
-    Raises:
-        TypeError: If dtype of `x` is neither float16 nor float32.
 
     Supported Platforms:
         ``Ascend`` ``GPU`` ``CPU``

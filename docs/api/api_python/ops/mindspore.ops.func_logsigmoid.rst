@@ -21,10 +21,8 @@ mindspore.ops.logsigmoid
         :align: center
 
     参数：
-        - **x** (Tensor) - LogSigmoid的输入，数据类型为float16或float32。shape为 :math:`(N,*)` ，其中 :math:`*` 表示任意的附加维度。
+        - **x** (Tensor) - LogSigmoid的输入，数据类型为float16或float32，CPU和GPU平台还支持float64。
+          shape为 :math:`(N,*)` ，其中 :math:`*` 表示任意的附加维度。
 
     返回：
         Tensor，数据类型和shape与 `x` 的相同。
-
-    异常：
-        - **TypeError** - `x` 的数据类型既不是float16也不是float32。
