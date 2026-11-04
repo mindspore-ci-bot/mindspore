@@ -19,7 +19,7 @@ mindspore.ops.cholesky_inverse
        输入Tensor必须是一个由Cholesky分解得到的上三角矩阵或者下三角矩阵。
 
     参数：
-        - **input_x** (Tensor) - 输入Tensor，其rank为2，数据类型为float32或float64。
+        - **input_x** (Tensor) - 输入Tensor，其rank为2，数据类型为float32或float64。在CPU上还支持float16。
         - **upper** (bool) - 返回上三角矩阵还是下三角矩阵的标志。默认 ``False`` 。
 
     返回：
@@ -27,5 +27,5 @@ mindspore.ops.cholesky_inverse
 
     异常：
         - **TypeError** - 如果 `input_x` 不是Tensor。
-        - **TypeError** - 如果 `input_x` 的数据类型既不是float32，也不是float64。
+        - **TypeError** - 如果当前平台不支持 `input_x` 的数据类型。
         - **ValueError** - 如果 `input_x` 的维度不等于2。

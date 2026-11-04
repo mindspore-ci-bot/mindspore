@@ -9845,6 +9845,7 @@ def cholesky_inverse(input_x, upper=False):
 
     Args:
         input_x (Tensor): The input tensor with a rank of 2. Supported dtypes: float32, float64.
+            On CPU, float16 is also supported.
         upper (bool): If `upper` is `True`, return an upper triangular matrix. If `upper` is `False`, return
             a lower-triangular matrix. Default: ``False``.
 
@@ -9853,7 +9854,7 @@ def cholesky_inverse(input_x, upper=False):
 
     Raises:
         TypeError: If `input_x` is not a Tensor.
-        TypeError: If dtype of `input_x` is not one of: float32, float64.
+        TypeError: If dtype of `input_x` is not supported on the current platform.
         ValueError: If the dimension of `input_x` is not equal to 2.
 
     Supported Platforms:

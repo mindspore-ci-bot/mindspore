@@ -36,6 +36,11 @@ int CholeskyInverseCpuKernelMod::Resize(const std::vector<KernelTensor *> &input
   }
   is_upper_ = inputs[kIndex1]->GetValueWithCheck<bool>();
   auto x_shape = LongVecToSizeVec(inputs[kIndex0]->GetShapeVector());
+  constexpr size_t kMatrixRank = 2;
+  if (x_shape.size() != kMatrixRank) {
+    MS_EXCEPTION(ValueError) << "For '" << kernel_name_ << "', the input must be a 2-D tensor on CPU, but got "
+                             << x_shape.size() << " dimensions.";
+  }
   input_dim_0_ = x_shape[0];
   return KRET_OK;
 }
