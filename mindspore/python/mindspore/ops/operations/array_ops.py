@@ -1429,14 +1429,16 @@ class UnsortedSegmentMin(PrimitiveWithCheck):
                 validator.check_int(len(segment_ids_shape), 1, validator.GE, "rank of segment_ids_shape", self.name)
 
         num_segments_type = num_segments['dtype']
-        validator.check_subclass("num_segments", num_segments_type, [mstype.number], self.name)
+        validator.check_scalar_or_tensor_types_same(
+            {"num_segments": num_segments_type}, [mstype.int32, mstype.int64], self.name)
         if not is_shape_unknown(x_shape) and not is_shape_unknown(segment_ids_shape):
             # only validate when both shapes fully known
             validator.check('first shape of input_x', x_shape[0],
                             'length of segments_id', segment_ids_shape[0], validator.EQ, self.name)
         num_segments_v = num_segments['value']
-        validator.check_value_type('num_segments', num_segments_v, [int], self.name)
-        validator.check_positive_int(num_segments_v, "num_segments", self.name)
+        if num_segments_v is not None and not isinstance(num_segments_v, (Tensor, Tensor_)):
+            validator.check_value_type('num_segments', num_segments_v, [int], self.name)
+            validator.check_positive_int(num_segments_v, "num_segments", self.name)
 
 
 class UnsortedSegmentMax(PrimitiveWithCheck):
@@ -1549,13 +1551,14 @@ class UnsortedSegmentMax(PrimitiveWithCheck):
                 validator.check_int(len(segment_ids_shape), 1, validator.GE, "rank of segment_ids_shape", self.name)
 
         num_segments_type = num_segments['dtype']
-        validator.check_subclass("num_segments", num_segments_type, [mstype.number], self.name)
+        validator.check_scalar_or_tensor_types_same(
+            {"num_segments": num_segments_type}, [mstype.int32, mstype.int64], self.name)
         if not is_shape_unknown(x_shape) and not is_shape_unknown(segment_ids_shape):
             # only validate when both shapes fully known
             validator.check('first shape of input_x', x_shape[0],
                             'length of segments_id', segment_ids_shape[0], validator.EQ, self.name)
         num_segments_v = num_segments['value']
-        if num_segments_v is not None:
+        if num_segments_v is not None and not isinstance(num_segments_v, (Tensor, Tensor_)):
             validator.check_value_type('num_segments', num_segments_v, [int], self.name)
             validator.check_positive_int(num_segments_v, "num_segments", self.name)
 

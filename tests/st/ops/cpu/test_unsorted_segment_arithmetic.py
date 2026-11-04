@@ -406,3 +406,70 @@ def test_unsorted_segment_arithmetic_dytpe(mode, func, data_type, index_type):
     expected = unsorted_segment_arith_expected(func, x, segment_ids,
                                                num_segments)
     np.testing.assert_array_almost_equal(graph_output.asnumpy(), expected)
+
+
+class UnsortedSegmentTensorNumNet(nn.Cell):
+    def __init__(self, func):
+        super().__init__()
+        self.op = UnsortedSegmentArith_func_map[func]()
+
+    def construct(self, x, segment_ids, num_segments):
+        return self.op(x, segment_ids, num_segments)
+
+
+@arg_mark(plat_marks=['cpu_linux'], level_mark='level1', card_mark='onecard')
+@pytest.mark.parametrize('func', ['max', 'min', 'prod'])
+@pytest.mark.parametrize('dtype', [ms.int32, ms.int64])
+@pytest.mark.parametrize('mode', [ms.PYNATIVE_MODE, ms.GRAPH_MODE])
+def test_unsorted_segment_scalar_tensor_num_segments(func, dtype, mode):
+    """
+    Feature: Unsorted segment operations with scalar tensor num_segments.
+    Description: Infer an unknown scalar tensor value and execute with value 2.
+    Expectation: Match the integer argument result and infer the output shape.
+    """
+    context.set_context(mode=mode, device_target='CPU')
+    x = Tensor([[1., 2., 3.], [4., 5., 6.], [4., 2., 1.]], ms.float32)
+    ids = Tensor([0, 1, 1], ms.int32)
+    net = UnsortedSegmentTensorNumNet(func)
+    if mode == ms.GRAPH_MODE:
+        net.set_inputs(x, ids, Tensor(shape=[], dtype=dtype))
+    expected = unsorted_segment_arith_expected(func, x, ids, 2)
+    np.testing.assert_array_equal(net(x, ids, Tensor(2, dtype)).asnumpy(), expected)
+    np.testing.assert_array_equal(UnsortedSegmentArith_func_map[func]()(x, ids, 2).asnumpy(), expected)
+
+
+@arg_mark(plat_marks=['cpu_linux'], level_mark='level1', card_mark='onecard')
+@pytest.mark.parametrize('func', ['max', 'min', 'prod'])
+@pytest.mark.parametrize('dtype', [ms.int32, ms.int64])
+@pytest.mark.parametrize('num_segments', [0, -1])
+@pytest.mark.parametrize('mode', [ms.PYNATIVE_MODE, ms.GRAPH_MODE])
+def test_unsorted_segment_invalid_tensor_num_segments(func, dtype, num_segments, mode):
+    """
+    Feature: Unsorted segment num_segments validation.
+    Description: Pass a known nonpositive scalar tensor value.
+    Expectation: Reject it rather than treating a known -1 as an unknown value.
+    """
+    context.set_context(mode=mode, device_target='CPU')
+    x = Tensor([[1., 2., 3.], [4., 5., 6.], [4., 2., 1.]], ms.float32)
+    ids = Tensor([0, 1, 1], ms.int32)
+    net = UnsortedSegmentTensorNumNet(func)
+    with pytest.raises(ValueError, match='num_segments'):
+        net(x, ids, Tensor(num_segments, dtype)).asnumpy()
+
+
+@arg_mark(plat_marks=['cpu_linux'], level_mark='level1', card_mark='onecard')
+@pytest.mark.parametrize('func', ['max', 'min', 'prod'])
+@pytest.mark.parametrize('value, dtype', [([2], ms.int32), (2., ms.float32)])
+@pytest.mark.parametrize('mode', [ms.PYNATIVE_MODE, ms.GRAPH_MODE])
+def test_unsorted_segment_invalid_tensor_num_segments_type(func, value, dtype, mode):
+    """
+    Feature: Unsorted segment num_segments validation.
+    Description: Pass a non-scalar or floating-point tensor as num_segments.
+    Expectation: Continue rejecting invalid shapes and dtypes.
+    """
+    context.set_context(mode=mode, device_target='CPU')
+    x = Tensor([[1., 2., 3.], [4., 5., 6.], [4., 2., 1.]], ms.float32)
+    ids = Tensor([0, 1, 1], ms.int32)
+    net = UnsortedSegmentTensorNumNet(func)
+    with pytest.raises(TypeError, match='num_segments'):
+        net(x, ids, Tensor(value, dtype)).asnumpy()

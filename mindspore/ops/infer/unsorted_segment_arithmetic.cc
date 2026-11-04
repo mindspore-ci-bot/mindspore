@@ -170,7 +170,7 @@ abstract::ShapePtr UnsortedSegmentArithmeticInferShape(const PrimitivePtr &primi
   }
 
   int64_t num_segments_value = GetNumSegmentsValue(primitive, input_args);
-  if (num_segments_value <= 0) {
+  if (IsValueKnown(input_args[kInputIndex2]->GetValue()) && num_segments_value <= 0) {
     MS_EXCEPTION(ValueError) << "For '" << prim_name
                              << "', num_segments value must be greater than 0, but got: " << num_segments_value << ".";
   }
