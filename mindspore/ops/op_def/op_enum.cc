@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cctype>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 #include "mindapi/base/types.h"
@@ -34,7 +35,7 @@ using StrToEnumMap = std::unordered_map<std::string, int64_t>;
 class RegStringToEnumHelper {
  public:
   template <typename T>
-  std::string AddValues(T &&string_to_enum, const std::string &key = "") {
+  std::string AddValues(T &&string_to_enum, const std::string &key) {
     auto &string_to_enum_target = string_to_enum_memory_[key];
     for (const auto &kv : string_to_enum) {
       if (string_to_enum_target.find(kv.first) != string_to_enum_target.end()) {
@@ -45,12 +46,13 @@ class RegStringToEnumHelper {
     return "";
   }
 
-  const StrToEnumMap &GetValues(const std::string &key = "") {
+  const StrToEnumMap &GetValues(const std::string &key) const {
     auto it = string_to_enum_memory_.find(key);
     if (it != string_to_enum_memory_.end()) {
       return it->second;
     }
-    return string_to_enum_memory_[""];
+    static const StrToEnumMap empty;
+    return empty;
   }
 
  private:
@@ -59,7 +61,7 @@ class RegStringToEnumHelper {
 RegStringToEnumHelper reg_string_to_enum_helper;
 
 #define REG_STRING_TO_ENUM_COMMON(enum_type, ...) \
-  const auto op_enum_##enum_type = reg_string_to_enum_helper.AddValues(__VA_ARGS__);
+  const auto op_enum_##enum_type = reg_string_to_enum_helper.AddValues(__VA_ARGS__, #enum_type);
 
 #define REG_STRING_TO_ENUM_SPECIAL(enum_type, ...) \
   const auto op_enum_##enum_type = reg_string_to_enum_helper.AddValues(__VA_ARGS__, #enum_type);
@@ -220,12 +222,15 @@ REG_STRING_TO_ENUM_COMMON(kv_cache_quant_mode, StrToEnumMap{{"DEFAULT", PagedAtt
 
 // PagedAttentionMaskMode
 REG_STRING_TO_ENUM_COMMON(mask_mode, StrToEnumMap{{"MASK_DEFAULT", PagedAttentionMaskMode::MASK_DEFAULT},
-                                                  {"TRAPEZOIDAL", PagedAttentionMaskMode::TRAPEZOIDAL},
-                                                  {"MASK_NONE", MLAMode::MASK_NONE},
-                                                  {"MASK_NORM", MLAMode::MASK_NORM},
-                                                  {"MASK_ALIBI", MLAMode::MASK_ALIBI},
-                                                  {"MASK_SPEC", MLAMode::MASK_SPEC},
-                                                  {"MASK_FREE", MLAMode::MASK_FREE}})
+                                                  {"TRAPEZOIDAL", PagedAttentionMaskMode::TRAPEZOIDAL}})
+StrToEnumMap StrToMLAModeMap = {
+  {"MASK_NONE", MLAMode::MASK_NONE},
+  {"MASK_NORM", MLAMode::MASK_NORM},
+  {"MASK_ALIBI", MLAMode::MASK_ALIBI},
+  {"MASK_SPEC", MLAMode::MASK_SPEC},
+  {"MASK_FREE", MLAMode::MASK_FREE},
+};
+REG_STRING_TO_ENUM_COMMON(mla_mode, StrToMLAModeMap)
 
 // ErrorMode
 REG_STRING_TO_ENUM_SPECIAL(error_mode, StrToEnumMap{{"CYCLE", ErrorMode::CYCLE}, {"SPECIFIC", ErrorMode::SPECIFIC}});
@@ -254,10 +259,34 @@ StrToEnumMap StrToDeviceMap = {{"Ascend", Device::DEVICE_ASCEND},
                                {"cpu", Device::DEVICE_CPU_LOWER},
                                {"meta", Device::DEVICE_META_LOWER}};
 REG_STRING_TO_ENUM_SPECIAL(device, StrToDeviceMap);
+
+std::string GetEnumName(const std::string &op_name, const std::string &arg_name) {
+  if (arg_name == "padding_mode" &&
+      (op_name == "GridSampler2D" || op_name == "GridSampler3D" || op_name == "GridSampler2DGrad" ||
+       op_name == "GridSampler3DGrad")) {
+    return "grid_sampler_padding_mode";
+  }
+  if (op_name == "Mla" && arg_name == "mask_mode") {
+    return "mla_mode";
+  }
+  static const std::unordered_map<std::string, std::string> aliases = {
+    {"data_format", "format"},
+    {"driver", "driver_name"},
+    {"input_layout", "fas_input_layout_mode"},
+    {"layout", "fas_input_layout_mode"},
+    {"layout_key", "fas_input_layout_mode"},
+    {"layout_kv", "fas_input_layout_mode"},
+    {"layout_query", "fas_input_layout_mode"},
+    {"norm", "norm_mode"},
+    {"padding", "pad_mode"},
+    {"reduce_op", "reduction"}};
+  const auto it = aliases.find(arg_name);
+  return it == aliases.end() ? arg_name : it->second;
+}
 }  // namespace
 
 int64_t StringToEnumImpl(const std::string &op_name, const std::string &arg_name, const std::string &enum_string) {
-  const auto &string_to_enum_map = reg_string_to_enum_helper.GetValues(arg_name);
+  const auto &string_to_enum_map = reg_string_to_enum_helper.GetValues(GetEnumName(op_name, arg_name));
   const auto enum_val_iter = string_to_enum_map.find(arg_name == "device" ? enum_string : StrToUpper(enum_string));
   if (enum_val_iter == string_to_enum_map.end()) {
     MS_EXCEPTION(ValueError) << "Failed to convert the value \"" << enum_string << "\" of input '" << arg_name
