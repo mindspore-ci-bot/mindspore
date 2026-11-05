@@ -257,6 +257,11 @@ void RebuildGroup() {
   UCEException::GetInstance().clear_uce_error();
   MS_LOG(WARNING) << "Rebuild communication end";
 }
+
+void ResetErrorState() {
+  UCEException::GetInstance().set_force_stop_flag(false);
+  UCEException::GetInstance().clear_uce_error();
+}
 bool IsRebootNode() { return UCEException::GetInstance().is_reboot_node(); }
 
 void SetIsRebootNode(bool is_reboot) {
@@ -371,6 +376,7 @@ void RegisterConfig(const py::object &configs) {
 
 void RegTFT(py::module *m) {
   (void)m->def("_stop_device", &mindspore::StopDevice, "Stop the device.");
+  (void)m->def("_reset_error_state", &ResetErrorState, "Reset error state after repair.");
   (void)m->def("_repair_device", &mindspore::UceMemRepair, "Repair the device.");
   (void)m->def("_get_uce_process_strategy", &mindspore::GetUceProcessStrategy, "Get UCE process strategy.");
   (void)m->def("_get_uce_mem_info", &mindspore::GetMemUceInfo, "Get UCE mem info.");
