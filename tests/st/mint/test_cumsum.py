@@ -168,3 +168,87 @@ def test_cumsum_grad_dynamic_rank():
     grad2 = grad_op(input2, dim2)
     expect_grad2 = np.flip(np.cumsum(np.flip(np.ones(test_shape2), dim2), dim2), dim2)
     np.testing.assert_allclose(grad2.asnumpy(), expect_grad2)
+
+
+@test_utils.run_with_cell
+def cumsum_dtype_forward_func(x, dim, dtype):
+    return cumsum(x, dim, dtype=dtype)
+
+
+@arg_mark(plat_marks=['platform_ascend'], level_mark='level0', card_mark='onecard', mem_peak=2.00)
+@pytest.mark.parametrize('mode', ['pynative', 'KBK'])
+@pytest.mark.parametrize('explicit_none', [False, True])
+@pytest.mark.parametrize('dtype, data', [
+    (ms.bool_, [True, False, True]),
+    (ms.int8, [127, 1, -2]),
+    (ms.uint8, [255, 1, 2]),
+    (ms.int16, [32767, 1, -2]),
+    (ms.int32, [2147483647, 1, -2]),
+    (ms.int64, [2147483647, 1, -2]),
+    (ms.float16, [1, 2, 3]),
+    (ms.float32, [1, 2, 3]),
+    (ms.bfloat16, [1, 2, 3]),
+])
+def test_cumsum_default_dtype(mode, explicit_none, dtype, data):
+    """
+    Feature: mint.cumsum default output dtype.
+    Description: Check integer promotion before accumulation, and floating dtype preservation.
+    Expectation: Integer sums do not overflow in the input dtype; both modes return the expected dtype.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE)
+    x = ms.Tensor(data, dtype=dtype)
+    integral = dtype in (ms.bool_, ms.int8, ms.uint8, ms.int16, ms.int32, ms.int64)
+    expected_dtype = ms.int64 if integral else dtype
+    if explicit_none:
+        forward = cumsum_dtype_forward_func
+        args = (x, 0, None)
+    else:
+        forward = cumsum_forward_func
+        args = (x, 0)
+    if mode == 'KBK':
+        forward = jit(forward, backend='ms_backend', jit_level='O0')
+    output = forward(*args)
+    assert output.dtype == expected_dtype
+    assert output.shape == x.shape
+    actual = output.astype(ms.float32).asnumpy() if dtype == ms.bfloat16 else output.asnumpy()
+    np.testing.assert_array_equal(actual, np.cumsum(np.asarray(data), dtype=np.int64 if integral else np.float32))
+
+
+@arg_mark(plat_marks=['platform_ascend'], level_mark='level0', card_mark='onecard', mem_peak=2.00)
+@pytest.mark.parametrize('mode', ['pynative', 'KBK'])
+@pytest.mark.parametrize('dtype, np_dtype', [(ms.int32, np.int32), (ms.int64, np.int64), (ms.float32, np.float32)])
+def test_cumsum_explicit_dtype(mode, dtype, np_dtype):
+    """
+    Feature: mint.cumsum explicit output dtype.
+    Description: Explicit dtype overrides the default integer promotion before allocation.
+    Expectation: The output dtype and values follow the explicitly requested accumulation type.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE)
+    data = np.array([2147483647, 1, -2], dtype=np.int32)
+    forward = cumsum_dtype_forward_func
+    if mode == 'KBK':
+        forward = jit(forward, backend='ms_backend', jit_level='O0')
+    output = forward(ms.Tensor(data), 0, dtype)
+    assert output.dtype == dtype
+    np.testing.assert_array_equal(output.asnumpy(), np.cumsum(data, dtype=np_dtype))
+
+
+@arg_mark(plat_marks=['platform_ascend'], level_mark='level0', card_mark='onecard', mem_peak=2.00)
+@pytest.mark.parametrize('mode', ['pynative', 'KBK'])
+@pytest.mark.parametrize('shape, dim', [((), 0), ((), -1), ((2, 0, 3), 1), ((2, 3), -1), ((2, 3), -2)])
+def test_cumsum_integer_shape(mode, shape, dim):
+    """
+    Feature: mint.cumsum integer scalar, empty and negative dimension branches.
+    Description: Verify output shape and default int64 promotion in both execution modes.
+    Expectation: Shape is preserved and cumulative values agree with the integer reference.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE)
+    data = np.arange(np.prod(shape, dtype=int), dtype=np.int32).reshape(shape)
+    forward = cumsum_forward_func
+    if mode == 'KBK':
+        forward = jit(forward, backend='ms_backend', jit_level='O0')
+    output = forward(ms.Tensor(data), dim)
+    assert output.dtype == ms.int64
+    assert output.shape == shape
+    expected = data.astype(np.int64) if not shape else np.cumsum(data, axis=dim, dtype=np.int64)
+    np.testing.assert_array_equal(output.asnumpy(), expected)

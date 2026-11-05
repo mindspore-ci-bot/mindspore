@@ -1,0 +1,35 @@
+cumsum:
+  description: |
+    cumsum(input, dim, *, dtype=None) -> Tensor
+
+    Returns the cumulative sum of `input` along the given dimension.
+
+    .. math::
+
+        y_i = x_1 + x_2 + \cdots + x_i
+
+    Args:
+        input (Tensor): The input tensor.
+        dim (int): The dimension for computation, in the range [-rank(input), rank(input)).
+            For a scalar input, 0 and -1 are valid.
+
+    Keyword Args:
+        dtype (:class:`mindspore.dtype`, optional): The accumulation and output data type.
+            If specified, the input is cast to this type before accumulation. If ``None``,
+            boolean and integer inputs produce int64 outputs; otherwise the input dtype
+            is preserved. Default: ``None``.
+
+    Returns:
+        Tensor, with the same shape as `input`.
+
+    Supported Platforms:
+        ``Ascend``
+
+    Examples:
+        >>> import mindspore
+        >>> from mindspore import Tensor, mint
+        >>> x = Tensor([127, 1, -2], mindspore.int8)
+        >>> print(mint.cumsum(x, 0))
+        [127 128 126]
+        >>> print(mint.cumsum(x, dim=0, dtype=mindspore.int32))
+        [127 128 126]

@@ -63,7 +63,7 @@ from mindspore.ops.auto_generate import sinh
 from mindspore.ops.auto_generate import cosh
 from mindspore.ops.functional_overload import xlogy
 # 5
-from mindspore.ops.auto_generate import cumsum_ext as cumsum
+from mindspore.ops.functional_overload import cumsum
 # 6
 from mindspore.ops.auto_generate import stack_ext as stack
 
