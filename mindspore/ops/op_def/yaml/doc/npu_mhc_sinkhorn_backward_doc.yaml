@@ -1,0 +1,23 @@
+npu_mhc_sinkhorn_backward:
+    description: |
+        Compute the input gradient of the mHC Sinkhorn normalization using its saved caches.
+
+        This is a standalone gradient kernel. The ``norm`` and ``sum`` tensors must
+        contain the packed intermediate values produced for the corresponding
+        Sinkhorn forward computation; they are not ordinary normalization tensors.
+
+        Args:
+            grad_y (Tensor): Gradient of the normalized output, of dtype float32.
+            norm (Tensor): Packed normalization cache, of dtype float32.
+            sum (Tensor): Packed reduction cache, of dtype float32.
+
+        Returns:
+            Tensor, the input gradient, with the same shape and dtype as ``grad_y``.
+
+        Note:
+            This interface requires Ascend 950 and an ACLNN runtime providing
+            ``aclnnMhcSinkhornBackward``. It is supported in PyNative mode.
+            Higher-order differentiation is not supported.
+
+        Supported Platforms:
+            ``Ascend``

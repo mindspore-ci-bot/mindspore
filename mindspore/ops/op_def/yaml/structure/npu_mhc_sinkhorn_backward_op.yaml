@@ -1,0 +1,21 @@
+# operator npu_mhc_sinkhorn_backward
+npu_mhc_sinkhorn_backward:
+  args:
+    grad_y:
+      dtype: tensor
+    norm:
+      dtype: tensor
+    sum:
+      dtype: tensor
+  returns:
+    out:
+      dtype: tensor
+  dispatch:
+    enable: True
+    CPU: None
+    GPU: None
+  gen_opapi:
+    out:
+      size: grad_y
+      dtype: grad_y
+    exec: aclnnMhcSinkhornBackward

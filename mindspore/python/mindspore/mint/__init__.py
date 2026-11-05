@@ -506,6 +506,7 @@ from mindspore.ops.auto_generate import inplace_addr as addr_
 
 # 1105
 from mindspore.ops.auto_generate import npu_gelu
+from mindspore.ops.auto_generate import npu_mhc_sinkhorn_backward
 
 # 1106
 from mindspore.ops.auto_generate import vdot
@@ -2083,6 +2084,7 @@ __all__ = [
     'addr_',
     # 1105
     'npu_gelu',
+    'npu_mhc_sinkhorn_backward',
     # 1106
     'vdot'
 ]
