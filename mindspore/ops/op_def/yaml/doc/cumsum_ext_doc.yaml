@@ -9,7 +9,9 @@ cumsum_ext:
         Args:
             input (Tensor): The input tensor.
             dim (int): Specify the dimension for computation.
-            dtype (:class:`mindspore.dtype`, optional): The data type returned. Default ``None`` .
+            dtype (:class:`mindspore.dtype`, optional): The data type returned. If ``None``,
+                boolean and integer inputs produce int64 outputs; otherwise the input dtype
+                is preserved. Default ``None`` .
 
         Returns:
             Tensor

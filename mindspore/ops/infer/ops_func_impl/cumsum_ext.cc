@@ -54,7 +54,10 @@ TypePtr CumsumExtFuncImpl::InferType(const PrimitivePtr &primitive,
   MS_EXCEPTION_IF_NULL(input_tensor);
   auto input_type_id = input_tensor->element()->type_id();
   if (dtype_type->isa<TypeNone>()) {
-    if (input_type_id == kNumberTypeBool) {
+    static const std::set<TypeId> integral_types = {kNumberTypeBool,   kNumberTypeInt8,   kNumberTypeInt16,
+                                                  kNumberTypeInt32,  kNumberTypeInt64,  kNumberTypeUInt8,
+                                                  kNumberTypeUInt16, kNumberTypeUInt32, kNumberTypeUInt64};
+    if (integral_types.count(input_type_id) != 0) {
       return std::make_shared<TensorType>(kInt64);
     }
     return input_type;

@@ -60,6 +60,17 @@ TEST_P(TestCumsumExt, dyn_shape) {
 INSTANTIATE_TEST_CASE_P(
   TestCumsumExt, TestCumsumExt,
   testing::Values(
+    CumsumExtShapeParams{{3, 4}, kBool, CreateScalar<int64_t>(1), kNone, {3, 4}, kInt64},
+    CumsumExtShapeParams{{3, 4}, kInt8, CreateScalar<int64_t>(1), kNone, {3, 4}, kInt64},
+    CumsumExtShapeParams{{3, 4}, kInt16, CreateScalar<int64_t>(1), kNone, {3, 4}, kInt64},
+    CumsumExtShapeParams{{3, 4}, kInt32, CreateScalar<int64_t>(1), kNone, {3, 4}, kInt64},
+    CumsumExtShapeParams{{3, 4}, kInt64, CreateScalar<int64_t>(1), kNone, {3, 4}, kInt64},
+    CumsumExtShapeParams{{3, 4}, kUInt8, CreateScalar<int64_t>(1), kNone, {3, 4}, kInt64},
+    CumsumExtShapeParams{{3, 4}, kUInt16, CreateScalar<int64_t>(1), kNone, {3, 4}, kInt64},
+    CumsumExtShapeParams{{3, 4}, kUInt32, CreateScalar<int64_t>(1), kNone, {3, 4}, kInt64},
+    CumsumExtShapeParams{{3, 4}, kUInt64, CreateScalar<int64_t>(1), kNone, {3, 4}, kInt64},
+    CumsumExtShapeParams{{3, 4}, kFloat32, CreateScalar<int64_t>(1), kNone, {3, 4}, kFloat32},
+    CumsumExtShapeParams{{3, 4}, kInt32, CreateScalar<int64_t>(1), CreatePyInt(kNumberTypeInt32), {3, 4}, kInt32},
     CumsumExtShapeParams{
       {3, 4, 5}, kFloat32, CreateScalar<int64_t>(2), CreatePyInt(kNumberTypeFloat64), {3, 4, 5}, kFloat64},
     CumsumExtShapeParams{
