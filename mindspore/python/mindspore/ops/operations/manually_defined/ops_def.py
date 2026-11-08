@@ -1633,6 +1633,14 @@ def infer_value_for_ReduceMean(input_x, axis, keep_dims):
 
 def infer_value_for_ReduceAll(input_x, axis, keep_dims):
     """Infer value for ReduceAll op."""
+    if input_x is not None and isinstance(axis, (tuple, list)) and not axis:
+        output_dtype = mstype.uint8 if input_x.dtype == mstype.uint8 else mstype.bool_
+        return Tensor(np.not_equal(input_x.asnumpy(), 0), dtype=output_dtype)
+    if input_x is not None and axis is not None and input_x.dtype == mstype.uint8:
+        value = input_x.asnumpy()
+        if not isinstance(axis, int):
+            axis = tuple(set(axis)) if axis else tuple(range(value.ndim))
+        return Tensor(np.all(value, axis, keepdims=keep_dims), dtype=mstype.uint8)
     return _infer_value_for_Reduce(input_x, axis, keep_dims, 'ReduceAll')
 
 

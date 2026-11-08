@@ -345,9 +345,11 @@ int ReduceCpuKernelFunc<T, InT>::Resize(const std::vector<KernelTensor *> &input
 template <typename T, typename InT>
 void ReduceCpuKernelFunc<T, InT>::ChooseFunc() {
   if constexpr (!std::is_same<T, InT>::value) {
-    // Only reduce "any" reads an input element that differs from the bool output element, so the input elements
-    // must be converted one by one instead of being reinterpreted as bool elements.
-    if (kernel_name_ == kReduceAny) {
+    if (kernel_name_ == kReduceAll) {
+      // The uint8 result is reduced directly from the existing bool workspace.
+      reduce_type_ = ReduceFuncType::kReduceAllType;
+      reduce_func_ = ReduceAll<InT, T>;
+    } else if (kernel_name_ == kReduceAny) {
       reduce_type_ = ReduceFuncType::kReduceAnyType;
       reduce_func_ = ReduceAny<InT, T>;
     } else {
@@ -449,6 +451,13 @@ bool ReduceCpuKernelFunc<T, InT>::RunFunc(const std::vector<kernel::KernelTensor
   size_t input_size = inputs[0]->size() / sizeof(InT);
   auto *input_addr = GetDeviceAddress<InT>(inputs, kIndex0);
   auto *output_addr = GetDeviceAddress<T>(outputs, kIndex0);
+  if (kernel_name_ == kReduceAll && !inputs[kIndex1]->GetType()->isa<TypeNone>() &&
+      inputs[kIndex1]->GetValueWithCheck<std::vector<int64_t>>().empty()) {
+    for (size_t i = 0; i < input_size; ++i) {
+      output_addr[i] = static_cast<T>(ReduceElementToBool(input_addr[i]));
+    }
+    return true;
+  }
   if (need_skip_execute_ && SkipExecute(input_addr, output_addr, inputs[0]->size(), outputs[0]->size(), kernel_name_)) {
     return true;
   }
@@ -623,7 +632,7 @@ static std::vector<std::pair<KernelAttr, SpecializeReduceFuncCreator>> kernel_al
   {REDUCE_AXIS_OPT_CPU_REG(kNumberTypeInt16, kNumberTypeInt64, bool)},
   {REDUCE_AXIS_OPT_CPU_REG(kNumberTypeInt32, kNumberTypeInt64, bool)},
   {REDUCE_AXIS_OPT_CPU_REG(kNumberTypeInt64, kNumberTypeInt64, bool)},
-  {REDUCE_AXIS_OPT_CPU_REG(kNumberTypeUInt8, kNumberTypeInt64, bool)},
+  {REDUCE_ANY_CPU_REG(kNumberTypeUInt8, kNumberTypeUInt8, uint8_t, bool)},
   {REDUCE_AXIS_OPT_CPU_REG(kNumberTypeUInt16, kNumberTypeInt64, bool)},
   {REDUCE_AXIS_OPT_CPU_REG(kNumberTypeUInt32, kNumberTypeInt64, bool)},
   {REDUCE_AXIS_OPT_CPU_REG(kNumberTypeUInt64, kNumberTypeInt64, bool)},

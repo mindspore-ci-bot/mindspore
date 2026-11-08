@@ -35,9 +35,14 @@ class ReduceAllAscend : public AclnnKernelMod {
 
  private:
   DEFINE_GET_WORKSPACE_FOR_RESIZE()
+  DEFINE_GET_WORKSPACE_FOR_OPS(aclnnNeScalar, NeScalar)
+  DEFINE_GET_WORKSPACE_FOR_OPS(aclnnCast, Cast)
 
   std::vector<int64_t> axis_;
   bool keep_dims_{false};
+  bool empty_axis_{false};
+  KernelTensor truth_;
+  ScalarPtr zero_;
 };
 }  // namespace reduce_all
 }  // namespace kernel

@@ -529,7 +529,7 @@ def all(input, dim=None, keepdim=False):
         input (Tensor): The input Tensor.
 
     Returns:
-        Tensor
+        Tensor, has dtype ``uint8`` if `input` has dtype ``uint8``, otherwise has dtype ``bool_``.
 
     Supported Platforms:
         ``Ascend`` ``GPU`` ``CPU``
@@ -549,11 +549,12 @@ def all(input, dim=None, keepdim=False):
     Args:
         input (Tensor): The input tensor.
         dim (Union[int, tuple[int], list[int], Tensor], optional): The dimension or dimensions to reduce.
-            If ``None``, all dimensions are reduced. Default ``None`` .
+            If ``None``, all dimensions are reduced. On Ascend, an empty tuple or list returns element-wise truth
+            values with the same shape as `input`, regardless of `keepdim`. Default ``None`` .
         keepdim (bool, optional): Whether the output tensor has dim retained or not. Default ``False`` .
 
     Returns:
-        Tensor
+        Tensor, has dtype ``uint8`` if `input` has dtype ``uint8``, otherwise has dtype ``bool_``.
 
     Supported Platforms:
         ``Ascend`` ``GPU`` ``CPU``

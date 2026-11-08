@@ -68,7 +68,12 @@ TEST_P(TestReduce, dyn_shape) {
   auto prim = std::make_shared<Primitive>(reduce_mode);
   auto op_impl = reduce_op_map.second;
   ASSERT_NE(op_impl, nullptr);
-  auto expect_shape = std::make_shared<abstract::Shape>(param.out_shape);
+  auto out_shape = param.out_shape;
+  if (prim->name() == kNameReduceAll && param.axis->isa<ValueTuple>() &&
+      param.axis->cast<ValueTuplePtr>()->value().empty()) {
+    out_shape = param.x_shape;
+  }
+  auto expect_shape = std::make_shared<abstract::Shape>(out_shape);
   auto expect_type = std::make_shared<TensorType>(type);
   auto inferred_shape = op_impl->InferShape(prim, {x, axis, keep_dims});
   auto inferred_type = op_impl->InferType(prim, {x, axis, keep_dims});

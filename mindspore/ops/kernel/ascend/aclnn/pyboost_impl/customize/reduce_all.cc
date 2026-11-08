@@ -41,6 +41,20 @@ tensor::TensorPtr ReduceAllAscendCustomize(const tensor::TensorPtr &input_tensor
 
   TensorToDevice(input_tensor);
   TensorMalloc(output);
+  if (axis.has_value() && axis_vector.empty()) {
+    // ATen all_dims_default keeps the input shape when no dimensions are selected.
+    if (input_tensor->data_type() == kNumberTypeUInt8) {
+      auto truth = std::make_shared<tensor::Tensor>(kNumberTypeBool, input_tensor->shape());
+      TensorMalloc(truth);
+      ScalarPtr zero;
+      MAKE_SCALAR(0, kNumberTypeUInt8, zero);
+      DISPATCH_ACLNN(aclnnNeScalar, input_tensor, zero, truth);
+      DISPATCH_ACLNN(aclnnCast, truth, kNumberTypeUInt8, output);
+    } else {
+      DISPATCH_ACLNN(aclnnCast, input_tensor, kNumberTypeBool, output);
+    }
+    return output;
+  }
   DISPATCH_ACLNN(aclnnAll, input_tensor, axis_vector, keep_dims_imm, output);
   return output;
 }

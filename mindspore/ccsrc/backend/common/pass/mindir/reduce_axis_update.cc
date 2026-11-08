@@ -199,6 +199,11 @@ bool ReduceAxisUpdate::CheckMatchedDAG(const PatternMap &, const FuncGraphPtr &g
   MS_LOG(INFO) << "Axis input is " << input_axis->DebugString() << ".";
 
   auto axis_value_node = input_axis->cast<ValueNodePtr>();
+  // ReduceAll keeps explicit empty axes for elementwise truth conversion in its kernel.
+  // Expanding them to all axes would conflict with the inferred, unchanged input shape.
+  if (IsPrimitiveCNode(cnode, prim::kPrimReduceAll) && axis_value_node != nullptr && IsAxisEmpty(axis_value_node)) {
+    return false;
+  }
   if (axis_value_node == nullptr ||
       (!(IsAxisEmpty(axis_value_node) || IsAxisNone(cnode, axis_value_node)) && !IsInputScalar(input_x))) {
     MS_LOG(INFO) << "Axis input of node " << node->fullname_with_scope()

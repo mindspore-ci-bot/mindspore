@@ -98,6 +98,15 @@ class ArrayReduceGpuKernelMod : public NativeGpuKernelMod {
   template <typename T>
   bool LaunchReduceAllKernel(const std::vector<KernelTensor *> &inputs, const std::vector<KernelTensor *> &workspace,
                              const std::vector<KernelTensor *> &outputs, void *stream_ptr) {
+    if (!inputs[kIndex1]->GetType()->isa<TypeNone>() &&
+        inputs[kIndex1]->GetValueWithCheck<std::vector<int64_t>>().empty()) {
+      if (!is_null_input_) {
+        // bool and uint8 outputs both store one byte per truth value.
+        CastKernelTensor<T, bool>(inputs[kIndex0], outputs[kIndex0], reinterpret_cast<cudaStream_t>(stream_ptr),
+                                  kernel_name_);
+      }
+      return true;
+    }
     if (!std::is_same_v<T, bool> && !is_null_input_) {
       auto input_tensor = inputs[kIndex0];
       constexpr size_t kCastWorkspaceIdx = 2;
@@ -115,6 +124,7 @@ class ArrayReduceGpuKernelMod : public NativeGpuKernelMod {
                                         const std::vector<kernel::KernelTensor *> &, void *)>;
   ReduceFunc kernel_func_;
   static std::vector<std::pair<KernelAttr, ReduceFunc>> all_any_list_;
+  static std::vector<std::pair<KernelAttr, ReduceFunc>> all_list_;
   static std::vector<std::pair<KernelAttr, ReduceFunc>> prod_list_;
   static std::vector<std::pair<KernelAttr, ReduceFunc>> sum_list_;
   static std::vector<std::pair<KernelAttr, ReduceFunc>> max_min_list_;

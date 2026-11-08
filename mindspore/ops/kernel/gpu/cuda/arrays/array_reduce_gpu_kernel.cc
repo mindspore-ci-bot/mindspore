@@ -165,11 +165,22 @@ std::vector<std::pair<KernelAttr, ArrayReduceGpuKernelMod::ReduceFunc>> ArrayRed
   {REDUCE_REGISTER_COMPLEX(kNumberTypeComplex128, kNumberTypeInt64, Complex<double>)},
 };
 
+std::vector<std::pair<KernelAttr, ArrayReduceGpuKernelMod::ReduceFunc>> ArrayReduceGpuKernelMod::all_list_ = [] {
+  auto all_list = all_any_list_;
+  // ReduceAll preserves uint8; the shared ReduceAny registrations keep their original bool output.
+  for (auto &entry : all_list) {
+    if (entry.first.GetInputAttr(kIndex0).dtype == kNumberTypeUInt8) {
+      entry.first.SetOutputAttr(kIndex0, kNumberTypeUInt8, kOpFormat_DEFAULT);
+    }
+  }
+  return all_list;
+}();
+
 std::map<std::string, std::vector<std::pair<KernelAttr, ArrayReduceGpuKernelMod::ReduceFunc>>>
   ArrayReduceGpuKernelMod::kernel_attr_list_ = {
     {prim::kPrimReduceSum->name(), sum_list_},     {prim::kPrimReduceMean->name(), mean_list_},
     {prim::kPrimReduceProd->name(), prod_list_},   {prim::kPrimReduceMax->name(), max_min_list_},
-    {prim::kPrimReduceMin->name(), max_min_list_}, {prim::kPrimReduceAll->name(), all_any_list_},
+    {prim::kPrimReduceMin->name(), max_min_list_}, {prim::kPrimReduceAll->name(), all_list_},
     {prim::kPrimReduceAny->name(), all_any_list_}};
 
 std::vector<KernelAttr> ArrayReduceGpuKernelMod::GetOpSupport() {

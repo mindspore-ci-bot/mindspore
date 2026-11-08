@@ -59,10 +59,10 @@ class ReduceCpuKernelMod : public NativeCpuKernelMod {
                       const std::vector<KernelTensor *> &outputs) {
     auto input_type = inputs[kIndex0]->dtype_id();
     auto input_tensor = inputs[kIndex0];
-    auto cast_tensor = workspace[kIndex0];
     if (CheckShapeNull(input_tensor->GetDeviceShapeVector(), kernel_type_, "input")) {
       return func_obj_->RunFunc(inputs, workspace, outputs);
     }
+    auto cast_tensor = input_type == kNumberTypeBool ? input_tensor : workspace[kIndex0];
     switch (input_type) {
       REDUCE_DO_BOOL_CAST(kNumberTypeUInt8, uint8_t);
       REDUCE_DO_BOOL_CAST(kNumberTypeUInt16, uint16_t);

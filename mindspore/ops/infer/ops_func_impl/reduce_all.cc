@@ -15,6 +15,7 @@
  */
 
 #include "infer/ops_func_impl/reduce_all.h"
+#include "ir/tensor.h"
 #include "primitive/op_name.h"
 #include "mindspore/ops/ops_utils/op_utils.h"
 #include "infer/ops_func_impl/reduce_arithmetic.h"
@@ -44,6 +45,10 @@ BaseShapePtr ReduceAllFuncImpl::InferShape(const PrimitivePtr &primitive,
     }
   }
 
+  const auto axis = GetArrayValue<int64_t>(input_args[kInputIndex1]);
+  if (axis.has_value() && axis->size() == 0) {
+    return input_args[kInputIndex0]->GetShape()->Clone();
+  }
   return ReduceInferShape(primitive, input_args);
 }
 
@@ -51,15 +56,26 @@ TypePtr ReduceAllFuncImpl::InferType(const PrimitivePtr &primitive,
                                      const std::vector<AbstractBasePtr> &input_args) const {
   MS_EXCEPTION_IF_NULL(input_args[0]);
   MS_EXCEPTION_IF_NULL(input_args[0]->GetType());
-  return std::make_shared<TensorType>(kBool);
+  auto input_type = input_args[0]->GetType()->cast<TensorTypePtr>();
+  MS_EXCEPTION_IF_NULL(input_type);
+  auto output_type = input_type->element()->type_id() == kNumberTypeUInt8 ? kUInt8 : kBool;
+  return std::make_shared<TensorType>(output_type);
 }
 
 ShapeArray ReduceAllFuncImpl::InferShape(const PrimitivePtr &primitive, const ValuePtrList &input_values) const {
+  const auto axis = input_values[kInputIndex1]->cast<ValueTuplePtr>();
+  if (axis != nullptr && axis->value().empty()) {
+    const auto input = input_values[kInputIndex0]->cast<tensor::TensorPtr>();
+    MS_EXCEPTION_IF_NULL(input);
+    return {input->shape()};
+  }
   return ReduceInferShape(primitive, input_values);
 }
 
 TypePtrList ReduceAllFuncImpl::InferType(const PrimitivePtr &primitive, const ValuePtrList &input_values) const {
-  return {kBool};
+  const auto &input_tensor = input_values[kInputIndex0]->cast<tensor::TensorPtr>();
+  MS_EXCEPTION_IF_NULL(input_tensor);
+  return {input_tensor->data_type() == kNumberTypeUInt8 ? kUInt8 : kBool};
 }
 
 REGISTER_SIMPLE_INFER(kNameReduceAll, ReduceAllFuncImpl)
