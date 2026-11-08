@@ -1,11 +1,13 @@
 addcdiv:
     description: |
-        addcdiv_ext(input, tensor1, tensor2, *, value=1) -> Tensor
+        addcdiv(input, tensor1, tensor2, *, value=1) -> Tensor
 
-        Performs the element-wise division of tensor tensor1 by tensor tensor2,
-        multiply the result by the scalar value and add it to input data.
+        Performs the element-wise division of ``tensor1`` by ``tensor2``,
+        multiplies the result by the scalar ``value`` and adds it to ``input``.
+        The three input tensors must be broadcastable to a common shape.
 
         .. math::
+
             y[i] = input[i] + value * (tensor1[i] / tensor2[i])
 
         .. warning::
@@ -20,13 +22,14 @@ addcdiv:
             value (Number, optional): The multiplier for tensor1/tensor2. Default: ``1`` .
 
         Returns:
-            Tensor, has the same shape and dtype as tensor1/tensor2.
+            Tensor with the broadcast shape of `input`, `tensor1` and `tensor2`. Its dtype is determined
+            by type promotion of the three tensors. A floating zero-dimensional tensor does not
+            promote the dtype of a dimensional floating tensor. The scalar `value` does not
+            participate in type promotion.
 
         Raises:
-            TypeError: If dtype of `tensor1`, `tensor2`, or `input` is not tensor.
-            ValueError: If `tensor1` could not be broadcast to a tensor with shape of `tensor2`.
-            ValueError: If `value` could not be broadcast to tensors with shapes of `tensor1/tensor2`.
-            ValueError: If `input` could not be broadcast to tensors with shapes of `value*(tensor1/tensor2)`.
+            TypeError: If `input`, `tensor1` or `tensor2` is not a Tensor.
+            ValueError: If the shapes of `input`, `tensor1` and `tensor2` cannot be broadcast together.
 
         Supported Platforms:
             ``Ascend``
@@ -34,10 +37,10 @@ addcdiv:
         Examples:
             >>> import mindspore
             >>> import numpy as np
-            >>> from mindspore import Tensor, ops
+            >>> from mindspore import Tensor, mint
             >>> input_data = Tensor(np.array([1, 1, 1, 1]), mindspore.float32)
             >>> x1 = Tensor(np.array([1, 2, 3, 4]), mindspore.float32)
             >>> x2 = Tensor(np.array([4, 3, 2, 1]), mindspore.float32)
-            >>> y = ops.addcdiv_ext(input_data, x1, x2, value=1)
+            >>> y = mint.addcdiv(input_data, x1, x2, value=1)
             >>> print(y)
             [1.25      1.6666667 2.5       5.       ]

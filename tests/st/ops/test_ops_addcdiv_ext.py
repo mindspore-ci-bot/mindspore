@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ============================================================================
+"""Regression for public mint.addcdiv forward and backward execution modes."""
 import pytest
 import numpy as np
 import mindspore as ms
@@ -37,7 +38,7 @@ def addcdiv_ext_forward_func(x1, x2, x3, value=1):
 
 @test_utils.run_with_cell
 def addcdiv_ext_backward_func(x1, x2, x3, value=1):
-    return ms.grad(addcdiv_ext_forward_func)(x1, x2, x3, value=value)
+    return ms.grad(addcdiv_ext_forward_func, grad_position=(0, 1, 2))(x1, x2, x3, value=value)
 
 @test_utils.run_with_cell
 def addcdiv_ext_vmap_func(x):
@@ -49,7 +50,7 @@ def addcdiv_ext_vmap_func(x):
 def test_ops_addcdiv_ext_normal(mode):
     """
     Feature: pyboost function.
-    Description: test function argmin forward.
+    Description: Check addcdiv forward and all three broadcast-reduced gradients.
     Expectation: expect correct result.
     """
     x1, x2, x3 = generate_random_input([1, 3], [3, 1], [1, 3], np.float32)
@@ -66,15 +67,27 @@ def test_ops_addcdiv_ext_normal(mode):
             jit(addcdiv_ext_backward_func, backend="ms_backend", jit_config=JitConfig(jit_level="O0"))
         )(ms.Tensor(x1), ms.Tensor(x2), ms.Tensor(x3), value=value)
     expect = generate_expect_forward_output(x1, x2, x3, value)
-    print(output_grad)
     np.testing.assert_allclose(output.asnumpy(), expect, rtol=1e-3)
+    output_shape = np.broadcast_shapes(x1.shape, x2.shape, x3.shape)
+    expected_grads = [np.ones(output_shape),
+                      np.broadcast_to(value / x3, output_shape),
+                      np.broadcast_to(-value * x2 / (x3 * x3), output_shape)]
+    for original, grad, reference in zip((x1, x2, x3), output_grad, expected_grads):
+        while reference.ndim > original.ndim:
+            reference = reference.sum(axis=0)
+        for axis, size in enumerate(original.shape):
+            if size == 1:
+                reference = reference.sum(axis=axis, keepdims=True)
+        assert grad.shape == original.shape
+        assert grad.dtype == ms.float32
+        np.testing.assert_allclose(grad.asnumpy(), reference, rtol=1e-3, atol=1e-3)
 
 @arg_mark(plat_marks=['platform_ascend'], level_mark='level1',
           card_mark='onecard', mem_peak=1024.00)
 def test_ops_addcdiv_ext_forwad_dynamic_shape():
     """
-    Feature: Test argmin with dynamic shape in pynative mode and KBK mode.
-    Description: call mint.argmin with valid input, dim and keepdim.
+    Feature: Test addcdiv with dynamic shape in pynative mode and KBK mode.
+    Description: Call mint.addcdiv with broadcastable dynamic inputs and scalar value.
     Expectation: return the correct value.
     """
     input1_x1, input1_x2, input1_x3 = generate_random_input([1, 3], [3, 1], [1, 3], np.float32)
