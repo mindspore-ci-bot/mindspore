@@ -13,6 +13,9 @@ bincount_ext:
     .. warning::
         This is an experimental API that is subject to change or deletion.
 
+    Note:
+        With `weights` specified, a compiled graph with dynamic input shape does not support an empty runtime input.
+
     Args:
         input (Tensor): A one-dimensional tensor.
         weights (Tensor, optional): Weights with the same shape as the `input`. Default: ``None``.
@@ -20,7 +23,8 @@ bincount_ext:
 
     Returns:
         Tensor. If input is non-empty, the output shape is :math:`(\max(\max(input)+1, minlength), )`,
-        otherwise the shape is :math:`(0, )`.
+        otherwise the shape is :math:`(\max(minlength, 0), )` and the dtype is int64, even when `weights`
+        is specified. For an empty input with empty `weights`, a positive `minlength` produces zeros.
 
     Raises:
         TypeError: If `input` or `weights` is not a Tensor.
@@ -31,12 +35,13 @@ bincount_ext:
         ``Ascend``
 
     Examples:
-        >>> from mindspore import ops, Tensor
-        >>> print(ops.auto_generate.bincount_ext(Tensor(np.arange(5))))
+        >>> import numpy as np
+        >>> from mindspore import mint, Tensor
+        >>> print(mint.bincount(Tensor(np.arange(5))))
         [1 1 1 1 1]
-        >>> print(ops.auto_generate.bincount_ext(Tensor(np.array([0, 1, 1, 3, 2, 1, 7]))))
+        >>> print(mint.bincount(Tensor(np.array([0, 1, 1, 3, 2, 1, 7]))))
         [1 3 1 1 0 0 0 1]
         >>> w = Tensor(np.array([0.3, 0.5, 0.2, 0.7, 1., -0.6])) # weights
         >>> x = Tensor(np.array([0, 1, 1, 2, 2, 2]))
-        >>> print(ops.auto_generate.bincount_ext(x,  weights=w, minlength=5))
+        >>> print(mint.bincount(x, weights=w, minlength=5))
         [0.3 0.7 1.1 0.  0. ]

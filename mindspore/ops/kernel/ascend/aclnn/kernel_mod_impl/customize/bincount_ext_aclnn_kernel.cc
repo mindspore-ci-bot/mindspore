@@ -131,8 +131,22 @@ void BincountExtAscend::GetWorkSpaceInfo(const std::vector<KernelTensor *> &inpu
   origin_output_typeptr_ = outputs[0]->GetType();
 
   min_length_ = device::ascend::ConvertKernelTensor<int64_t>(inputs[kIndex2]);
+  if (input_dim_ == 1 && input_numel_ == 0 && min_length_ < 0) {
+    min_length_ = 0;
+  }
   outputs[kIndex0]->SetShapeVector({min_length_});
   outputs[kIndex0]->set_tensor_storage_info(nullptr);
+  if (input_dim_ == 1 && input_numel_ == 0) {
+    // Resize computed the placeholder size before GetWorkSpaceInfo changed the shape.
+    // Positive minlength still runs ACLNN and needs the full output buffer allocated.
+    SetKernelTensorSize(outputs[kIndex0]);
+    SetOutputSizeList({outputs[kIndex0]->size()});
+  }
+  if (input_dim_ == 1 && input_numel_ == 0 && min_length_ == 0) {
+    MS_LOG(DEBUG) << "BincountExt KBK empty output: skip aclnnBincount workspace";
+    output_shape_[kIndex0] = {0};
+    return;
+  }
   GetWorkspaceForResizeBincount(inputs[kIndex0], inputs[kIndex1], min_length_, outputs[kIndex0]);
   // Check if null tensor
   if (!(input_dim_ == 1 && input_numel_ == 0)) {
@@ -151,6 +165,10 @@ bool BincountExtAscend::Launch(const std::vector<KernelTensor *> &inputs, const 
                                const std::vector<KernelTensor *> &outputs, void *stream_ptr) {
   MS_EXCEPTION_IF_NULL(stream_ptr);
   MS_LOG(DEBUG) << "Run BincountExt start.";
+  if (input_dim_ == 1 && input_numel_ == 0 && min_length_ == 0) {
+    MS_LOG(DEBUG) << "BincountExt KBK empty output: skip aclnnBincount launch";
+    return true;
+  }
 
   auto ouptut_shape = min_length_;
 
@@ -184,6 +202,7 @@ bool BincountExtAscend::Launch(const std::vector<KernelTensor *> &inputs, const 
     EnsureOutputDeviceMemory(outputs[kIndex0], device_context, stream_ptr, previous_output_size);
   }
   // Update workspace and run aclnnBincount
+  MS_LOG(DEBUG) << "BincountExt KBK dispatch aclnnBincount, output length: " << ouptut_shape;
   auto res = GEN_EXECUTOR_CUST(op_type_Bincount_, inputs[kIndex0], inputs[kIndex1], ouptut_shape, outputs[kIndex0]);
   UpdateWorkspace(res);
   executor_ = std::get<kIndex1>(res);

@@ -12,13 +12,18 @@ mindspore.mint.bincount
     .. warning::
         这是一个实验性API，后续可能修改或删除。
 
+    .. note::
+        指定 `weights` 时，输入shape为动态的编译图不支持运行时传入空输入。
+
     参数：
         - **input** (Tensor) - 一维的tensor。
         - **weights** (Tensor，可选) - 权重，与 `input` 的shape相同。默认值： ``None`` 。
         - **minlength** (int，可选) - 输出tensor的最小长度，应为非负数。默认值： ``0`` 。
 
     返回：
-        Tensor。如果输入为非空，输出shape为 :math:`(\max(\max(input)+1, minlength), )`，否则shape为 :math:`(0, )`。
+        Tensor。如果输入为非空，输出shape为 :math:`(\max(\max(input)+1, minlength), )`。
+        如果输入为空，输出shape为 :math:`(\max(minlength, 0), )`，数据类型为int64，即使指定了 `weights` 也是如此。
+        输入和 `weights` 均为空且 `minlength` 为正数时，输出元素均为0。
 
     异常：
         - **TypeError** - 如果 `input` 或 `weights` 不是Tensor。

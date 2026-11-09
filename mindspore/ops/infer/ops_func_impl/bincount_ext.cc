@@ -29,6 +29,10 @@ namespace mindspore {
 namespace ops {
 namespace {
 TypePtr BincountExtInferType(const PrimitivePtr &primitive, const std::vector<AbstractBasePtr> &input_args) {
+  // PTA returns int64 for an empty one-dimensional input, even with weights.
+  if (input_args[kInputIndex0]->GetShape()->GetShapeVector() == ShapeVector{0}) {
+    return std::make_shared<TensorType>(kInt64);
+  }
   // if weight is not None, check weight type
   if (!input_args[kInputIndex1]->GetType()->isa<TypeNone>()) {
     if (input_args[kInputIndex1]->GetType()->cast<TensorTypePtr>()->element()->type_id() == kNumberTypeFloat32) {
@@ -70,6 +74,11 @@ ShapeArray BincountExtFuncImpl::InferShape(const PrimitivePtr &primitive, const 
 }
 
 TypePtrList BincountExtFuncImpl::InferType(const PrimitivePtr &primitive, const ValuePtrList &input_values) const {
+  const auto &input_tensor = input_values[kInputIndex0]->cast<tensor::TensorPtr>();
+  MS_EXCEPTION_IF_NULL(input_tensor);
+  if (input_tensor->shape() == ShapeVector{0}) {
+    return {kInt64};
+  }
   // check if weight tensor is exist
   if (input_values[kInputIndex1] != mindspore::kNone) {
     const auto &weight_tensor = input_values[kInputIndex1]->cast<tensor::TensorPtr>();

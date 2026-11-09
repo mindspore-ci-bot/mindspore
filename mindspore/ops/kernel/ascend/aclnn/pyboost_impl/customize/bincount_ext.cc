@@ -64,8 +64,12 @@ tensor::TensorPtr BincountExtAscendCustomize(const tensor::TensorPtr &input_tens
   op->set_stream_id(CurrentStream::id());
   auto output_shape = GetValue<int64_t>(min_length);
 
-  // Check if null tensor
-  if (!(input_tensor->DataDim() == 1 && input_tensor->DataSize() == 0)) {
+  const bool is_empty_input = input_tensor->DataDim() == 1 && input_tensor->DataSize() == 0;
+  // PTA returns a zero-length tensor for every nonpositive minlength on this branch.
+  if (is_empty_input && output_shape < 0) {
+    output_shape = 0;
+  }
+  if (!is_empty_input) {
     auto min_op = CREATE_PYBOOST_OP(Min, device::DeviceType::kAscend);
     auto min_tensor = min_op->Call(input_tensor);
     auto max_op = CREATE_PYBOOST_OP(Max, device::DeviceType::kAscend);
@@ -92,12 +96,20 @@ tensor::TensorPtr BincountExtAscendCustomize(const tensor::TensorPtr &input_tens
   auto simple_infer_ptr = op->output_value_simple_info();
   simple_infer_ptr->shape_vector_ = ShapeArray{output_real};
 
-  TensorToDevice(op, input_tensor, weight_tensor);
+  const bool skip_aclnn = is_empty_input && output_shape == 0;
+  if (!skip_aclnn) {
+    TensorToDevice(op, input_tensor, weight_tensor);
+  }
   TensorMalloc(op, op->outputs());
 
-  // Async
-  const auto &output = op->output(kIndex0);
-  DISPATCH_LAUNCH_ACLNN(aclnnBincount, input_tensor, weight_tensor, output_shape, output);
+  // Like PTA, an empty output needs no ACLNN workspace query or submission.
+  if (!skip_aclnn) {
+    MS_LOG(DEBUG) << "BincountExt PyBoost dispatch aclnnBincount, output length: " << output_shape;
+    const auto &output = op->output(kIndex0);
+    DISPATCH_LAUNCH_ACLNN(aclnnBincount, input_tensor, weight_tensor, output_shape, output);
+  } else {
+    MS_LOG(DEBUG) << "BincountExt PyBoost empty output: skip aclnnBincount";
+  }
 
   return op->output(kIndex0);
 }

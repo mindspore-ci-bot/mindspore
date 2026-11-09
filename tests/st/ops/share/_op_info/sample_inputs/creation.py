@@ -1150,8 +1150,10 @@ def error_inputs_bincount_common(op_info: OpInfo, dtype=None, device=None, **kwa
          {}, (ValueError, RuntimeError), "weights_shape_mismatch"),
         (make_tensor_with_np_array(np.array([0, -1, 2], dtype=np.int64), dtype=ms.int32, device=device),
          (), {}, (ValueError, RuntimeError), "negative_input"),
+        # PTA returns an empty int64 tensor for a nonpositive minlength even when weights are non-empty,
+        # so the mismatch is only observable once a positive minlength forces the ACLNN submission.
         (make_tensor_with_np_array(np.array([], dtype=np.int64), dtype=ms.int32, device=device),
-         (valid_weights,), {}, (ValueError, RuntimeError), "empty_input_weights_mismatch"),
+         (valid_weights,), {"minlength": 5}, (ValueError, RuntimeError), "empty_input_weights_mismatch"),
     )
     for op_input, op_args, op_kwargs, op_error_type, error_info in error_cases:
         yield OpErrorInput(
