@@ -105,7 +105,7 @@ class BaseOpPrimPyGenerator(BaseGenerator):
             if len(type_cast) == 1:
                 assign_str += gen_utils.get_type_str(list(type_cast)[0]) + ', '
             else:
-                assign_str += '(' + ', '.join(gen_utils.get_type_str(ct) for ct in type_cast) + '), '
+                assign_str += '(' + ', '.join(gen_utils.get_type_str(ct) for ct in sorted(type_cast)) + '), '
             assign_str += gen_utils.get_type_str(arg.arg_dtype) + ')'
         else:
             assign_str = arg.arg_name

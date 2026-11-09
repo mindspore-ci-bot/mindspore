@@ -290,7 +290,7 @@ def process_input_args(op_proto: OpProto):
             if type_cast is None
             else ", ".join(
                 "DT_" + type.replace("[", "_").replace("]", "").upper()
-                for type in type_cast
+                for type in sorted(type_cast)
             )
         )
 

@@ -375,7 +375,7 @@ class OpTemplateParser:
                     f"Generate failed. Check if {arg_handler} is registered in TensorFuncRegCppGenerator.")
         else:
             arg_dtype = arg.arg_dtype
-            for cast_type in arg.type_cast:
+            for cast_type in sorted(arg.type_cast):
                 arg_dtype += f'|{cast_type}'
 
         # handle disable scalar tensor
