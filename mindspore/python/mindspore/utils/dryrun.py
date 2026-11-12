@@ -60,6 +60,10 @@ def set_simulation():
     without occupying device card. In the PyNative mode, once it is enabled, if values are fetched from the device to
     the host, the Python call stack log will be printed to inform users that these values are inaccurate.
 
+    Note:
+        Dumping the operator execution order is not controlled by dryrun. To dump it for the execution order
+        check, set the environment variable ``MS_DEV_SAVE_EXECUTE_ORDER`` to a non-zero value as well.
+
     Supported Platforms:
         ``Ascend``
 
