@@ -124,6 +124,7 @@ constexpr auto kCompilerCachePath = "MS_COMPILER_CACHE_PATH";
 constexpr auto kSimulationLevel = "MS_SIMULATION_LEVEL";
 constexpr auto kSimulationLevelCompileGraph = "0";
 constexpr auto kSimulationLevelCompileKernel = "1";
+constexpr auto kSaveExecuteOrder = "MS_DEV_SAVE_EXECUTE_ORDER";
 
 // comm
 constexpr auto kHCCLWorldGroup = "hccl_world_group";

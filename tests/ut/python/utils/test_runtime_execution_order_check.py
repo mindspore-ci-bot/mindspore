@@ -394,6 +394,16 @@ class TestDetectCycleInGraph(unittest.TestCase):
 class TestCommExecOrderCheck(unittest.TestCase):
     """Test cases for CommExecOrderCheck class validation logic."""
 
+    def setUp(self):
+        """Reset the CommExecOrderCheck singleton before each test.
+
+        The singleton caches the checker from `CommExecOrderChecker.get_instance()`
+        on first construction, so a real C++ checker created by an earlier test
+        would survive the per-test `patch` and break subsequent assertions.
+        """
+        from mindspore.utils.runtime_execution_order_check import CommExecOrderCheck
+        CommExecOrderCheck._instance = None
+
     @patch('mindspore.log.error')
     def test_end_before_start(self, mock_logger):
         """Test calling end action before start."""

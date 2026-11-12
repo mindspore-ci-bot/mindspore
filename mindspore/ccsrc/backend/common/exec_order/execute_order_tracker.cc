@@ -77,9 +77,10 @@ void WriteCsvFile(const std::string &real_path, const std::vector<T> &data_list,
 
 bool EnableExecuteOrderDump() {
   // Static variables cache calculation results
+  // Full operator orders are expensive to dump, so keep it opt-in for verification runs.
   static const bool should_dump = []() {
-    const bool is_dry_run = !common::GetEnv(kSimulationLevel).empty();
-    return is_dry_run;
+    const auto save_order_env = common::GetEnv(kSaveExecuteOrder);
+    return !save_order_env.empty() && save_order_env != "0";
   }();
   return should_dump;
 }

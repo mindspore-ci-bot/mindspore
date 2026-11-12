@@ -284,7 +284,8 @@ class RankFolderParser:
                 )
             rank_result = self.parse_rank_folder(execute_order_path, rank_id)
             if rank_result:
-                result[rank_id] = rank_result[1]  # Extract execute orders
+                # Keep invalid ranks as empty lists instead of dropping them.
+                result[rank_id] = rank_result[1] or []  # Extract execute orders
             return result
 
         # If the path is a directory containing rank_{x} folders, parse all
@@ -306,8 +307,11 @@ class RankFolderParser:
             for future in as_completed(futures):
                 try:
                     rank_id, execute_orders = future.result()
-                    if execute_orders:
-                        result[rank_id] = execute_orders
+                    if execute_orders is None:
+                        logger.warning(f"Rank {rank_id} has no valid comm_execute_order.csv data, "
+                                       f"it will be reported as skipped.")
+                    # Keep invalid ranks as empty lists instead of dropping them.
+                    result[rank_id] = execute_orders or []
                 except FileNotFoundError as e:
                     logger.error(f"File not found during parallel processing: {e}. "
                                  f"Ensure the required files are present.")
@@ -411,7 +415,7 @@ def modify_execute_orders(execute_orders_map: dict) -> dict:
     return result
 
 
-def parse_and_validate(data: dict, all_rank: bool = True):
+def parse_and_validate(data: dict, all_rank: bool = True) -> List[str]:
     """
     Parse and validate execution orders in a directed graph structure.
 
@@ -426,7 +430,7 @@ def parse_and_validate(data: dict, all_rank: bool = True):
                         in the dictionary. If False, only checks intersections.
 
     Returns:
-        None: Log error messages to the console if validation fails, otherwise completes silently.
+        list: Error messages collected during validation. Empty list means validation passed.
 
     Raises:
         ValueError: Raised indirectly if `parse_elements` encounters malformed input strings.
@@ -438,36 +442,50 @@ def parse_and_validate(data: dict, all_rank: bool = True):
         limited_groups = groups[:max_groups]  # Limit to the first `max_groups` matches
         return {item.strip() for group in limited_groups for item in group.split(',')}
 
+    error_messages = []
+
     if not isinstance(data, dict):
-        logger.error("Input must be a dictionary with string keys and lists of strings as values.")
-        return
+        msg = "Input must be a dictionary with string keys and lists of strings as values."
+        logger.error(msg)
+        error_messages.append(msg)
+        return error_messages
 
     key_to_values = {key: set(values) for key, values in data.items() if
                      isinstance(values, list) and all(isinstance(v, str) for v in values)}
 
     for key, values in data.items():
         if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
-            logger.error(f"Values for key '{key}' must be a list of strings.")
+            msg = f"Values for key '{key}' must be a list of strings."
+            logger.error(msg)
+            error_messages.append(msg)
             continue
 
         for value in values:
             try:
                 elements = parse_elements(value)
             except (ValueError, TypeError, AttributeError) as e:
-                logger.error(f"Unable to parse elements from value '{value}' in key '{key}'. Error: {e}")
+                msg = f"Unable to parse elements from value '{value}' in key '{key}'. Error: {e}"
+                logger.error(msg)
+                error_messages.append(msg)
                 continue
 
             # Check for missing keys if all_rank is True
             if all_rank:
                 missing_keys = elements - key_to_values.keys()
                 if missing_keys:
-                    logger.error(f"The following keys are missing for value '{value}': {missing_keys}")
+                    msg = f"The following keys are missing for value '{value}': {missing_keys}"
+                    logger.error(msg)
+                    error_messages.append(msg)
                     continue
 
             # Check if the value is present in the referenced keys
             for element in elements & key_to_values.keys() if not all_rank else elements:
                 if value not in key_to_values[element]:
-                    logger.error(f"Key '{element}' is missing the value '{value}'.")
+                    msg = f"Key '{element}' is missing the value '{value}'."
+                    logger.error(msg)
+                    error_messages.append(msg)
+
+    return error_messages
 
 
 def detect_cycle_in_graph(ranks_map):
@@ -610,37 +628,78 @@ def runtime_execution_order_check(folders_, all_rank=None):
     - When folders is the upper-level directory path, the function automatically
     searches for and verifies the rank_x folder.
     - When check_all is set to false, only the rank_x folder specified in the input path is verified.
+
+    Returns:
+        dict: {
+            'passed': bool,           # True iff no consistency errors, no cycle, and all ranks have valid data
+            'errors': list[str],      # consistency error messages (empty if passed)
+            'skipped_ranks': list[str],  # ranks excluded due to missing/invalid csv
+            'cycle': bool,            # True if a cycle was detected
+            'checked_ranks': list[str],  # ranks actually involved in the check
+        }
+        Log output is kept unchanged for compatibility; rely on this dict instead of log parsing.
     """
+    check_result = {'passed': False, 'errors': [], 'skipped_ranks': [], 'cycle': False, 'checked_ranks': []}
+
     # Use the provided all_rank if available, otherwise determine it
     if all_rank is None:
         all_rank = determine_all_rank(folders_)
 
     if folders_ is None:  # Input validation failed
-        logger.error("Invalid input. `folders_` must be a non-empty string or a list with at least one string element.")
-        return
+        msg = "Invalid input. `folders_` must be a non-empty string or a list with at least one string element."
+        logger.error(msg)
+        check_result['errors'].append(msg)
+        return check_result
 
     # Parse folders
     parser = RankFolderParser(folders_)
     result_map = parser.parse()
 
     if not result_map:
-        logger.error("No valid rank data found. Execution order check aborted.")
-        return
+        msg = "No valid rank data found. Execution order check aborted."
+        logger.error(msg)
+        check_result['errors'].append(msg)
+        return check_result
 
     # Check for any rank with empty execution orders
     for rank, orders in result_map.items():
         if not orders:
-            logger.error(f"Rank {rank} has no valid execution orders. Please check the csv file.")
-            return
+            msg = f"Rank {rank} has no valid execution orders. Please check the csv file."
+            logger.error(msg)
+            check_result['errors'].append(msg)
+            check_result['skipped_ranks'].append(rank)
+
+    if check_result['skipped_ranks']:
+        logger.error(f"Ranks with no valid data are excluded from the check: {check_result['skipped_ranks']}. "
+                     f"This usually means the execute order file is missing or incomplete for these ranks.")
+        return check_result
+
+    check_result['checked_ranks'] = sorted(result_map.keys(), key=lambda r: int(r) if r.isdigit() else -1)
 
     # Modify execution orders
     modified_orders = modify_execute_orders(result_map)
 
     # Parse and validate execution orders
-    parse_and_validate(modified_orders, all_rank)
+    validate_errors = parse_and_validate(modified_orders, all_rank)
+    check_result['errors'].extend(validate_errors)
 
     # Detect cycles
     cycle_path, cycle_ranks = detect_cycle_in_graph(modified_orders)
+    check_result['cycle'] = cycle_path is not None
 
-    # Output results
-    output_cycle_results(cycle_path, cycle_ranks)
+    # Reporting cycle success alongside consistency errors is misleading.
+    if validate_errors:
+        logger.warning(f"Cycle check skipped due to {len(validate_errors)} consistency errors. "
+                       f"Fix the consistency errors first.")
+    else:
+        output_cycle_results(cycle_path, cycle_ranks)
+
+    if cycle_path:
+        check_result['errors'].append("Cycle detected: " + " -> ".join(cycle_path) + f" -> {cycle_path[0]}")
+
+    check_result['passed'] = not check_result['errors'] and not check_result['cycle']
+    if check_result['passed']:
+        logger.warning("Execution order check passed.")
+    else:
+        logger.error(f"Execution order check failed with {len(check_result['errors'])} error(s).")
+    return check_result
