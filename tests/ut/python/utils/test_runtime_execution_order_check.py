@@ -30,11 +30,11 @@ from mindspore.utils.runtime_execution_order_check import (
 class TestRankFolderParser(unittest.TestCase):
     def setUp(self):
         # Create temporary directories and files for testing
-        self.temp_dir = tempfile.TemporaryDirectory()
+        self.temp_dir = tempfile.TemporaryDirectory()  # pylint: disable=consider-using-with
         self.rank_folder_1 = os.path.join(self.temp_dir.name, 'rank_0/execute_order')
         os.makedirs(self.rank_folder_1)
         self.execute_order_file_1 = os.path.join(self.rank_folder_1, 'comm_execute_order.csv')
-        with open(self.execute_order_file_1, 'w') as file:
+        with open(self.execute_order_file_1, 'w', encoding='utf-8') as file:
             file.write(
                 'index,group,comm_rank,primitive,src_rank,dest_rank,root_rank,input_shape,input_type,'
                 'output_shape,output_type,input_size,output_size\n')
@@ -43,7 +43,7 @@ class TestRankFolderParser(unittest.TestCase):
         self.rank_folder_2 = os.path.join(self.temp_dir.name, 'rank_1/execute_order')
         os.makedirs(self.rank_folder_2)
         self.execute_order_file_2 = os.path.join(self.rank_folder_2, 'comm_execute_order.csv')
-        with open(self.execute_order_file_2, 'w') as file:
+        with open(self.execute_order_file_2, 'w', encoding='utf-8') as file:
             file.write(
                 'index,group,comm_rank,primitive,src_rank,dest_rank,root_rank,input_shape,input_type,'
                 'output_shape,output_type,input_size,output_size\n')
@@ -64,9 +64,9 @@ class TestRankFolderParser(unittest.TestCase):
 
     def test_validate_paths_missing_rank_folder(self):
         # Test a directory without rank_x folder
-        new_temp_dir = tempfile.TemporaryDirectory()
-        with self.assertRaises(ValueError) as context:
-            RankFolderParser(folders=new_temp_dir.name)
+        with tempfile.TemporaryDirectory() as new_temp_dir:
+            with self.assertRaises(ValueError) as context:
+                RankFolderParser(folders=new_temp_dir.name)
         self.assertIn("No rank_x folders found", str(context.exception))
         new_temp_dir.cleanup()
 
