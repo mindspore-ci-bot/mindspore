@@ -402,7 +402,7 @@ class TestCommExecOrderCheck(unittest.TestCase):
         would survive the per-test `patch` and break subsequent assertions.
         """
         from mindspore.utils.runtime_execution_order_check import CommExecOrderCheck
-        CommExecOrderCheck._instance = None
+        CommExecOrderCheck._instance = None  # pylint: disable=protected-access
 
     @patch('mindspore.log.error')
     def test_end_before_start(self, mock_logger):
