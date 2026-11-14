@@ -1,0 +1,27 @@
+# operator adaptive_max_pool3d_ext
+adaptive_max_pool3d_ext:
+  args:
+    input:
+      dtype: tensor
+    output_size:
+      dtype: tuple[int]
+      type_cast: list[int]
+  returns:
+    output:
+      dtype: tensor
+    indices:
+      dtype: tensor
+  class:
+    name: AdaptiveMaxPool3DExt
+  dispatch:
+    enable: True
+    CPU: None
+    GPU: None
+  gen_opapi:
+    output:
+      size: 'op_infer::adaptive_max_pool3d_output_size(input, output_size)'
+      dtype: 'op_infer::adaptive_max_pool3d_output_dtype(input)'
+    indices:
+      size: 'op_infer::adaptive_max_pool3d_output_size(input, output_size)'
+      dtype: 'op_infer::adaptive_max_pool3d_indices_dtype()'
+    exec: aclnnAdaptiveMaxPool3d, input, output_size, output, indices

@@ -228,6 +228,7 @@ from mindspore.ops.auto_generate import selu_ext as selu  # pylint: disable=W061
 # 100
 from mindspore.ops.auto_generate import softshrink  # pylint: disable=W0611
 # 152
+from mindspore.ops.auto_generate import adaptive_max_pool3d_ext
 from mindspore.ops.auto_generate import adaptive_avg_pool3d_ext
 # 220
 from mindspore.ops.function.nn_func import hardshrink  # pylint: disable=W0611
@@ -928,6 +929,87 @@ def threshold(input, threshold, value, inplace=False):  # pylint: disable=W0621
     return threshold_op(input, threshold, value)
 
 
+def adaptive_max_pool3d(input, output_size, return_indices=False):
+    r"""
+    Applies 3D adaptive maximum pooling to a multi-plane input signal.
+
+    The batch and channel dimensions are preserved. The three spatial output dimensions
+    :math:`(D_{out}, H_{out}, W_{out})` are specified by `output_size`.
+    For an input axis of size :math:`I` and an output axis of size :math:`O`, output
+    position :math:`i` uses the following half-open input interval:
+
+    .. math::
+
+        s_i = \left\lfloor \frac{iI}{O} \right\rfloor, \qquad
+        e_i = \left\lceil \frac{(i + 1)I}{O} \right\rceil, \qquad 0 \le i < O.
+
+    Each output element is the maximum over the region formed by these intervals
+    on the depth, height and width axes.
+
+    .. versionadded:: 3.0.0beta
+
+    Note:
+        Float64 input is not supported on Ascend. This function does not fall back to CPU.
+
+    Args:
+        input (Tensor): Input of shape :math:`(C, D, H, W)` or :math:`(N, C, D, H, W)`.
+            Supported dtypes: float16, float32 and bfloat16.
+        output_size (Union[int, tuple, list]): Target spatial size :math:`(D_{out}, H_{out}, W_{out})`.
+            An integer is used for all three axes. A tuple or list must contain three entries,
+            each a non-negative integer or ``None``. A ``None`` entry retains the corresponding
+            input dimension.
+        return_indices (bool, optional): Return the flattened maximum indices along with
+            the output when ``True``. Default: ``False``.
+
+    Returns:
+        Tensor or tuple of Tensor. If `return_indices` is ``False``, returns the pooled output,
+        with the same dtype as `input` and shape :math:`(C, D_{out}, H_{out}, W_{out})` or
+        :math:`(N, C, D_{out}, H_{out}, W_{out})`, matching the input rank.
+
+        If `return_indices` is ``True``, returns a tuple containing:
+
+        1. **output** (Tensor) - The pooled output described above.
+        2. **indices** (Tensor) - Maximum indices with the same shape as `output`.
+           Each index is flattened within the input spatial volume as
+           :math:`d H W + h W + w`. The dtype is int64 on Ascend950 and int32 on
+           earlier supported Ascend devices.
+
+    Raises:
+        TypeError: If the input dtype is float64, or an output size is neither an integer nor ``None``.
+        ValueError: If the input rank is not 4 or 5, `output_size` is neither an integer nor a
+            three-entry tuple/list, an output size is negative, or a non-first input dimension is empty.
+
+    Supported Platforms:
+        ``Ascend``
+
+    Examples:
+        >>> import mindspore as ms
+        >>> import numpy as np
+        >>> from mindspore import Tensor, mint
+        >>> x = Tensor(np.arange(24).reshape(1, 1, 2, 3, 4), ms.float32)
+        >>> output, indices = mint.nn.functional.adaptive_max_pool3d(x, 1, return_indices=True)
+        >>> print(output.asnumpy())
+        [[[[[23.]]]]]
+        >>> print(indices.asnumpy())
+        [[[[[23]]]]]
+    """
+    if input.ndim not in (4, 5):
+        raise ValueError("adaptive_max_pool3d expects a 4-D or 5-D input")
+    if isinstance(output_size, int):
+        output_size = (output_size,) * 3
+    if not isinstance(output_size, (tuple, list)) or len(output_size) != 3:
+        raise ValueError("adaptive_max_pool3d output_size must contain three entries")
+    normalized_size = []
+    for index, size in enumerate(output_size):
+        if size is None:
+            size = input.shape[index - 3]
+        if not isinstance(size, int):
+            raise TypeError("adaptive_max_pool3d output_size entries must be integers or None")
+        normalized_size.append(size)
+    output, indices = adaptive_max_pool3d_ext(input, tuple(normalized_size))
+    return (output, indices) if return_indices else output
+
+
 def adaptive_avg_pool3d(input, output_size):
     r"""
     Performs 3D adaptive average pooling on a multi-plane input signal.
@@ -1266,6 +1348,7 @@ __all__ = [
 
     # 288
     'adaptive_max_pool2d',
+    'adaptive_max_pool3d',
 
     # 312
     'normalize',

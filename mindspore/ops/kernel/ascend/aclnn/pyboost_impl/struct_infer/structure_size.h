@@ -28,6 +28,7 @@ ShapeVector broadcast_ops_npu_output_size(const tensor::TensorPtr &lhs, const te
 ShapeVector reduce_ops_npu_output_size(const tensor::TensorPtr &self, const std::vector<int64_t> &dims, bool keepdim);
 
 // custom func
+ShapeVector adaptive_max_pool3d_output_size(const tensor::TensorPtr &input, const std::vector<int64_t> &output_size);
 }  // namespace mindspore::kernel::pyboost::op_infer
 
 #endif  // MINDSPORE_MINDSPORE_OPS_KERNEL_ASCEND_ACLNN_PYBOOST_IMPL_STRUCT_INFER_STRUCTURE_SIZE_H_

@@ -19,6 +19,8 @@
 #include "mindspore/ops/ops_utils/op_utils.h"
 #include "utils/convert_utils.h"
 
+#include "utils/ms_context.h"
+
 namespace mindspore::kernel::pyboost::op_infer {
 namespace {
 struct ResultTypeState {
@@ -152,4 +154,20 @@ TypeId ResultType(const tensor::TensorPtr &lhs, const tensor::TensorPtr &rhs) {
 TypeId ResultType(std::initializer_list<tensor::TensorPtr> tensors) { return ResultTypeFromTensors(tensors); }
 
 TypeId ResultType(const std::vector<tensor::TensorPtr> &tensors) { return ResultTypeFromTensors(tensors); }
+TypeId adaptive_max_pool3d_output_dtype(const tensor::TensorPtr &input) {
+  MS_EXCEPTION_IF_NULL(input);
+  const auto dtype = input->data_type();
+  if (dtype == kNumberTypeFloat64) {
+    MS_EXCEPTION(TypeError)
+      << "For adaptive_max_pool3d on Ascend, float64 is not supported; CPU fallback is not performed.";
+  }
+  return dtype;
+}
+
+TypeId adaptive_max_pool3d_indices_dtype() {
+  const auto context = MsContext::GetInstance();
+  MS_EXCEPTION_IF_NULL(context);
+  return context->ascend_soc_version() == kAscendVersion950 ? kNumberTypeInt64 : kNumberTypeInt32;
+}
+
 }  // namespace mindspore::kernel::pyboost::op_infer

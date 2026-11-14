@@ -2948,6 +2948,32 @@ REG_BPROP_BUILDER("AdaptiveMaxPool2D").FreeUselessValues_O({i0}).SetBody(BODYFUN
   return {dx, ib->OutZeros(output_size)};
 });
 
+REG_BPROP_BUILDER("AdaptiveMaxPool3DExt").FreeUselessValues_O({i0}).SetBody(BODYFUNC(ib) {
+  const auto &input = ib->GetInput(i0);
+  const auto &output_size = ib->GetInput(i1);
+  const auto &out = ib->GetInput(i2);
+  const auto &dout = ib->GetInput(i3);
+  auto indices = ib->TupleGetItem(out, i1);
+  auto grad_output = ib->TupleGetItem(dout, i0);
+  auto grad_input = ib->Emit("AdaptiveMaxPool3DGradExt", {grad_output, input, indices});
+  return {grad_input, ib->OutZeros(output_size)};
+});
+
+REG_BPROP_BUILDER("AdaptiveMaxPool3DGradExt").SetUnusedInputs({i0, i3}).SetBody(BODYFUNC(ib) {
+  const auto &grad_output = ib->GetInput(i0);
+  const auto &input = ib->GetInput(i1);
+  const auto &indices = ib->GetInput(i2);
+  const auto &dout = ib->GetInput(i4);
+  auto shape = ib->GetShape(indices);
+  ShapeVector flat_shape{shape.begin(), shape.end() - 3};
+  flat_shape.push_back(-1);
+  auto flat_indices = ib->Reshape(indices, flat_shape);
+  auto flat_dout = ib->Reshape(dout, flat_shape);
+  auto gathered = ib->GatherD(flat_dout, ib->Value<int64_t>(-1), flat_indices);
+  auto dgrad = ib->Reshape(gathered, ib->Shape(grad_output));
+  return {dgrad, ib->ZerosLike(input), ib->OutZeros(indices)};
+});
+
 REG_BPROP_BUILDER("AdaptiveMaxPool3D").FreeUselessValues_O({i0}).SetBody(BODYFUNC(ib) {
   const auto &x = ib->GetInput(i0);
   const auto &output_size = ib->GetInput(i1);

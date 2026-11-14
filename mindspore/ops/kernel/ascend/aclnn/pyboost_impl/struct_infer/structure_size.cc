@@ -103,4 +103,24 @@ ShapeVector reduce_ops_npu_output_size(const tensor::TensorPtr &self, const std:
   }
   return shape;
 }
+ShapeVector adaptive_max_pool3d_output_size(const tensor::TensorPtr &input, const std::vector<int64_t> &output_size) {
+  auto shape = input->shape();
+  constexpr size_t kSpatialRank = 3;
+  if ((shape.size() != 4 && shape.size() != 5) || output_size.size() != kSpatialRank) {
+    MS_EXCEPTION(ValueError) << "adaptive_max_pool3d expects a 4-D or 5-D input and three output sizes.";
+  }
+  for (size_t i = 1; i < shape.size(); ++i) {
+    if (shape[i] <= 0) {
+      MS_EXCEPTION(ValueError) << "adaptive_max_pool3d requires non-empty non-batch dimensions.";
+    }
+  }
+  for (size_t i = 0; i < kSpatialRank; ++i) {
+    if (output_size[i] < 0) {
+      MS_EXCEPTION(ValueError) << "adaptive_max_pool3d output sizes must be non-negative.";
+    }
+    shape[shape.size() - kSpatialRank + i] = output_size[i];
+  }
+  return shape;
+}
+
 }  // namespace mindspore::kernel::pyboost::op_infer

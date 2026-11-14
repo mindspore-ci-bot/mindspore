@@ -24,6 +24,8 @@
 #include "ir/tensor.h"
 
 namespace mindspore::kernel::pyboost::op_infer {
+TypeId adaptive_max_pool3d_output_dtype(const tensor::TensorPtr &input);
+TypeId adaptive_max_pool3d_indices_dtype();
 bool IsIntegralType(TypeId t, bool include_bool);
 bool IsFloatingType(TypeId t);
 TypeId PromoteTypes(TypeId a, TypeId b);
