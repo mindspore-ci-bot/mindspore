@@ -23,7 +23,6 @@
 #include "utils/check_convert_utils.h"
 #include "utils/log_adapter.h"
 #include "utils/shape_utils.h"
-#include "utils/ms_context.h"
 
 namespace mindspore {
 namespace ops {
@@ -84,14 +83,6 @@ TypePtr GridSampler2DFuncImpl::InferType(const PrimitivePtr &prim,
     MS_EXCEPTION(TypeError) << "Input grid must have the same data type with input x! input[x] data type = "
                             << input_x_type->ToString()
                             << " but input[grid] data type = " << input_grid_type->ToString();
-  }
-  auto context = MsContext::GetInstance();
-  MS_EXCEPTION_IF_NULL(context);
-  bool is_ascend = (context->get_param<std::string>(MS_CTX_DEVICE_TARGET) == kAscendDevice);
-  auto tensor_type = input_x_type->cast<TensorTypePtr>();
-  MS_EXCEPTION_IF_NULL(tensor_type);
-  if (is_ascend && tensor_type->element()->type_id() == kNumberTypeFloat16) {
-    MS_EXCEPTION(TypeError) << "GridSampler2D doesn't support float16 on ascend.";
   }
   return input_x_type->Clone();
 }

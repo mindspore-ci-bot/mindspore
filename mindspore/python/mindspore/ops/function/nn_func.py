@@ -5554,8 +5554,8 @@ def grid_sample(input, grid, mode='bilinear', padding_mode='zeros', align_corner
     For each output location `output[n, :, h, w]`, the size-2 vector `grid[n, h, w]` specifies `input` pixel
     locations `x` and `y`, which are used to interpolate the output value `output[n, :, h, w]`. In the case of 5D
     inputs, `grid[n, d, h, w]`, specifies the `x`, `y`, `z` pixel locations for interpolating
-    `output[n, :, d, h, w]`. And the `mode` argument specifies ``"nearest"`` or ``"bilinear"``
-    (``"bicubic"`` is not supported yet) interpolation method to sample the input pixels.
+    `output[n, :, d, h, w]`. And the `mode` argument specifies ``"nearest"``, ``"bilinear"`` or
+    ``"bicubic"`` (4-D input only) interpolation method to sample the input pixels.
 
     `grid` specifies the sampling pixel locations normalized by the `input` spatial dimensions. Therefore, it should
     have most values in the range of :math:`[-1, 1]`.
@@ -5566,13 +5566,16 @@ def grid_sample(input, grid, mode='bilinear', padding_mode='zeros', align_corner
     is set to be ``"reflection"``, use values at locations reflected by the border for out-of-bound grid locations.
     For locations far away from the border, it will keep being reflected until becoming in bounds.
 
+    Note:
+        On Atlas A2 training series products, bfloat16 is not supported.
+
     Args:
         input (Tensor): input with shape of :math:`(N, C, H_{in}, W_{in})` (4-D case) or :math:`(N, C, D_{in},
-            H_{in}, W_{in})` (5-D case) and dtype of float32, bfloat16 or float64.
+            H_{in}, W_{in})` (5-D case) and dtype of float16, float32, bfloat16 or float64.
         grid (Tensor): flow-field with shape of :math:`(N, H_{out}, W_{out}, 2)` (4-D case) or :math:`(N, D_{out},
             H_{out}, W_{out}, 3)` (5-D case) and same dtype as `input`.
         mode (str, optional): An optional string specifying the interpolation method. The optional values are
-            ``'bilinear'`` and ``'nearest'``. Note: ``'bicubic'`` is not supported yet. When
+            ``'bilinear'``, ``'nearest'`` and ``'bicubic'`` (4-D input only). When
             `mode="bilinear"` and the input is 5-D, the interpolation mode used internally will actually
             be trilinear. However, when the input is 4-D, the interpolation mode will legitimately be bilinear.
             Default: ``'bilinear'`` .
@@ -5582,9 +5585,8 @@ def grid_sample(input, grid, mode='bilinear', padding_mode='zeros', align_corner
             - ``'bilinear'``: Bilinear interpolation. Each output pixel is a weighted average of the four nearest input
               pixels, computed using bilinear interpolation. This method produces smoother results compared
               to nearest neighbor interpolation.
-            - ``'trilinear'``: Trilinear interpolation. This is an extension of bilinear interpolation to 3D data.
-              It performs bilinear interpolation in the two spatial dimensions and linear interpolation along
-              the third dimension. It is commonly used for volume or 3D image interpolation.
+            - ``'bicubic'``: Bicubic interpolation using a cubic convolution algorithm with alpha = -0.75.
+              Only 4-D input is supported.
 
         padding_mode (str, optional): An optional string specifying the pad method.
             The optional values are ``'zeros'``, ``'border'`` or
@@ -5606,7 +5608,7 @@ def grid_sample(input, grid, mode='bilinear', padding_mode='zeros', align_corner
         ValueError: If the rank of `input` or `grid` is not equal to 4(4-D case) or 5(5-D case).
         ValueError: If the first dimension of `input` is not equal to that of `grid`.
         ValueError: If the last dimension of `grid` is not equal to 2(4-D case) or 3(5-D case).
-        ValueError: If `mode` is not ``"bilinear"``, ``"nearest"`` or a string value.
+        ValueError: If `mode` is not ``"bilinear"``, ``"nearest"`` or ``"bicubic"``.
         ValueError: If `padding_mode` is not ``"zeros"``, ``"border"``, ``"reflection"`` or a string value.
 
     Supported Platforms:
@@ -5629,6 +5631,12 @@ def grid_sample(input, grid, mode='bilinear', padding_mode='zeros', align_corner
           [[14.5      ]
            [14.8      ]]]]
     """
+    if mode not in ('bilinear', 'nearest', 'bicubic'):
+        raise ValueError("nn.functional.grid_sample(): expected mode to be 'bilinear', 'nearest' or "
+                         f"'bicubic', but got: '{mode}'")
+    if padding_mode not in ('zeros', 'border', 'reflection'):
+        raise ValueError("nn.functional.grid_sample(): expected padding_mode to be 'zeros', 'border', "
+                         f"or 'reflection', but got: '{padding_mode}'")
     align_corners = False if align_corners is None else align_corners
     if input.ndim == 4:
         return grid_sampler_2d_impl(input, grid, mode, padding_mode, align_corners)
