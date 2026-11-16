@@ -1,0 +1,7 @@
+view_as_complex:
+  - op_yaml: view_as_complex_op.yaml
+    py_method: tensor_view_as_complex
+    Ascend: pyboost
+    CPU: py_method
+    GPU: py_method
+    interface: function

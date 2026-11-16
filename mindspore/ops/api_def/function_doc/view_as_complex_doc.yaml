@@ -1,0 +1,38 @@
+view_as_complex:
+  description: |
+    view_as_complex(input) -> Tensor
+
+    Interprets a real tensor whose last dimension contains real and imaginary
+    components as a complex tensor. The result shares storage with `input`.
+
+    Note:
+        Only PyNative mode on Ascend is supported. The input must have dtype
+        float32 or float64, a last dimension of size 2 with stride 1, and an
+        even storage offset. All other strides must be divisible by 2 unless
+        the corresponding dimension has size 1. float16 is not supported.
+
+    Args:
+        input (Tensor): A real tensor with at least one dimension and dtype
+            float32 or float64. Its shape is :math:`(*, 2)`.
+
+    Returns:
+        Tensor, with the last dimension removed. float32 maps to complex64;
+        float64 maps to complex128.
+
+    Raises:
+        TypeError: If `input` is not float32 or float64.
+        ValueError: If the shape, strides, or storage offset do not meet the view requirements.
+
+    Supported Platforms:
+        ``Ascend``
+
+    Examples:
+        >>> import mindspore as ms
+        >>> from mindspore import Tensor, mint
+        >>> ms.set_context(mode=ms.PYNATIVE_MODE, device_target="Ascend")
+        >>> x = Tensor([[1.0, 2.0], [3.0, 4.0]], ms.float32)
+        >>> y = mint.view_as_complex(x)
+        >>> print(y.shape)
+        (2,)
+        >>> print(y.dtype)
+        Complex64

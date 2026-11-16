@@ -1316,6 +1316,11 @@ def tensor_view_dtype(self, dtype):
     raise NotImplementedError("Currently not supported.")
 
 
+def tensor_view_as_complex(input):
+    """Callback for unsupported backends of the generated view_as_complex function."""
+    raise NotImplementedError("For view_as_complex, only Ascend PyNative mode is supported.")
+
+
 # 121 contiguous
 
 # 122 where

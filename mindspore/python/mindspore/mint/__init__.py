@@ -494,6 +494,7 @@ from mindspore.ops.auto_generate.gen_ops_prim import equal_ext_op
 from mindspore.ops.functional_overload import real
 # 1102
 from mindspore.ops.functional_overload import imag
+from mindspore.ops.auto_generate import view_as_complex
 
 # 1023
 from mindspore.ops.function.array_func import unbind_ext as unbind
@@ -2077,6 +2078,7 @@ __all__ = [
     'real',
     # 1102
     'imag',
+    'view_as_complex',
     # 1103
     'conv_tbc',
     # 1104

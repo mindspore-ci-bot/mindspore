@@ -4210,6 +4210,11 @@ REG_BPROP_BUILDER("ImagView").SetUnusedInputs({i0, i1}).SetBody(BODYFUNC(ib) {
   return {ib->Complex(zero, dout)};
 });
 
+REG_BPROP_BUILDER("ViewAsComplex").SetUnusedInputs({i0, i1}).SetBody(BODYFUNC(ib) {
+  auto dout = ib->GetInput(i2);
+  return {ib->StackExt(ib->MakeTuple({ib->Real(dout), ib->Imag(dout)}), ib->Value<int64_t>(-1))};
+});
+
 REG_BPROP_BUILDER("Betainc").SetUnusedInputs({i3}).SetBody(BODYFUNC(ib) {
   const auto &input_a = ib->GetInput(i0);
   const auto &input_b = ib->GetInput(i1);

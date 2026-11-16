@@ -231,6 +231,7 @@ Tensor
     mindspore.mint.tan
     mindspore.mint.tanh
     mindspore.mint.trunc
+    mindspore.mint.view_as_complex
     mindspore.mint.xlogy
 
 Reduction运算
