@@ -1,0 +1,22 @@
+# operator index_copy
+index_copy:
+  args:
+    input:
+      dtype: tensor
+    dim:
+      dtype: int
+    index:
+      dtype: tensor
+    source:
+      dtype: tensor
+  returns:
+    out:
+      dtype: tensor
+  dispatch:
+    enable: True
+    Ascend: IndexCopyAscend
+  gen_opapi:
+    out:
+      size: 'input->shape()'
+      dtype: 'input->data_type()'
+    exec: aclnnIndexCopy

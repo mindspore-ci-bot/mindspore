@@ -1,0 +1,41 @@
+index_copy:
+    description: |
+        index_copy(input, dim, index, source) -> Tensor
+
+        Returns a new tensor with slices of `source` copied into `input` along `dim` at the positions in `index`. For each ``i``, the slice at ``index[i]`` in the result is copied from slice ``i`` of `source`. Positions absent from `index` retain the values of `input`.
+
+        When `index` contains duplicate values, the choice of source slice for a repeated position is not guaranteed.
+
+        .. note::
+            On Ascend 910B with CANN 9.0, computing the gradient with respect to a float64 `input`
+            can fail because the IndexFill backend used by the backward pass does not support float64.
+
+        .. warning::
+            This is an experimental API that is subject to change or deletion.
+
+        Args:
+            input (Tensor): The input tensor.
+            dim (int): The dimension along which to copy. Negative dimensions are allowed.
+            index (Tensor): A 0-D or 1-D tensor of indices with dtype int32 or int64. Each value must be in the range ``[0, input.shape[dim])``.
+            source (Tensor): The values to copy. Must have the same dtype as `input`. Normally it has the same number of dimensions as `input`; its size along `dim` must equal the number of indices, and all other dimensions must match `input`. A scalar source is also allowed when a single element is copied into a 1-D input.
+
+        Returns:
+            Tensor, a new tensor with the same shape and dtype as `input`.
+
+        Raises:
+            TypeError: If `input`, `index` or `source` is not a Tensor, or `dim` is not an int.
+            ValueError: If `dim` or a value in `index` is out of range, or the shapes do not satisfy the copy requirements.
+
+        Supported Platforms:
+            ``Ascend``
+
+        Examples:
+            >>> import mindspore as ms
+            >>> from mindspore import Tensor, mint
+            >>> input = Tensor([[1., 2., 3.], [4., 5., 6.]], ms.float32)
+            >>> index = Tensor([0, 2], ms.int64)
+            >>> source = Tensor([[7., 8.], [9., 10.]], ms.float32)
+            >>> output = mint.index_copy(input, 1, index, source)
+            >>> print(output)
+            [[ 7.  2.  8.]
+             [ 9.  5. 10.]]

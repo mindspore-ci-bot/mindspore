@@ -485,6 +485,7 @@ from mindspore.ops.function.math_func import isnan_ext as isnan
 
 # 916
 from mindspore.ops.functional_overload import index_add
+from mindspore.ops.functional_overload import index_copy
 
 # 1007
 from mindspore.ops.auto_generate.pyboost_inner_prim import squeeze_impl
@@ -2063,6 +2064,7 @@ __all__ = [
 
     # 916
     'index_add',
+    'index_copy',
 
     # 1007
     't',

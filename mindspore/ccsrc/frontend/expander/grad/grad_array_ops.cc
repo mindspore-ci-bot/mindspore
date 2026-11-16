@@ -1987,6 +1987,47 @@ REG_BPROP_BUILDER("InplaceMaskedFillTensor").SetUnusedInputs({i0, i2, i3}).SetBo
   return {input_grad, ib->OutZeros(ib->GetInput(i1)), value_grad};
 });
 
+REG_BPROP_BUILDER("IndexCopy").SetUnusedInputs({i0, i1, i3, i4}).SetBody(BODYFUNC(ib) {
+  const auto &input = ib->GetInput(i0);
+  const auto &dim = ib->GetInput(i1);
+  const auto &index = ib->GetInput(i2);
+  const auto &source = ib->GetInput(i3);
+  const auto &dout = ib->GetInput(i5);
+  NodePtr input_grad = nullptr;
+  NodePtr source_grad = nullptr;
+
+  if (input->need_compute_grad_out()) {
+    input_grad = ib->IndexFillScalar(dout, dim, index, ib->Value<int64_t>(0));
+  } else {
+    input_grad = ib->OutZeros(input);
+  }
+
+  if (source->need_compute_grad_out()) {
+    // IndexSelect retains the selected axis for a scalar index; restore the scalar source shape.
+    auto source_shape = ib->GetShape(source);
+    if (MS_UNLIKELY(IsDynamic(source_shape))) {
+      auto tensor_branch = [&](Emitter *e) -> NodePtrList {
+        return {ib->BroadcastToView(ib->IndexSelect(dout, dim, index), ib->Shape(source))};
+      };
+      auto scalar_branch = [&](Emitter *e) -> NodePtrList {
+        return {
+          ib->Reshape(ib->IndexSelect(dout, dim, ib->Squeeze(index, MakeValue(ShapeVector{0}))), ib->Shape(source))};
+      };
+      auto is_not_scalar = ib->Emit("scalar_gt", {ib->Emit("Rank", {source}), ib->Value<int64_t>(0)});
+      source_grad = ib->Conditional(is_not_scalar, tensor_branch, scalar_branch);
+    } else {
+      source_grad = source_shape.size() > 0
+                      ? ib->BroadcastToView(ib->IndexSelect(dout, dim, index), ib->Value(source_shape))
+                      : ib->Reshape(ib->IndexSelect(dout, dim, ib->Squeeze(index, MakeValue(ShapeVector{0}))),
+                                    ib->Value(source_shape));
+    }
+  } else {
+    source_grad = ib->OutZeros(source);
+  }
+
+  return {input_grad, ib->OutZeros(dim), ib->OutZeros(index), source_grad};
+});
+
 REG_BPROP_BUILDER("InplaceIndexCopy").SetUnusedInputs({i0, i1, i3, i4}).SetBody(BODYFUNC(ib) {
   const auto &input = ib->GetInput(i0);
   const auto &dim = ib->GetInput(i1);

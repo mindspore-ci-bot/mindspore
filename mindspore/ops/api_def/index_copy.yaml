@@ -1,0 +1,7 @@
+index_copy:
+  op_yaml: index_copy_op.yaml
+  py_method: tensor_index_copy
+  Ascend: pyboost
+  CPU: py_method
+  GPU: py_method
+  interface: function
