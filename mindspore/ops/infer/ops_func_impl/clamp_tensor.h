@@ -32,14 +32,15 @@ class OPS_API ClampTensorFuncImpl : public OpFuncImpl {
 
 // Computes the promoted output dtype for ClampTensor.
 //
-// Starts from `input_type` and folds in each non-None side via the shared `PromoteType` table,
-// so the result matches the full numerical-promotion rules (and raises `TypeError` for invalid
-// combinations, using `op_name` in the error message).
+// Promote dimensional and zero-dimensional Tensor groups separately, then combine
+// their type levels with dimensional Tensors taking precedence within a category.
 //
 // Pass `kMetaTypeNone` for an absent `min` or `max` tensor. This helper does NOT raise for the
-// "both None" or "bool input" cases — callers that need those checks must perform them
+// "both None" or "bool output" cases — callers that need those checks must perform them
 // separately (see ClampTensorFuncImpl::InferType).
-OPS_API TypeId ClampTensorPromoteType(TypeId input_type, TypeId min_type, TypeId max_type, const std::string &op_name);
+OPS_API TypeId ClampTensorPromoteType(TypeId input_type, TypeId min_type, TypeId max_type, const std::string &op_name,
+                                      bool input_is_zero_dim = false, bool min_is_zero_dim = false,
+                                      bool max_is_zero_dim = false);
 }  // namespace ops
 }  // namespace mindspore
 

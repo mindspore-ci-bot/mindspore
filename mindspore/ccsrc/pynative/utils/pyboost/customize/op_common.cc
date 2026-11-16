@@ -100,7 +100,7 @@ tensor::TensorPtr ClampTensorCustomizeCall(const std::shared_ptr<OpRunner> &op, 
                                            device::DeviceType device_target) {
   MS_LOG(DEBUG) << "Call ClampTensor start";
   // Let ClampTensorFuncImpl::InferType promote the output dtype across input, min and max
-  // (and raise for the None/bool cases), then align the working tensors to that promoted
+  // (and raise for the missing-bound or bool-output cases), then align the working tensors to that promoted
   // dtype so the result matches the inferred output type.
   OpRunner::InferOpOutput(op, x_tensor, min, max);
   const auto out_dtype = op->output(0)->Dtype();
@@ -132,7 +132,7 @@ tensor::TensorPtr ClampScalarCustomizeCall(const std::shared_ptr<OpRunner> &op, 
                                            device::DeviceType device_target) {
   MS_LOG(DEBUG) << "Call ClampScalar start";
   // Let ClampScalarFuncImpl::InferType promote the output dtype to the highest type level among
-  // input, min and max (and raise for the None/bool cases), then align the working tensors to that
+  // input, min and max (and raise for the missing-bound or bool-output cases), then align the working tensors to that
   // promoted dtype so the result matches the inferred output type.
   OpRunner::InferOpOutput(op, x_tensor, min, max);
   const auto out_dtype = op->output(0)->Dtype();

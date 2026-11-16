@@ -50,6 +50,32 @@ std::vector<GeneralInferParam> prepare_clamp_tensor_params() {
                     InferInfoParam{ShapeVector{1}, kNumberTypeFloat32},
                     InferInfoParam{ShapeVector{1}, kNumberTypeFloat32}})
     .FeedExpectedOutput({{-2}}, {kNumberTypeFloat32});
+  // Bounds may expand input, and all three shapes determine the output.
+  generator
+    .FeedInputArgs({InferInfoParam{ShapeVector{100, 1}, kNumberTypeFloat32},
+                    InferInfoParam{ShapeVector{100, 50}, kNumberTypeFloat32},
+                    InferInfoParam{ShapeVector{100, 1}, kNumberTypeFloat32}})
+    .FeedExpectedOutput({{100, 50}}, {kNumberTypeFloat32});
+  generator
+    .FeedInputArgs({InferInfoParam{ShapeVector{1}, kNumberTypeFloat64},
+                    InferInfoParam{ShapeVector{97}, kNumberTypeFloat64},
+                    InferInfoParam{ShapeVector{97}, kNumberTypeFloat64}})
+    .FeedExpectedOutput({{97}}, {kNumberTypeFloat64});
+  generator
+    .FeedInputArgs({InferInfoParam{ShapeVector{2, 1}, kNumberTypeFloat32},
+                    InferInfoParam{ShapeVector{1, 3}, kNumberTypeFloat32},
+                    InferInfoParam{ShapeVector{2, 3}, kNumberTypeFloat32}})
+    .FeedExpectedOutput({{2, 3}}, {kNumberTypeFloat32});
+  generator
+    .FeedInputArgs({InferInfoParam{ShapeVector{1}, kNumberTypeFloat32},
+                    InferInfoParam{ShapeVector{97}, kNumberTypeFloat32},
+                    InferInfoParam{ShapeVector{}, kMetaTypeNone, mindspore::kNone}})
+    .FeedExpectedOutput({{97}}, {kNumberTypeFloat32});
+  generator
+    .FeedInputArgs({InferInfoParam{ShapeVector{1}, kNumberTypeFloat32},
+                    InferInfoParam{ShapeVector{}, kMetaTypeNone, mindspore::kNone},
+                    InferInfoParam{ShapeVector{97}, kNumberTypeFloat32}})
+    .FeedExpectedOutput({{97}}, {kNumberTypeFloat32});
 
   // Exception: min and max are both None.
   generator
@@ -57,13 +83,59 @@ std::vector<GeneralInferParam> prepare_clamp_tensor_params() {
                     InferInfoParam{ShapeVector{}, kMetaTypeNone, mindspore::kNone},
                     InferInfoParam{ShapeVector{}, kMetaTypeNone, mindspore::kNone}})
     .CaseShouldThrow();
-  // Exception: bool dtype is not allowed.
+  generator
+    .FeedInputArgs({InferInfoParam{ShapeVector{3, 4, 5}, kNumberTypeFloat32},
+                    InferInfoParam{ShapeVector{3, 4, 1}, kNumberTypeBool},
+                    InferInfoParam{ShapeVector{3, 1, 5}, kNumberTypeBool}})
+    .FeedExpectedOutput({{3, 4, 5}}, {kNumberTypeFloat32});
+  generator
+    .FeedInputArgs({InferInfoParam{ShapeVector{3, 4, 5}, kNumberTypeFloat32},
+                    InferInfoParam{ShapeVector{3, 4, 1}, kNumberTypeBool},
+                    InferInfoParam{ShapeVector{3, 1, 5}, kNumberTypeFloat64}})
+    .FeedExpectedOutput({{3, 4, 5}}, {kNumberTypeFloat64});
   generator
     .FeedInputArgs({InferInfoParam{ShapeVector{3, 4, 5}, kNumberTypeBool},
                     InferInfoParam{ShapeVector{3, 4, 1}, kNumberTypeFloat32},
-                    InferInfoParam{ShapeVector{3, 1, 5}, kNumberTypeFloat32}})
+                    InferInfoParam{ShapeVector{3, 1, 5}, kNumberTypeFloat64}})
+    .FeedExpectedOutput({{3, 4, 5}}, {kNumberTypeFloat64});
+  generator
+    .FeedInputArgs({InferInfoParam{ShapeVector{3, 4, 5}, kNumberTypeFloat32},
+                    InferInfoParam{ShapeVector{}, kNumberTypeFloat64},
+                    InferInfoParam{ShapeVector{3, 1, 5}, kNumberTypeBool}})
+    .FeedExpectedOutput({{3, 4, 5}}, {kNumberTypeFloat32});
+  generator
+    .FeedInputArgs({InferInfoParam{ShapeVector{3, 4, 5}, kNumberTypeBool},
+                    InferInfoParam{ShapeVector{}, kNumberTypeFloat32},
+                    InferInfoParam{ShapeVector{}, kNumberTypeFloat64}})
+    .FeedExpectedOutput({{3, 4, 5}}, {kNumberTypeFloat64});
+  // Dimensional tensors take precedence within a type category, even if
+  // input itself is 0D. With only 0D tensors, use ordinary dtype promotion.
+  generator
+    .FeedInputArgs({InferInfoParam{ShapeVector{}, kNumberTypeFloat64},
+                    InferInfoParam{ShapeVector{3}, kNumberTypeFloat32},
+                    InferInfoParam{ShapeVector{3}, kNumberTypeFloat32}})
+    .FeedExpectedOutput({{3}}, {kNumberTypeFloat32});
+  generator
+    .FeedInputArgs({InferInfoParam{ShapeVector{}, kNumberTypeFloat32},
+                    InferInfoParam{ShapeVector{}, kNumberTypeFloat64},
+                    InferInfoParam{ShapeVector{}, kNumberTypeFloat32}})
+    .FeedExpectedOutput({{}}, {kNumberTypeFloat64});
+  generator
+    .FeedInputArgs({InferInfoParam{ShapeVector{}, kNumberTypeFloat32},
+                    InferInfoParam{ShapeVector{}, kMetaTypeNone, mindspore::kNone},
+                    InferInfoParam{ShapeVector{}, kNumberTypeFloat64}})
+    .FeedExpectedOutput({{}}, {kNumberTypeFloat64});
+  generator
+    .FeedInputArgs({InferInfoParam{ShapeVector{3}, kNumberTypeInt32}, InferInfoParam{ShapeVector{}, kNumberTypeFloat64},
+                    InferInfoParam{ShapeVector{3}, kNumberTypeBool}})
+    .FeedExpectedOutput({{3}}, {kNumberTypeFloat64});
+  // A bool-only result is not supported by clamp.
+  generator
+    .FeedInputArgs({InferInfoParam{ShapeVector{3, 4, 5}, kNumberTypeBool},
+                    InferInfoParam{ShapeVector{3, 4, 1}, kNumberTypeBool},
+                    InferInfoParam{ShapeVector{3, 1, 5}, kNumberTypeBool}})
     .CaseShouldThrow();
-  // Exception: min shape can not broadcast to input shape.
+  // Exception: the shapes cannot broadcast together.
   generator
     .FeedInputArgs({InferInfoParam{ShapeVector{2, 3}, kNumberTypeFloat32},
                     InferInfoParam{ShapeVector{4}, kNumberTypeFloat32},
@@ -111,11 +183,26 @@ std::vector<GeneralInferParam> prepare_clamp_scalar_params() {
                     InferInfoParam{ShapeVector{}, kMetaTypeNone, mindspore::kNone},
                     InferInfoParam{ShapeVector{}, kMetaTypeNone, mindspore::kNone}})
     .CaseShouldThrow();
-  // Exception: bool dtype is not allowed.
   generator
     .FeedInputArgs({InferInfoParam{ShapeVector{3, 4, 5}, kNumberTypeFloat32},
                     InferInfoParam{ShapeVector{}, kNumberTypeBool, CreateScalar<bool>(false)},
+                    InferInfoParam{ShapeVector{}, kNumberTypeBool, CreateScalar<bool>(true)}})
+    .FeedExpectedOutput({{3, 4, 5}}, {kNumberTypeFloat32});
+  generator
+    .FeedInputArgs({InferInfoParam{ShapeVector{3, 4, 5}, kNumberTypeFloat64},
+                    InferInfoParam{ShapeVector{}, kNumberTypeBool, CreateScalar<bool>(false)},
+                    InferInfoParam{ShapeVector{}, kNumberTypeBool, CreateScalar<bool>(true)}})
+    .FeedExpectedOutput({{3, 4, 5}}, {kNumberTypeFloat64});
+  generator
+    .FeedInputArgs({InferInfoParam{ShapeVector{3, 4, 5}, kNumberTypeBool},
+                    InferInfoParam{ShapeVector{}, kNumberTypeFloat32, CreateScalar<float>(0.0f)},
                     InferInfoParam{ShapeVector{}, kNumberTypeFloat32, CreateScalar<float>(1.0f)}})
+    .FeedExpectedOutput({{3, 4, 5}}, {kNumberTypeFloat32});
+  // A bool-only result is not supported by clamp.
+  generator
+    .FeedInputArgs({InferInfoParam{ShapeVector{3, 4, 5}, kNumberTypeBool},
+                    InferInfoParam{ShapeVector{}, kNumberTypeBool, CreateScalar<bool>(false)},
+                    InferInfoParam{ShapeVector{}, kNumberTypeBool, CreateScalar<bool>(true)}})
     .CaseShouldThrow();
   return generator.Generate();
 }

@@ -66,13 +66,14 @@ std::vector<TypeId> ClampScalarFuncImpl::InferType(const PrimitivePtr &primitive
   TypeId input2_type = input_infos[kInputIndex2]->IsNone() ? kMetaTypeNone : input_infos[kInputIndex2]->GetType();
 
   if (input1_type == kMetaTypeNone && input2_type == kMetaTypeNone) {
-    MS_EXCEPTION(ValueError) << "For Clamp, at least one of 'min' or 'max' must not be None.";
+    MS_EXCEPTION(RuntimeError) << "torch.clamp: At least one of 'min' or 'max' must not be None.";
   }
 
-  if (input0_type == kNumberTypeBool || input1_type == kNumberTypeBool || input2_type == kNumberTypeBool) {
-    MS_EXCEPTION(ValueError) << "For Clamp, the dtype of 'input', 'min' and 'max' must not be bool.";
+  const auto output_type = ClampScalarPromoteType(input0_type, input1_type, input2_type);
+  if (output_type == kNumberTypeBool) {
+    MS_EXCEPTION(RuntimeError) << "For Clamp, the promoted output dtype must not be bool.";
   }
 
-  return {ClampScalarPromoteType(input0_type, input1_type, input2_type)};
+  return {output_type};
 }
 }  // namespace mindspore::ops

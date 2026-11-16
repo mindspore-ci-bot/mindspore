@@ -11,29 +11,31 @@ clamp_scalar:
                 max & \text{ if } input_i\ge max \\
                 input_i & \text{ if } min \lt input_i \lt max \\
                 min & \text{ if } input_i \le min \\
-            \end{array}\right
+            \end{array}\right.
 
         Note:
             - `min` and `max` cannot be None at the same time;
             - When `min` is None and `max` is not None, the elements in Tensor larger than `max` will become `max`;
             - When `min` is not None and `max` is None, the elements in Tensor smaller than `min` will become `min`;
             - If `min` is greater than `max`, the value of all elements in Tensor will be set to `max`;
-            - The data type of `input`, `min` and `max` should support implicit type conversion and cannot be bool type.
+            - The data types of `input`, `min` and `max` must support type promotion. On Atlas A2, bool `input` is not
+              supported; floating-point `input` may use bool bounds.
 
         Args:
               input (Tensor): Input data, which type is Tensor. Tensors of arbitrary dimensions are supported.
-              min (Union(float, int), optional): The minimum value. Default: ``None`` .
-              max (Union(float, int), optional): The maximum value. Default: ``None`` .
+              min (Union(bool, float, int), optional): The minimum value. Default: ``None`` .
+              max (Union(bool, float, int), optional): The maximum value. Default: ``None`` .
 
         Returns:
               Tensor, a clipped Tensor.
-              The data type and shape are the same as input.
+              The shape is the same as `input`. The dtype is promoted from `input`, `min` and `max`.
 
         Raises:
-              ValueError: If both `min` and `max` are None.
+              RuntimeError: If both `min` and `max` are None.
+              RuntimeError: If the promoted output dtype is bool.
               TypeError: If the type of `input` is not Tensor.
-              TypeError: If the type of `min` is not in None, float or int.
-              TypeError: If the type of `max` is not in None, float or int.
+              TypeError: If the type of `min` is not in None, bool, float or int.
+              TypeError: If the type of `max` is not in None, bool, float or int.
 
         Supported Platforms:
             ``Ascend`` ``GPU`` ``CPU``
@@ -50,4 +52,15 @@ clamp_scalar:
             >>> output = clamp_scalar(input, min_value, max_value)
             >>> print(output)
             [[ 5. 20.  5.  7.]
-            [ 5. 11.  6. 20.]]
+             [ 5. 11.  6. 20.]]
+            >>> # case 2: bool bounds are promoted with floating-point input
+            >>> import mindspore
+            >>> from mindspore import Tensor
+            >>> from mindspore.ops.auto_generate import clamp_scalar
+            >>> import numpy as np
+            >>> min_value = False
+            >>> max_value = True
+            >>> input = Tensor(np.array([-1., 0.5, 2.]), mindspore.float32)
+            >>> output = clamp_scalar(input, min_value, max_value)
+            >>> print(output)
+            [0.  0.5 1. ]

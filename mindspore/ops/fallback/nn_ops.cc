@@ -432,7 +432,10 @@ REG_FALLBACK_BUILDER("ClampTensor").SetBody(BODYFUNC(ib) {
   const TypeId x_type_id = GetNodeTypeIdOrNone(ib, x);
   const TypeId min_type_id = GetNodeTypeIdOrNone(ib, min);
   const TypeId max_type_id = GetNodeTypeIdOrNone(ib, max);
-  const TypeId out_type_id = ops::ClampTensorPromoteType(x_type_id, min_type_id, max_type_id, "ClampTensor");
+  const TypeId out_type_id =
+    ops::ClampTensorPromoteType(x_type_id, min_type_id, max_type_id, "ClampTensor", ib->GetShape(x).empty(),
+                                min_type_id != kMetaTypeNone && ib->GetShape(min).empty(),
+                                max_type_id != kMetaTypeNone && ib->GetShape(max).empty());
   const TypePtr out_type = TypeIdToType(out_type_id);
 
   auto align_to_out = [&](const NodePtr &node, TypeId cur_type_id) {

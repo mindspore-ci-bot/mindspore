@@ -58,43 +58,41 @@ REG_BPROP_BUILDER("ClipByNorm").SetBody(BODYFUNC(ib) {
 
 REG_BPROP_BUILDER("ClampTensor").SetUnusedInputs({i3}).SetBody(BODYFUNC(ib) {
   const auto &x = ib->GetInput(i0);
-  auto min = ib->GetInput(i1);
-  auto max = ib->GetInput(i2);
+  const auto &min = ib->GetInput(i1);
+  const auto &max = ib->GetInput(i2);
   const auto &dout = ib->GetInput(i4);
-  auto zero = ib->Tensor(0, ib->GetDtype(dout));
-  bool min_type_none = ib->GetDtype(min)->isa<TypeNone>();
-  bool max_type_none = ib->GetDtype(max)->isa<TypeNone>();
-
-  if (!min_type_none) {
-    if (ib->GetDtype(x)->type_id() != ib->GetDtype(min)->type_id()) {
-      min = ib->Cast(min, ib->GetDtype(x)->type_id());
-    }
-  }
-  if (!max_type_none) {
-    if (ib->GetDtype(x)->type_id() != ib->GetDtype(max)->type_id()) {
-      max = ib->Cast(max, ib->GetDtype(x)->type_id());
-    }
-  }
+  const auto dtype = ib->GetDtype(dout);
+  const auto zero = ib->Tensor(0, dtype);
+  const bool min_type_none = ib->GetDtype(min)->isa<TypeNone>();
+  const bool max_type_none = ib->GetDtype(max)->isa<TypeNone>();
+  const auto cast_x = ib->Cast(x, dtype);
+  const auto cast_min = min_type_none ? min : ib->Cast(min, dtype);
+  const auto cast_max = max_type_none ? max : ib->Cast(max, dtype);
+  // Each parameter can broadcast to the three-input output. Reduce against
+  // dout's shape, rather than a pair of inputs which may have a smaller shape.
+  const auto reduce_grad = [&ib, &dout](const NodePtr &input, const NodePtr &grad) {
+    auto reduced = BinopGradCommon(ib, input, dout, grad, nullptr)[i0];
+    return ib->Cast(reduced, ib->GetDtype(input));
+  };
 
   if (!min_type_none && !max_type_none) {
-    auto is_in_Interval = ib->LogicalAnd(ib->GreaterEqual(x, min), ib->LessEqual(x, max));
-    auto is_lt_min = ib->LogicalAnd(ib->Less(x, min), ib->Less(min, max));
-    auto is_gt_max = ib->LogicalOr(ib->Greater(x, max), ib->Less(max, min));
-    auto dint = {ib->Select(is_in_Interval, dout, zero), ib->Select(is_lt_min, dout, zero),
-                 ib->Select(is_gt_max, dout, zero)};
-    auto dmin = BinopGradCommon(ib, x, min, *(dint.begin() + i0), *(dint.begin() + i1))[i1];
-    auto dmax = BinopGradCommon(ib, x, max, *(dint.begin() + i0), *(dint.begin() + i2))[i1];
-    return {*(dint.begin() + i0), dmin, dmax};
+    auto is_in_interval = ib->LogicalAnd(ib->GreaterEqual(cast_x, cast_min), ib->LessEqual(cast_x, cast_max));
+    auto is_lt_min = ib->LogicalAnd(ib->Less(cast_x, cast_min), ib->Less(cast_min, cast_max));
+    auto is_gt_max = ib->LogicalOr(ib->Greater(cast_x, cast_max), ib->Less(cast_max, cast_min));
+    auto dx = reduce_grad(x, ib->Select(is_in_interval, dout, zero));
+    auto dmin = reduce_grad(min, ib->Select(is_lt_min, dout, zero));
+    auto dmax = reduce_grad(max, ib->Select(is_gt_max, dout, zero));
+    return {dx, dmin, dmax};
   }
   if (!min_type_none) {
-    auto dint = {ib->Select(ib->GreaterEqual(x, min), dout, zero), ib->Select(ib->Less(x, min), dout, zero)};
-    auto dmin = BinopGradCommon(ib, x, min, *(dint.begin() + i0), *(dint.begin() + i1))[i1];
-    return {*(dint.begin() + i0), dmin, ib->OutZeros(max)};
+    auto dx = reduce_grad(x, ib->Select(ib->GreaterEqual(cast_x, cast_min), dout, zero));
+    auto dmin = reduce_grad(min, ib->Select(ib->Less(cast_x, cast_min), dout, zero));
+    return {dx, dmin, ib->OutZeros(max)};
   }
   if (!max_type_none) {
-    auto dint = {ib->Select(ib->LessEqual(x, max), dout, zero), ib->Select(ib->Greater(x, max), dout, zero)};
-    auto dmax = BinopGradCommon(ib, x, max, *(dint.begin() + i0), *(dint.begin() + i1))[i1];
-    return {*(dint.begin() + i0), ib->OutZeros(min), dmax};
+    auto dx = reduce_grad(x, ib->Select(ib->LessEqual(cast_x, cast_max), dout, zero));
+    auto dmax = reduce_grad(max, ib->Select(ib->Greater(cast_x, cast_max), dout, zero));
+    return {dx, ib->OutZeros(min), dmax};
   }
   return {dout, ib->OutZeros(min), ib->OutZeros(max)};
 });
@@ -112,11 +110,13 @@ REG_BPROP_BUILDER("ClampMin").SetUnusedInputs({i2}).SetBody(BODYFUNC(ib) {
 });
 
 REG_BPROP_BUILDER("ClampScalar").SetUnusedInputs({i3}).SetBody(BODYFUNC(ib) {
-  const auto &x = ib->GetInput(i0);
+  const auto &input = ib->GetInput(i0);
   auto min = ib->GetInput(i1);
   auto max = ib->GetInput(i2);
   const auto &dout = ib->GetInput(i4);
-  auto zero = ib->Tensor(0, ib->GetDtype(dout));
+  const auto dtype = ib->GetDtype(dout);
+  const auto x = ib->Cast(input, dtype);
+  auto zero = ib->Tensor(0, dtype);
   bool min_type_none = ib->GetDtype(min)->isa<TypeNone>();
   bool max_type_none = ib->GetDtype(max)->isa<TypeNone>();
 
@@ -127,7 +127,7 @@ REG_BPROP_BUILDER("ClampScalar").SetUnusedInputs({i3}).SetBody(BODYFUNC(ib) {
     }
   }
   if (!max_type_none) {
-    max = ib->ScalarToTensor(max, ib->GetDtype(min));
+    max = ib->ScalarToTensor(max, ib->GetDtype(max));
     if (ib->GetDtype(x)->type_id() != ib->GetDtype(max)->type_id()) {
       max = ib->Cast(max, ib->GetDtype(x)->type_id());
     }
@@ -135,13 +135,16 @@ REG_BPROP_BUILDER("ClampScalar").SetUnusedInputs({i3}).SetBody(BODYFUNC(ib) {
 
   if (!min_type_none && !max_type_none) {
     auto is_in_Interval = ib->LogicalAnd(ib->GreaterEqual(x, min), ib->LessEqual(x, max));
-    return {ib->Select(is_in_Interval, dout, zero), ib->OutZeros(min), ib->OutZeros(max)};
+    return {ib->Cast(ib->Select(is_in_Interval, dout, zero), ib->GetDtype(input)), ib->OutZeros(min),
+            ib->OutZeros(max)};
   }
   if (!min_type_none) {
-    return {ib->Select(ib->GreaterEqual(x, min), dout, zero), ib->OutZeros(min), ib->OutZeros(max)};
+    return {ib->Cast(ib->Select(ib->GreaterEqual(x, min), dout, zero), ib->GetDtype(input)), ib->OutZeros(min),
+            ib->OutZeros(max)};
   }
   if (!max_type_none) {
-    return {ib->Select(ib->LessEqual(x, max), dout, zero), ib->OutZeros(min), ib->OutZeros(max)};
+    return {ib->Cast(ib->Select(ib->LessEqual(x, max), dout, zero), ib->GetDtype(input)), ib->OutZeros(min),
+            ib->OutZeros(max)};
   }
 
   return {dout, ib->OutZeros(min), ib->OutZeros(max)};
