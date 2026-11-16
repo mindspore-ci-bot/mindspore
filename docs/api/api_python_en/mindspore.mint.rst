@@ -605,6 +605,16 @@ Dropout functions
     mindspore.mint.nn.functional.dropout
     mindspore.mint.nn.functional.dropout2d
 
+Attention functions
+^^^^^^^^^^^^^^^^^^^
+
+.. msplatformautosummary::
+    :toctree: mint
+    :nosignatures:
+    :template: classtemplate.rst
+
+    mindspore.mint.nn.functional.scaled_dot_product_attention
+
 Sparse functions
 ^^^^^^^^^^^^^^^^^^^
 

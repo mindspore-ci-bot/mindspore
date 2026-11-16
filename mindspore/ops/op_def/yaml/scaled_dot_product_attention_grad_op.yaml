@@ -1,0 +1,51 @@
+scaled_dot_product_attention_grad:
+  args:
+    query:
+      dtype: tensor
+    key:
+      dtype: tensor
+    value:
+      dtype: tensor
+    dy:
+      dtype: tensor
+    attention:
+      dtype: tensor
+    softmax_max:
+      dtype: tensor
+    softmax_sum:
+      dtype: tensor
+    weights:
+      dtype: tensor
+    drop_mask:
+      dtype: tensor
+    attn_mask:
+      dtype: tensor
+      default: None
+    dropout_p:
+      dtype: float
+      default: 0.0
+    is_causal:
+      dtype: bool
+      default: false
+    scale:
+      dtype: float
+      default: None
+    enable_gqa:
+      dtype: bool
+      default: false
+  returns:
+    dq:
+      dtype: tensor
+    dk:
+      dtype: tensor
+    dv:
+      dtype: tensor
+    dmask:
+      dtype: tensor
+  function:
+    disable: true
+  dispatch:
+    enable: true
+    Ascend: ScaledDotProductAttentionGradAscend
+    CPU: None
+    GPU: None

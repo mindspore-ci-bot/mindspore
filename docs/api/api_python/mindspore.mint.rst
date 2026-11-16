@@ -600,6 +600,16 @@ Dropout函数
     mindspore.mint.nn.functional.dropout
     mindspore.mint.nn.functional.dropout2d
 
+注意力函数
+^^^^^^^^^^^^^^^^^^^
+
+.. mscnplatformautosummary::
+    :toctree: mint
+    :nosignatures:
+    :template: classtemplate.rst
+
+    mindspore.mint.nn.functional.scaled_dot_product_attention
+
 稀疏函数
 ^^^^^^^^^^^^^^^^^^^
 

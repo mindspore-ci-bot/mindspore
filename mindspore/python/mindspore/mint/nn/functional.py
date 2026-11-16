@@ -14,7 +14,10 @@
 # ============================================================================
 """mint nn functional."""
 from __future__ import absolute_import
-from mindspore import ops
+from mindspore import Tensor, ops
+from mindspore.common import dtype as mstype
+from mindspore.common.generator import default_generator
+from mindspore.ops.auto_generate import ScaledDotProductAttention
 from mindspore import _checkparam as validator
 from mindspore.ops.function.nn_func import max_pool2d_ext as max_pool2d
 from mindspore.ops.functional import (
@@ -1048,7 +1051,69 @@ def adaptive_max_pool1d(input, output_size, return_indices=False):
     return ops.auto_generate.gen_ops_prim.adaptive_max_pool1d_op(input, output_size)[0]
 
 
+_scaled_dot_product_attention = ScaledDotProductAttention()
+
+
+def scaled_dot_product_attention(query, key, value, attn_mask=None, dropout_p=0.0, is_causal=False, *,
+                                 scale=None, enable_gqa=False):
+    r"""
+    Computes scaled dot product attention on Ascend PyNative.
+
+    Supports first-order gradients for query, key, value and floating-point masks on Ascend 910B and Ascend 950.
+
+    .. math::
+
+        \mathrm{Attention}(Q,K,V) = \mathrm{Dropout}(\mathrm{Softmax}(QK^T s + M))V
+
+    `M` is zero at allowed positions and negative infinity at excluded positions for a boolean mask;
+    a floating-point mask is added directly. Dropout is always applied when `dropout_p` is nonzero.
+
+    Args:
+        query (Tensor): Query of shape :math:`(*, H_q, L, D)`, with float16, bfloat16 or float32 dtype.
+            At least two dimensions are required. The math path broadcasts leading dimensions.
+        key (Tensor): Key of shape :math:`(*, H_k, S, D)`, with the same dtype as `query`.
+        value (Tensor): Value of shape :math:`(*, H_v, S, D_v)`, with the same dtype as `query`.
+        attn_mask (Tensor, optional): Broadcastable boolean keep mask or additive mask with `query` dtype.
+            Default: ``None``.
+        dropout_p (float, optional): Drop probability in [0, 1]. The fused path requires a value less than 1.
+            Default: ``0.0``.
+        is_causal (bool, optional): Apply a lower triangular causal mask. Cannot be combined with `attn_mask`.
+            Default: ``False``.
+
+    Keyword Args:
+        scale (float, optional): Score multiplier. Default: ``None``, meaning :math:`1/\sqrt{D}`.
+        enable_gqa (bool, optional): Repeat key and value heads in the math path. Query, key and value must
+            have at least three dimensions when enabled. Default: ``False``.
+
+    Returns:
+        Tensor, attention result of shape :math:`(*, H_q, L, D_v)` and the dtype of `query`.
+
+    Raises:
+        TypeError: If inputs or parameter types are invalid.
+        ValueError: If dimensions, dropout or mask and causal options are invalid.
+        IndexError: If `enable_gqa` is ``True`` and an input is two-dimensional.
+
+    Supported Platforms:
+        ``Ascend``
+
+    Examples:
+        >>> import mindspore as ms
+        >>> from mindspore import Tensor, mint
+        >>> q = Tensor([[[[1.0, 0.0]]]], ms.float32)
+        >>> result = mint.nn.functional.scaled_dot_product_attention(q, q, q)
+        >>> print(result.shape)
+        (1, 1, 1, 2)
+    """
+    if dropout_p in (0.0, 1.0):
+        seed, offset = Tensor(0, mstype.int64), Tensor(0, mstype.int64)
+    else:
+        seed, offset = default_generator._step(Tensor(12, mstype.int64))  # pylint: disable=protected-access
+    return _scaled_dot_product_attention(query, key, value, seed, offset, attn_mask, dropout_p, is_causal,
+                                         scale, enable_gqa)[0]
+
+
 __all__ = [
+    'scaled_dot_product_attention',
     'conv_transpose2d',
     'max_pool2d',
     # 1
