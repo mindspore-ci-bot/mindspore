@@ -66,9 +66,8 @@ class TestRankFolderParser(unittest.TestCase):
         # Test a directory without rank_x folder
         with tempfile.TemporaryDirectory() as new_temp_dir:
             with self.assertRaises(ValueError) as context:
-                RankFolderParser(folders=new_temp_dir.name)
+                RankFolderParser(folders=new_temp_dir)
         self.assertIn("No rank_x folders found", str(context.exception))
-        new_temp_dir.cleanup()
 
     def test_parse_multiple_rank_folders(self):
         # Test parsing multiple rank_{x} folders
