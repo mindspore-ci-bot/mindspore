@@ -18,3 +18,4 @@ isin:
         name: Isin
     dispatch:
         enable: True
+        Ascend: IsinAscend

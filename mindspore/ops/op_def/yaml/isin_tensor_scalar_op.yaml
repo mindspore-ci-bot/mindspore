@@ -1,0 +1,20 @@
+# operator isin_tensor_scalar
+isin_tensor_scalar:
+    args:
+        elements:
+            dtype: tensor
+        test_elements:
+            dtype: number
+        assume_unique:
+            dtype: bool
+            default: False
+        invert:
+            dtype: bool
+            default: False
+    returns:
+        output:
+            dtype: tensor
+    class:
+        name: IsinTensorScalar
+    dispatch:
+        enable: True

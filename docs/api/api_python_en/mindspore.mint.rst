@@ -285,6 +285,7 @@ Comparison Operations
     mindspore.mint.isclose
     mindspore.mint.isfinite
     mindspore.mint.isinf
+    mindspore.mint.isin
     mindspore.mint.isneginf
     mindspore.mint.le
     mindspore.mint.less

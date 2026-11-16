@@ -388,3 +388,7 @@ InplaceFloor: 'aclnnInplaceFloor'
 
 # 1045
 InplaceUniform: 'aclnnInplaceUniform'
+
+# isin scalar overloads use the ACLNN IsIn spelling.
+IsinScalarTensor: 'aclnnIsInScalarTensor'
+IsinTensorScalar: 'aclnnIsInTensorScalar'
