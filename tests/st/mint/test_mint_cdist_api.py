@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ============================================================================
-"""Tests for mint.cdist API coverage on CPU and GPU."""
+"""Tests for mint.cdist API coverage on CPU, GPU and Ascend."""
 
 import numpy as np
 import pytest
@@ -153,3 +153,134 @@ def test_mint_cdist_api_vmap_gpu(mode):
     Expectation: MindSpore matches expected output.
     """
     run_mint_cdist_api_vmap('GPU', mode)
+
+
+@arg_mark(
+    plat_marks=['platform_ascend910b'],
+    level_mark='level1',
+    card_mark='onecard',
+    mem_peak=4.01
+)
+@pytest.mark.parametrize('mode', [ms.GRAPH_MODE, ms.PYNATIVE_MODE])
+@pytest.mark.parametrize('shape_x,shape_y,p,dtype', [
+    ((3, 5, 500), (4, 500), 2.0, np.float16),
+    ((5, 100), (3, 4, 100), 2.5, np.float32),
+    ((5, 100), (3, 4, 100), 0.5, np.float32),
+    ((2, 1, 3, 4, 5), (1, 2, 3, 6, 5), 2.0, np.float32),
+    ((1, 2, 1, 2, 1, 3, 4, 5), (2, 1, 2, 1, 2, 3, 6, 5), 2.0, np.float32),
+    ((3, 4, 5), (2, 1, 3, 6, 5), 2.5, np.float32),
+])
+def test_mint_cdist_api_mixed_rank_forward_ascend(mode, shape_x, shape_y, p, dtype):
+    """Check leading batch broadcast, including high rank and mixed rank."""
+    set_context_mode(mode, 'Ascend')
+    rng = np.random.default_rng(10086)
+    x_np = rng.uniform(-0.1, 0.1, shape_x).astype(dtype)
+    y_np = rng.uniform(-0.1, 0.1, shape_y).astype(dtype)
+    for left, right in ((x_np, y_np), (y_np, x_np)):
+        expected = torch.cdist(torch.tensor(left.astype(np.float32)),
+                               torch.tensor(right.astype(np.float32)), p=p).numpy().astype(dtype)
+        actual = mint_cdist_forward(Tensor(left), Tensor(right), p)
+        assert actual.shape == expected.shape
+        assert actual.dtype == (ms.float16 if dtype == np.float16 else ms.float32)
+        tolerance = 1e-2 if dtype == np.float16 else 1e-3
+        np.testing.assert_allclose(actual.asnumpy(), expected, rtol=tolerance, atol=tolerance)
+
+
+@arg_mark(
+    plat_marks=['platform_ascend910b'],
+    level_mark='level1',
+    card_mark='onecard',
+    mem_peak=4.01
+)
+@pytest.mark.parametrize('mode', [ms.GRAPH_MODE, ms.PYNATIVE_MODE])
+@pytest.mark.parametrize('p', [pytest.param(0.5, id='p05'), pytest.param(2.0, id='p2'),
+                               pytest.param(2.5, id='p25')])
+@pytest.mark.parametrize('shape_x,shape_y', [
+    pytest.param((3, 5, 10), (4, 10), id='mixed-3d'),
+    pytest.param((2, 1, 3, 4, 5), (1, 2, 3, 6, 5), id='broadcast-5d'),
+])
+@pytest.mark.parametrize('reverse', [False, True], ids=['original-order', 'reverse-order'])
+def test_mint_cdist_api_mixed_rank_backward_ascend(mode, p, shape_x, shape_y, reverse):
+    """Check broadcast reduction returns gradients in each original input shape."""
+    set_context_mode(mode, 'Ascend')
+    rng = np.random.default_rng(10086)
+    x_np = rng.uniform(-0.1, 0.1, shape_x).astype(np.float32)
+    y_np = rng.uniform(-0.1, 0.1, shape_y).astype(np.float32)
+    left, right = (y_np, x_np) if reverse else (x_np, y_np)
+    _, expected_dx, expected_dy = get_torch_forward_and_grads(left, right, p)
+    actual_dx, actual_dy = mint_cdist_backward(Tensor(left), Tensor(right), p)
+    assert actual_dx.shape == left.shape
+    assert actual_dy.shape == right.shape
+    np.testing.assert_allclose(actual_dx.asnumpy(), expected_dx, rtol=1e-3, atol=1e-3)
+    np.testing.assert_allclose(actual_dy.asnumpy(), expected_dy, rtol=1e-3, atol=1e-3)
+
+
+@arg_mark(
+    plat_marks=['platform_ascend910b'],
+    level_mark='level1',
+    card_mark='onecard',
+    mem_peak=4.01
+)
+@pytest.mark.parametrize('mode', [ms.GRAPH_MODE, ms.PYNATIVE_MODE])
+@pytest.mark.parametrize('point_count', [3, 4])
+def test_mint_cdist_api_equal_points_backward_ascend(mode, point_count):
+    """Check the Ascend rank-3 equal-point cdist backward route in both modes."""
+    set_context_mode(mode, 'Ascend')
+    rng = np.random.default_rng(10086)
+    x_np = rng.uniform(-0.1, 0.1, (4, point_count, 32)).astype(np.float32)
+    y_np = rng.uniform(-0.1, 0.1, (4, point_count, 32)).astype(np.float32)
+    _, expected_dx, expected_dy = get_torch_forward_and_grads(x_np, y_np, 2.0)
+    actual_dx, actual_dy = mint_cdist_backward(Tensor(x_np), Tensor(y_np), 2.0)
+    assert actual_dx.shape == x_np.shape
+    assert actual_dy.shape == y_np.shape
+    np.testing.assert_allclose(actual_dx.asnumpy(), expected_dx, rtol=1e-3, atol=1e-3)
+    np.testing.assert_allclose(actual_dy.asnumpy(), expected_dy, rtol=1e-3, atol=1e-3)
+
+
+@arg_mark(
+    plat_marks=['platform_ascend910b'],
+    level_mark='level1',
+    card_mark='onecard',
+    mem_peak=4.01
+)
+@pytest.mark.parametrize('mode', [ms.GRAPH_MODE, ms.PYNATIVE_MODE])
+@pytest.mark.parametrize('p', [0.0, float('inf')])
+@pytest.mark.parametrize('shape_x,shape_y', [
+    ((5, 10), (4, 10)),
+    ((2, 5, 10), (2, 4, 10)),
+])
+def test_mint_cdist_api_zero_inf_backward_ascend(mode, p, shape_x, shape_y):
+    """Check both input gradients for zero and maximum distance branches."""
+    set_context_mode(mode, 'Ascend')
+    rng = np.random.default_rng(10086)
+    x_np = rng.uniform(-1, 1, shape_x).astype(np.float32)
+    y_np = rng.uniform(-1, 1, shape_y).astype(np.float32)
+    _, expected_dx, expected_dy = get_torch_forward_and_grads(x_np, y_np, p)
+    actual_dx, actual_dy = mint_cdist_backward(Tensor(x_np), Tensor(y_np), p)
+    assert actual_dx.shape == shape_x
+    assert actual_dy.shape == shape_y
+    np.testing.assert_allclose(actual_dx.asnumpy(), expected_dx, rtol=1e-3, atol=1e-3)
+    np.testing.assert_allclose(actual_dy.asnumpy(), expected_dy, rtol=1e-3, atol=1e-3)
+
+
+@arg_mark(
+    plat_marks=['platform_ascend910b'],
+    level_mark='level1',
+    card_mark='onecard',
+    mem_peak=4.01
+)
+@pytest.mark.parametrize('mode', [ms.GRAPH_MODE, ms.PYNATIVE_MODE])
+@pytest.mark.parametrize('dtype_x,dtype_y,rejected_input', [
+    (np.float32, np.int32, 'X2'),
+    (np.int32, np.float32, 'X1'),
+    (np.int32, np.int32, 'X1'),
+])
+def test_mint_cdist_api_non_float_ascend(mode, dtype_x, dtype_y, rejected_input):
+    """Reject non-floating inputs in the same order as the PTA cdist source."""
+    set_context_mode(mode, 'Ascend')
+    x1 = Tensor(np.ones((3, 4), dtype=dtype_x))
+    x2 = Tensor(np.ones((5, 4), dtype=dtype_y))
+    error_message = f'cdist only supports floating-point dtypes, {rejected_input} got:'
+    with pytest.raises(RuntimeError, match=error_message):
+        mint_cdist_forward(x1, x2, 2.0)
+        ms.runtime.synchronize()

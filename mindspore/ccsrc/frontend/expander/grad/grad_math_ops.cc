@@ -262,6 +262,11 @@ inline NodePtr BroadcastReduceToInputShape(BpropBuilder *ib, const NodePtr &inpu
 }
 
 inline ShapeVector CalcCdistBroadcastGradShape(ShapeVector x_shape, ShapeVector y_shape) {
+  if (x_shape.size() < y_shape.size()) {
+    x_shape.insert(x_shape.begin(), y_shape.size() - x_shape.size(), 1);
+  } else if (y_shape.size() < x_shape.size()) {
+    y_shape.insert(y_shape.begin(), x_shape.size() - y_shape.size(), 1);
+  }
   (void)x_shape.insert(x_shape.cend() - 1, 1);
   (void)y_shape.insert(y_shape.cend() - 2, 1);
   ShapeVector broadcast_shape;
@@ -278,14 +283,16 @@ inline ShapeVector CalcCdistBroadcastGradShape(ShapeVector x_shape, ShapeVector 
   return broadcast_shape;
 }
 
-inline NodePtr ExpandAndBroadcastForCdist(BpropBuilder *ib, const NodePtr &input, int64_t axis,
-                                          const ShapeVector &shape) {
-  return ib->BroadcastToView(ib->ExpandDimsView(input, ib->Value(axis)), ib->Value<ShapeVector>(shape));
-}
-
 inline bool NeedCdistGradOpsFallback(const ShapeVector &x_shape, const ShapeVector &y_shape) {
-  if (x_shape.size() != y_shape.size() || x_shape.size() < 2 || x_shape.size() > 3) {
+  if (x_shape.size() < 2 || y_shape.size() < 2) {
     return false;
+  }
+  // CdistGrad's public infer rejects higher-rank inputs.
+  if (x_shape.size() > 3 || y_shape.size() > 3) {
+    return true;
+  }
+  if (x_shape.size() != y_shape.size()) {
+    return true;
   }
   if (x_shape.size() == 2) {
     return true;
@@ -308,10 +315,12 @@ inline NodePtr EmitBroadcastCdistGradByOps(BpropBuilder *ib, const NodePtr &grad
                                            const NodePtr &input_y, const NodePtr &cdist, double p_scalar,
                                            const ShapeVector &input_x_shape, const ShapeVector &input_y_shape) {
   auto broadcast_shape = CalcCdistBroadcastGradShape(input_x_shape, input_y_shape);
-  auto broadcast_grad = ExpandAndBroadcastForCdist(ib, grad, -1, broadcast_shape);
-  auto broadcast_out = ExpandAndBroadcastForCdist(ib, cdist, -1, broadcast_shape);
-  auto broadcast_x = ExpandAndBroadcastForCdist(ib, input_x, -2, broadcast_shape);
-  auto broadcast_y = ExpandAndBroadcastForCdist(ib, input_y, -3, broadcast_shape);
+  // Keep the singleton pairwise dimensions and let elementwise ops broadcast them.
+  // This avoids unnecessary full N x M x D views for dout and cdist.
+  auto broadcast_grad = ib->ExpandDims(grad, -1);
+  auto broadcast_out = ib->ExpandDims(cdist, -1);
+  auto broadcast_x = ib->ExpandDims(input_x, -2);
+  auto broadcast_y = ib->ExpandDims(input_y, -3);
   const auto input_x_dtype = ib->GetDtype(input_x);
   const auto input_x_dtype_id = ib->GetDtypeId(input_x);
   const bool promote_fp32 = input_x_dtype_id == kNumberTypeFloat16 || input_x_dtype_id == kNumberTypeBFloat16;
@@ -323,11 +332,17 @@ inline NodePtr EmitBroadcastCdistGradByOps(BpropBuilder *ib, const NodePtr &grad
   }
   auto diff = ib->Sub(broadcast_x, broadcast_y);
   NodePtr pairwise_grad = nullptr;
-  if (p_scalar == 1.0) {
+  if (std::isinf(p_scalar)) {
+    // Match the cdist backward maximum-distance branch, including all tied maxima.
+    auto abs_diff = ib->Abs(diff);
+    auto max_mask = ib->GreaterEqual(abs_diff, broadcast_out);
+    auto nonzero_out = ib->NotEqual(broadcast_out, ib->Tensor(0.0, ib->GetDtype(broadcast_out)));
+    pairwise_grad =
+      ib->Select(ib->LogicalAnd(max_mask, nonzero_out), ib->Mul(ib->Sign(diff), broadcast_grad), ib->ZerosLike(diff));
+  } else if (p_scalar == 1.0) {
     pairwise_grad = ib->Mul(ib->Sign(diff), broadcast_grad);
   } else {
-    auto out_zero_mask =
-      ib->BroadcastToView(ib->Equal(broadcast_out, ib->Tensor(0.0, ib->GetDtype(broadcast_out))), ib->Shape(diff));
+    auto out_zero_mask = ib->BroadcastTo(ib->Equal(broadcast_out, ib->Tensor(0.0, ib->GetDtype(broadcast_out))), diff);
     auto safe_out = ib->MaskedFillScalar(
       broadcast_out, ib->Equal(broadcast_out, ib->Tensor(0.0, ib->GetDtype(broadcast_out))), ib->Value<float>(1.0f));
     NodePtr input_scaled = nullptr;
@@ -3233,17 +3248,19 @@ REG_BPROP_BUILDER("Cdist").SetBody(BODYFUNC(ib) {
   const auto p_is_const = !p_value->ContainsValueAny();
   const auto p_scalar = p_is_const ? PowFetchScalarValue(p_value, "p", "Cdist") : 0.0;
   if (p_is_const && p_scalar == 0.0) {
-    return {ib->OutZeros(input_x), ib->OutZeros(input_y), ib->OutZeros(p)};
+    // p=0 is piecewise constant in both inputs; keep explicit tensor gradients.
+    return {ib->ZerosLike(input_x), ib->ZerosLike(input_y), ib->OutZeros(p)};
   }
   auto input_x_shape = ib->GetShape(input_x);
   auto input_y_shape = ib->GetShape(input_y);
   const auto device_target = ib->GetTargetFromContext();
+  // The rank-3 square CdistGrad path is lowered through CdistGradFission on Ascend;
+  // its BroadcastTo inputs fail for large equal point dimensions.
   const bool use_ascend_rank3_ops_fallback =
-    device_target == "Ascend" && input_x_shape.size() == 3 && input_y_shape.size() == 3 &&
-    input_x_shape[input_x_shape.size() - 2] != input_y_shape[input_y_shape.size() - 2];
+    device_target == "Ascend" && input_x_shape.size() == 3 && input_y_shape.size() == 3;
   const auto use_broadcast_ops_fallback =
-    p_is_const && std::isfinite(p_scalar) && p_scalar > 0.0 && !IsDynamic(input_x_shape) && !IsDynamic(input_y_shape) &&
-    (NeedCdistGradOpsFallback(input_x_shape, input_y_shape) || use_ascend_rank3_ops_fallback);
+    p_is_const && p_scalar > 0.0 && !IsDynamic(input_x_shape) && !IsDynamic(input_y_shape) &&
+    (std::isinf(p_scalar) || NeedCdistGradOpsFallback(input_x_shape, input_y_shape) || use_ascend_rank3_ops_fallback);
   if (use_broadcast_ops_fallback) {
     // Expand pairwise dimensions explicitly and reduce them back to the original input contract.
     auto dx = ib->OutZeros(input_x);

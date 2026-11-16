@@ -38,18 +38,22 @@ constexpr int64_t kEuclideanComputeMode = 2;
 std::tuple<TensorPtr, TensorPtr> BroadcastCdistBatchDim(const TensorPtr &x1_tensor, const TensorPtr &x2_tensor) {
   const auto &x1_shape = x1_tensor->shape();
   const auto &x2_shape = x2_tensor->shape();
-  if (x1_shape.size() != kDim3 || x2_shape.size() != kDim3 || x1_shape[kIndex0] == x2_shape[kIndex0]) {
-    return std::make_tuple(x1_tensor, x2_tensor);
+  auto batch_shape = x1_shape.size() >= x2_shape.size() ? x1_shape : x2_shape;
+  const auto x_batch_offset = batch_shape.size() - x1_shape.size();
+  const auto y_batch_offset = batch_shape.size() - x2_shape.size();
+  for (size_t i = 0; i + 2 < batch_shape.size(); ++i) {
+    const auto x_dim = i < x_batch_offset ? 1 : x1_shape[i - x_batch_offset];
+    const auto y_dim = i < y_batch_offset ? 1 : x2_shape[i - y_batch_offset];
+    batch_shape[i] = x_dim == 1 ? y_dim : x_dim;
   }
-
-  auto x1_tensor_broadcast = x1_tensor;
-  auto x2_tensor_broadcast = x2_tensor;
-  if (x1_shape[kIndex0] == 1) {
-    x1_tensor_broadcast = broadcast_to(x1_tensor, ShapeVector{x2_shape[kIndex0], x1_shape[kIndex1], x1_shape[kIndex2]});
-  } else if (x2_shape[kIndex0] == 1) {
-    x2_tensor_broadcast = broadcast_to(x2_tensor, ShapeVector{x1_shape[kIndex0], x2_shape[kIndex1], x2_shape[kIndex2]});
-  }
-  return std::make_tuple(x1_tensor_broadcast, x2_tensor_broadcast);
+  auto x_target = batch_shape;
+  auto y_target = batch_shape;
+  x_target[x_target.size() - 2] = x1_shape[x1_shape.size() - 2];
+  x_target.back() = x1_shape.back();
+  y_target[y_target.size() - 2] = x2_shape[x2_shape.size() - 2];
+  y_target.back() = x2_shape.back();
+  return std::make_tuple(x_target == x1_shape ? x1_tensor : broadcast_to(x1_tensor, x_target),
+                         y_target == x2_shape ? x2_tensor : broadcast_to(x2_tensor, y_target));
 }
 
 tensor::TensorPtr CdistAscendCustomize(const TensorPtr &x1_tensor, const TensorPtr &x2_tensor, const FP32ImmPtr &p) {

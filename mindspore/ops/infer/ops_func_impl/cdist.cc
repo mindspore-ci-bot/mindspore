@@ -15,8 +15,9 @@
  */
 
 #include "infer/ops_func_impl/cdist.h"
-#include <memory>
+#include <algorithm>
 #include <cmath>
+#include <memory>
 #include <set>
 
 #include "utils/check_convert_utils.h"
@@ -30,6 +31,8 @@ static inline bool CdistIsValidType(TypeId t) {
   static const std::set<TypeId> valid_types = {kNumberTypeFloat16, kNumberTypeFloat32, kNumberTypeFloat64};
   return valid_types.find(t) != valid_types.end();
 }
+
+static inline bool CdistIsFloatingType(TypeId t) { return CdistIsValidType(t) || t == kNumberTypeBFloat16; }
 
 ShapeArray CdistFuncImpl::InferShape(const PrimitivePtr &primitive, const InferInfoPtrList &input_infos) const {
   int64_t batch_rank = 0;
@@ -46,33 +49,31 @@ ShapeArray CdistFuncImpl::InferShape(const PrimitivePtr &primitive, const InferI
   if (IsDynamicRank(x_shape) || IsDynamicRank(y_shape)) {
     return {ShapeVector{abstract::Shape::kShapeRankAny}};
   }
-  if (x_size != y_size) {
-    MS_EXCEPTION(ValueError) << "For Primitive[" << prim_name
-                             << "], rank of input_x and input_y must be equal, but got rank of input_x: " << x_size
-                             << ", rank of input_y: " << y_size << ".";
+  if (batch_rank != 0 && x_size != y_size) {
+    MS_EXCEPTION(ValueError) << "For Primitive[" << prim_name << "], internal input ranks must be equal.";
   }
-  if (batch_rank == 0) {
-    CheckAndConvertUtils::CheckInRange("input_x dim", x_size, kIncludeBoth, {2, 3}, prim_name);
-  }
-  if (x_size < kCdistInputDimsMin) {
+  if (x_size < kCdistInputDimsMin || y_size < kCdistInputDimsMin) {
     MS_EXCEPTION(ValueError) << "For Primitive[" << prim_name << "], rank of input must be greater than "
-                             << kCdistInputDimsMin << ", but got rank of input: " << x_size << ".";
+                             << kCdistInputDimsMin - 1 << ", but got ranks: " << x_size << " and " << y_size << ".";
   }
 
-  auto out_shape = x_shape;
-  if (x_size > kCdistInputDimsMin) {
-    for (size_t i = 0; i < x_size - kCdistInputDimsMin; i++) {
-      if (x_shape[i] == abstract::TensorShape::kShapeDimAny || y_shape[i] == abstract::TensorShape::kShapeDimAny) {
-        continue;
-      } else if (x_shape[i] == 1) {
-        out_shape[i] = y_shape[i];
-      } else if (y_shape[i] == 1) {
-        continue;
-      } else if (x_shape[i] != y_shape[i]) {
-        MS_EXCEPTION(ValueError) << "For Primitive[" << prim_name
-                                 << "] The two input shape can not broadcast, x_shape: " << x_shape << ", y_shape"
-                                 << y_shape;
-      }
+  auto x_broadcast_shape = x_shape;
+  auto y_broadcast_shape = y_shape;
+  const auto rank = std::max(x_size, y_size);
+  x_broadcast_shape.insert(x_broadcast_shape.begin(), rank - x_size, 1);
+  y_broadcast_shape.insert(y_broadcast_shape.begin(), rank - y_size, 1);
+  auto out_shape = x_broadcast_shape;
+  for (size_t i = 0; i < out_shape.size() - kCdistInputDimsMin; i++) {
+    const auto x_batch = x_broadcast_shape[i];
+    const auto y_batch = y_broadcast_shape[i];
+    if (x_batch == abstract::TensorShape::kShapeDimAny || y_batch == abstract::TensorShape::kShapeDimAny) {
+      out_shape[i] = abstract::TensorShape::kShapeDimAny;
+    } else if (x_batch == 1) {
+      out_shape[i] = y_batch;
+    } else if (y_batch != 1 && x_batch != y_batch) {
+      MS_EXCEPTION(ValueError) << "For Primitive[" << prim_name
+                               << "] The two input shape can not broadcast, x_shape: " << x_shape
+                               << ", y_shape: " << y_shape;
     }
   }
   if (x_shape[x_size - kInputIndex1] != y_shape[y_size - kInputIndex1]) {
@@ -97,6 +98,12 @@ std::vector<TypeId> CdistFuncImpl::InferType(const PrimitivePtr &primitive, cons
   }
   const auto input_x_type = input_infos[kInputIndex0]->GetType();
   const auto input_y_type = input_infos[kInputIndex1]->GetType();
+  if (!CdistIsFloatingType(input_x_type)) {
+    MS_EXCEPTION(RuntimeError) << "cdist only supports floating-point dtypes, X1 got: " << TypeIdToString(input_x_type);
+  }
+  if (!CdistIsFloatingType(input_y_type)) {
+    MS_EXCEPTION(RuntimeError) << "cdist only supports floating-point dtypes, X2 got: " << TypeIdToString(input_y_type);
+  }
   if (input_x_type != input_y_type) {
     MS_EXCEPTION(TypeError) << "For Primitive[" << prim_name << "], the input type must be same.\n"
                             << "name:[input_x]:Tensor[" << TypeIdToString(input_x_type) << "].\n"

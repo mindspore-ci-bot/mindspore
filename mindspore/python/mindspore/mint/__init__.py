@@ -1431,23 +1431,23 @@ def cdist(x1, x2, p=2.0, compute_mode='use_mm_for_euclid_dist_if_necessary'):
         On Ascend, the supported dtypes are mindspore.float16 and mindspore.float32.
 
     Args:
-        x1 (Tensor): The input tensor with shape :math:`(B, P, M)`.
-            Letter :math:`B` represents 0 or positive int number.
-            When :math:`B` is equal to 0, it means this dimension can be ignored,
-            i.e. shape of the tensor is :math:`(P, M)`.
-        x2 (Tensor): The input tensor with shape :math:`(B, R, M)`, has the same dtype as `x1`.
+        x1 (Tensor): The input tensor with shape :math:`(B_1, ..., B_n, P, M)`, where
+            the batch dimensions are optional.
+        x2 (Tensor): The input tensor with shape :math:`(B'_1, ..., B'_m, R, M)`,
+            has the same dtype as `x1`. The leading batch dimensions of `x1` and `x2`
+            can broadcast, and the inputs may have different ranks of at least 2.
         p (float, optional): P value for the p-norm distance to calculate between each
             vector pair, P >= 0. Default ``2.0`` .
         compute_mode (str, optional): Specify the compute mode. Setting this parameter currently has no effect.
             Default ``'use_mm_for_euclid_dist_if_necessary'`` .
 
     Returns:
-        Tensor, p-norm distance, with the same dtype as `x1`, its shape is :math:`(B, P, R)`.
+        Tensor, p-norm distance, with the same dtype as `x1`, its shape is :math:`(B, P, R)`
+        after broadcasting the leading batch dimensions. When both inputs are 2D, the shape is :math:`(P, R)`.
 
     Raises:
         ValueError: If `p` is negative.
-        ValueError: If dimension of `x1` is not the same as `x2`.
-        ValueError: If dimension of `x1` or `x2` is neither 2 nor 3.
+        ValueError: If the rank of `x1` or `x2` is less than 2.
         ValueError: If the batch dim of `x1` and `x2` can not broadcast.
         ValueError: If the number of columns of `x1` is not the same as that of `x2`.
 

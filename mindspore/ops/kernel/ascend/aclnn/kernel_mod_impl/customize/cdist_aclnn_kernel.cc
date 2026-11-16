@@ -28,8 +28,6 @@ namespace {
 constexpr float kDefaultPValue = 2.0f;
 constexpr int64_t kDefaultComputeMode = 0;
 constexpr int64_t kEuclideanComputeMode = 2;
-constexpr size_t kCdistInputRank = 3;
-constexpr size_t kBatchAxis = 0;
 
 std::vector<int64_t> GetTensorStrideForView(const KernelTensor *tensor) {
   auto storage = tensor->tensor_storage_info();
@@ -80,19 +78,29 @@ void CdistAscend::GetWorkSpaceInfo(const std::vector<KernelTensor *> &inputs,
   input_y_kernel_tensor_ = nullptr;
   const auto &x_shape = inputs[kIndex0]->GetShapeVector();
   const auto &y_shape = inputs[kIndex1]->GetShapeVector();
-  if (x_shape.size() == kCdistInputRank && y_shape.size() == kCdistInputRank &&
-      x_shape[kBatchAxis] != y_shape[kBatchAxis]) {
-    if (x_shape[kBatchAxis] == 1) {
-      input_x_kernel_tensor_ = inputs[kIndex0]->CloneKernelTensor();
-      SetBatchBroadcastView(input_x_kernel_tensor_,
-                            ShapeVector{y_shape[kBatchAxis], x_shape[kIndex1], x_shape[kIndex2]});
-      input_x = input_x_kernel_tensor_.get();
-    } else if (y_shape[kBatchAxis] == 1) {
-      input_y_kernel_tensor_ = inputs[kIndex1]->CloneKernelTensor();
-      SetBatchBroadcastView(input_y_kernel_tensor_,
-                            ShapeVector{x_shape[kBatchAxis], y_shape[kIndex1], y_shape[kIndex2]});
-      input_y = input_y_kernel_tensor_.get();
-    }
+  auto batch_shape = x_shape.size() >= y_shape.size() ? x_shape : y_shape;
+  const auto x_batch_offset = batch_shape.size() - x_shape.size();
+  const auto y_batch_offset = batch_shape.size() - y_shape.size();
+  for (size_t i = 0; i + 2 < batch_shape.size(); ++i) {
+    const auto x_dim = i < x_batch_offset ? 1 : x_shape[i - x_batch_offset];
+    const auto y_dim = i < y_batch_offset ? 1 : y_shape[i - y_batch_offset];
+    batch_shape[i] = x_dim == 1 ? y_dim : x_dim;
+  }
+  auto x_target = batch_shape;
+  auto y_target = batch_shape;
+  x_target[x_target.size() - 2] = x_shape[x_shape.size() - 2];
+  x_target.back() = x_shape.back();
+  y_target[y_target.size() - 2] = y_shape[y_shape.size() - 2];
+  y_target.back() = y_shape.back();
+  if (x_target != x_shape) {
+    input_x_kernel_tensor_ = inputs[kIndex0]->CloneKernelTensor();
+    SetBatchBroadcastView(input_x_kernel_tensor_, x_target);
+    input_x = input_x_kernel_tensor_.get();
+  }
+  if (y_target != y_shape) {
+    input_y_kernel_tensor_ = inputs[kIndex1]->CloneKernelTensor();
+    SetBatchBroadcastView(input_y_kernel_tensor_, y_target);
+    input_y = input_y_kernel_tensor_.get();
   }
   GetWorkspaceForResize(input_x, input_y, p_value_, compute_mode_, outputs[kIndex0]);
 }
