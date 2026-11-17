@@ -92,6 +92,26 @@ TEST_P(TestUniqueDimSimpleInfer, dyn_shape) {
   TypeCompare(output_type, expect_type);
 }
 
+TEST(TestUniqueDimEmptyShape, invalid_zero_dimensions) {
+  UniqueDimFuncImpl unique_dim_func_impl;
+  auto prim = std::make_shared<Primitive>("UniqueDim");
+  auto sorted = CreateScalar<bool>(true);
+  auto return_inverse = CreateScalar<bool>(true);
+  const std::vector<ShapeVector> shapes = {{5, 0, 0}, {5, 0, 5}};
+  const std::vector<int64_t> dims = {1, 2};
+  for (size_t i = 0; i < shapes.size(); ++i) {
+    auto dim = CreateScalar<int64_t>(dims[i]);
+    auto x = std::make_shared<abstract::AbstractTensor>(kFloat32, shapes[i]);
+    EXPECT_THROW(
+      unique_dim_func_impl.InferShape(prim, {x, sorted->ToAbstract(), return_inverse->ToAbstract(), dim->ToAbstract()}),
+      std::runtime_error);
+
+    auto x_tensor = tensor::from_spec(kNumberTypeFloat32, shapes[i], device::DeviceType::kCPU);
+    ValuePtrList input_values = {x_tensor, sorted, return_inverse, dim};
+    EXPECT_THROW(unique_dim_func_impl.InferShape(prim, input_values), std::runtime_error);
+  }
+}
+
 INSTANTIATE_TEST_CASE_P(TestUniqueDim, TestUniqueDim,
                         testing::Values(UniqueDimParams{{3, 4, 5},
                                                         kFloat32,

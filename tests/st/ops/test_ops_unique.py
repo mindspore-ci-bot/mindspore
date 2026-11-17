@@ -12,10 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ============================================================================
+"""Tests for the mint.unique operator."""
+
 import pytest
 import numpy as np
 from mindspore.mint import unique
 import mindspore as ms
+from mindspore.graph.api import _pynative_executor
 import tests.st.utils.test_utils as test_utils
 from tests.st.ops.test_tools.test_op import TEST_OP
 from tests.mark_utils import arg_mark
@@ -127,6 +130,78 @@ def test_ops_unique_forward_with_dim(mode):
     np.testing.assert_allclose(counts2.asnumpy(), expect_counts2, rtol=1e-3)
 
 
+@arg_mark(plat_marks=['platform_ascend'], level_mark='level1', card_mark='onecard', mem_peak=0.01)
+@pytest.mark.parametrize("mode", ["pynative", "KBK"])
+@pytest.mark.parametrize("dim", [None, 1])
+def test_ops_unique_bool_inverse_counts(mode, dim):
+    """
+    Feature: mint.unique boolean forward output.
+    Description: Check the three outputs with and without a specified dimension.
+    Expectation: Match the same-input PTA result.
+    """
+    if dim is None:
+        inputx = ms.Tensor([True, False, False, False, True, False, True, False], ms.bool_)
+        expected = (np.array([False, True]),
+                    np.array([1, 0, 0, 0, 1, 0, 1, 0]), np.array([5, 3]))
+    else:
+        inputx = ms.Tensor([[[True, True], [False, True], [True, True], [False, True]],
+                            [[True, True], [False, True], [True, True], [False, True]]], ms.bool_)
+        expected = (np.array([[[False, True], [True, True]], [[False, True], [True, True]]]),
+                    np.array([1, 0, 1, 0]), np.array([2, 2]))
+
+    if mode == "pynative":
+        ms.context.set_context(mode=ms.PYNATIVE_MODE)
+        outputs = unique_forward_func(inputx, True, True, True, dim)
+    else:
+        ms.context.set_context(mode=ms.GRAPH_MODE)
+        op = ms.jit(unique_forward_func, backend="ms_backend", jit_level="O0")
+        outputs = op(inputx, True, True, True, dim)
+
+    assert isinstance(outputs, tuple) and len(outputs) == 3
+    assert outputs[0].dtype == ms.bool_
+    assert outputs[1].dtype == ms.int64
+    assert outputs[2].dtype == ms.int64
+    for output, reference in zip(outputs, expected):
+        np.testing.assert_array_equal(output.asnumpy(), reference)
+
+
+@arg_mark(plat_marks=['platform_ascend'], level_mark='level1', card_mark='onecard', mem_peak=0.01)
+@pytest.mark.parametrize("mode", ["pynative", "KBK"])
+@pytest.mark.parametrize("shape, dim", [((5, 0, 0), 1), ((5, 0, 5), 2)])
+def test_ops_unique_invalid_zero_dimensions(mode, shape, dim):
+    """Reject the two invalid empty shapes from the source unique dim test."""
+    inputx = ms.Tensor(np.empty(shape, dtype=np.float32))
+    if mode == "pynative":
+        ms.context.set_context(mode=ms.PYNATIVE_MODE)
+        op = unique_forward_func
+    else:
+        ms.context.set_context(mode=ms.GRAPH_MODE)
+        op = ms.jit(unique_forward_func, backend="ms_backend", jit_level="O0")
+
+    with pytest.raises(RuntimeError, match="zero sized dimensions|0 sized dimensions"):
+        op(inputx, True, True, True, dim)
+        if mode == "pynative":
+            _pynative_executor.sync()
+
+
+@arg_mark(plat_marks=['platform_ascend'], level_mark='level1', card_mark='onecard', mem_peak=0.01)
+@pytest.mark.parametrize("mode", ["pynative", "KBK"])
+def test_ops_unique_valid_zero_dimension(mode):
+    """A sole empty dimension is valid when unique selects that dimension."""
+    inputx = ms.Tensor(np.empty((5, 0), dtype=np.float32))
+    if mode == "pynative":
+        ms.context.set_context(mode=ms.PYNATIVE_MODE)
+        outputs = unique_forward_func(inputx, True, True, True, 1)
+    else:
+        ms.context.set_context(mode=ms.GRAPH_MODE)
+        op = ms.jit(unique_forward_func, backend="ms_backend", jit_level="O0")
+        outputs = op(inputx, True, True, True, 1)
+
+    assert isinstance(outputs, tuple) and len(outputs) == 3
+    assert [output.shape for output in outputs] == [(5, 0), (0,), (0,)]
+    assert [output.dtype for output in outputs] == [ms.float32, ms.int64, ms.int64]
+
+
 @arg_mark(plat_marks=['platform_ascend'], level_mark='level1', card_mark='onecard', mem_peak=2048.0)
 def test_ops_unique_dynamic_shape():
     """
@@ -143,7 +218,10 @@ def test_ops_unique_dynamic_shape():
     dim2 = 1
 
     test_cell = test_utils.to_cell_obj(unique_forward_func_dynamic)
+    # The shared EmptyTensor generator can zero any dimension. unique(dim=1)
+    # accepts only a sole zero on that dimension; explicit valid and invalid
+    # empty-shape cases above retain this operator's input-boundary coverage.
     TEST_OP(test_cell, [[x1, sorted1, dim1], [x2, sorted2, dim2]],
             disable_mode=["GRAPH_MODE_GE"],
-            disable_case=['ScalarTensor'],
+            disable_case=['ScalarTensor', 'EmptyTensor'],
             case_config={'disable_grad': True})

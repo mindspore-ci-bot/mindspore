@@ -26,6 +26,19 @@
 
 namespace mindspore::ops {
 namespace {
+void CheckUniqueDimEmptyShape(const PrimitivePtr &primitive, const ShapeVector &shape, int64_t dim) {
+  const auto zero_count = std::count(shape.begin(), shape.end(), 0);
+  if (zero_count > 1) {
+    MS_EXCEPTION(RuntimeError) << "For '" << primitive->name()
+                               << "', number of zero sized dimensions is more than one, so unique cannot be applied.";
+  }
+  if (zero_count == 1 && dim >= 0 && shape[dim] != 0) {
+    MS_EXCEPTION(RuntimeError) << "For '" << primitive->name()
+                               << "', there are 0 sized dimensions, and they aren't selected, so unique cannot be "
+                                  "applied.";
+  }
+}
+
 TypePtr UniqueDimInferType(const PrimitivePtr &primitive, const std::vector<AbstractBasePtr> &input_args) {
   auto y_type = input_args[kIndex0]->GetType();
   auto indices_type = kInt64;
@@ -54,6 +67,7 @@ BaseShapePtr UniqueDimFrontendInferShape(const PrimitivePtr &primitive,
   // dim
   auto dim = GetScalarValue<int64_t>(input_args[kIndex3]->BuildValue());
   if (!dim.has_value()) {
+    CheckUniqueDimEmptyShape(primitive, x_shape_vector, -1);
     std::vector<int64_t> y_shape_vector(x_shape_vector.size(), abstract::Shape::kShapeDimAny);
     return std::make_shared<abstract::TupleShape>(std::vector<abstract::BaseShapePtr>{
       std::make_shared<abstract::Shape>(y_shape_vector),
@@ -70,6 +84,7 @@ BaseShapePtr UniqueDimFrontendInferShape(const PrimitivePtr &primitive,
   if (dim_value < 0) {
     dim_value += static_cast<int64_t>(x_shape_vector.size());
   }
+  CheckUniqueDimEmptyShape(primitive, x_shape_vector, dim_value);
 
   // indices, when return_inverse=false, its still x_shape[dim], otherwise the shape after execute in ascend will be
   // wrong
@@ -118,6 +133,7 @@ BaseShapePtr UniqueDimFuncImpl::InferShape(const PrimitivePtr &primitive,
   if (dim_value < 0) {
     dim_value += static_cast<int64_t>(x_shape_vector.size());
   }
+  CheckUniqueDimEmptyShape(primitive, x_shape_vector, dim_value);
   // indices, when return_inverse=false, its still x_shape[dim], otherwise the shape after execute in ascend will be
   // wrong
   ShapeVector indices_shape_vector = {x_shape_vector[dim_value]};
@@ -159,6 +175,7 @@ ShapeArray UniqueDimFuncImpl::InferShape(const PrimitivePtr &primitive, const Va
   if (dim_value < 0) {
     dim_value += static_cast<int64_t>(x_shape_vector.size());
   }
+  CheckUniqueDimEmptyShape(primitive, x_shape_vector, dim_value);
 
   return {x_shape_vector, ShapeVector{x_shape_vector[dim_value]}, ShapeVector{x_shape_vector[dim_value]}};
 }
