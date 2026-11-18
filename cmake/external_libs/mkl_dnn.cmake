@@ -31,14 +31,16 @@ else()
     set(REQ_URL "https://github.com/uxlfoundation/oneDNN/archive/v3.10.1.tar.gz")
     set(SHA256 "d89998bfae2f33c209e216e3d3a8d280ed6eb65a57971dfb4dcfa56beac9571b")
 endif()
+set(onednn_PATCH_DIR "${MINDSPORE_PROJECT_DIR}/third_party/patch/onednn")
 mindspore_add_pkg(onednn
     VER 3.10.1
     LIBS dnnl
     URL ${REQ_URL}
     SHA256 ${SHA256}
-    PATCHES ${MINDSPORE_PROJECT_DIR}/third_party/patch/onednn/0001-aarch64-matmul-guard-ranges-include.patch
-            ${MINDSPORE_PROJECT_DIR}/third_party/patch/onednn/0002-x64-force-ncsp-bnorm-before-jit.patch
-            ${MINDSPORE_PROJECT_DIR}/third_party/patch/onednn/0003-x64-force-gemm-ref-conv-bwdw-before-jit-ncsp.patch
+    PATCHES ${onednn_PATCH_DIR}/0001-aarch64-matmul-guard-ranges-include.patch
+            ${onednn_PATCH_DIR}/0002-x64-force-ncsp-bnorm-before-jit.patch
+            ${onednn_PATCH_DIR}/0003-x64-force-gemm-ref-conv-bwdw-before-jit-ncsp.patch
+            ${onednn_PATCH_DIR}/0004-x64-force-gemm-conv-fwd-bwd-data-before-jit-ncsp.patch
     CMAKE_OPTION -DDNNL_ARCH_OPT_FLAGS='' -DDNNL_BUILD_EXAMPLES=OFF -DDNNL_BUILD_TESTS=OFF
         ${USE_MS_THREADPOOL} -DDNNL_ENABLE_CONCURRENT_EXEC=ON)
 

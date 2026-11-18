@@ -1,0 +1,43 @@
+# Purpose:
+#   On x86_64 with oneDNN v3.10.1, f32 convolution forward and backward_data
+#   (GRAPH_MODE, CPU) can select `jit_uni_ncsp:conv+ref:any`, which is
+#   dramatically slower than the GEMM-based implementation (`gemm:jit`) used
+#   before the oneDNN v3 upgrade. Observed on MindSpore 2.10/2.12: a single
+#   (16,64,56,56) Conv2d forward or grad-input takes ~16.6 s instead of ~30 ms.
+#
+# What this patch does:
+#   Move `jit_uni_ncsp_convolution_fwd_t` and
+#   `jit_uni_ncsp_convolution_bwd_data_t` after the GEMM and reference f32
+#   implementations in the x86_64 implementation lists, so the fast GEMM path
+#   is preferred. Mirrors the existing 0003 patch for backward_weights.
+#
+# Notes:
+#   CPU_INSTANCE_X64 expands to nothing on non-x64 builds, so behavior there
+#   is unchanged. No kernel code is modified; only selection priority.
+
+diff --git a/src/cpu/cpu_convolution_list.cpp b/src/cpu/cpu_convolution_list.cpp
+index 8177867..dbc17f6 100644
+--- a/src/cpu/cpu_convolution_list.cpp
++++ b/src/cpu/cpu_convolution_list.cpp
+@@ -162,9 +162,9 @@ const std::map<pk_dt_impl_key_t, std::vector<impl_list_item_t>> &impl_list_map()
+             CPU_INSTANCE_AARCH64(brgemm_convolution_fwd_t<sve_256>)
+             CPU_INSTANCE_AARCH64(brgemm_convolution_fwd_t<sve_128>)
+             CPU_INSTANCE_AARCH64(jit_sve_convolution_fwd_t<f32,f32,f32,sve_128>)
+-            CPU_INSTANCE_X64(jit_uni_ncsp_convolution_fwd_t)
+             CPU_INSTANCE(gemm_convolution_fwd_t)
+             CPU_INSTANCE(ref_convolution_fwd_t)
++            CPU_INSTANCE_X64(jit_uni_ncsp_convolution_fwd_t)
+             CPU_INSTANCE(ref_fused_convolution_fwd_t)
+             nullptr,
+         }},
+@@ -335,9 +335,9 @@ const std::map<pk_dt_impl_key_t, std::vector<impl_list_item_t>> &impl_list_map()
+             CPU_INSTANCE_AARCH64(jit_uni_dw_convolution_bwd_data_t<sve_256,data_type::f32>)
+             CPU_INSTANCE_AARCH64(jit_sve_1x1_convolution_bwd_data_t<f32,f32,f32,sve_256>)
+             CPU_INSTANCE_AARCH64(jit_sve_convolution_bwd_data_t<f32,f32,f32,sve_256>)
+-            CPU_INSTANCE_X64(jit_uni_ncsp_convolution_bwd_data_t)
+             CPU_INSTANCE(gemm_convolution_bwd_data_t)
+             CPU_INSTANCE(ref_convolution_bwd_data_t)
++            CPU_INSTANCE_X64(jit_uni_ncsp_convolution_bwd_data_t)
+             nullptr,
+         })},
+         {{backward_data, f32, bf16, f32}, REG_BWD_D_PK({
