@@ -15,9 +15,12 @@
 """
 Tests for unary operation.
 """
+import numpy as np
 import pytest
+import mindspore as ms
 from tests.mark_utils import arg_mark
 from tests.st.ops.share._internal.unary_ops import UnaryOpsFactory
+from tests.st.ops.share._internal.utils import make_tensor_with_np_array, ms_asnumpy
 from tests.st.ops.share._op_info.op_database import (get_op_info, unary_op_error_kbk_db,
                                                      unary_op_db, unary_op_kbk_db, unary_op_error_db)
 ops_params_dict = {
@@ -49,6 +52,19 @@ def test_unary_op_reference_forward(mode, op_info):
     fact.test_op_reference()
 
 
+def _hardswish_backward_inputs(op_info, dtype, device=None):
+    """Keep rounded bfloat16 endpoints out of the gradient comparison."""
+    for sample in op_info.op_basic_reference_inputs_func(op_info, dtype, device=device):
+        if dtype == ms.bfloat16:
+            values = ms_asnumpy(sample.op_input)
+            endpoints = np.isin(values, op_info.exclude_value)
+            if endpoints.any():
+                # Move each endpoint one bfloat16 step toward zero.
+                values = np.where(endpoints, np.copysign(2.984375, values), values)
+                sample.op_input = make_tensor_with_np_array(values, dtype=dtype, device=device)
+        yield sample
+
+
 @arg_mark(plat_marks=['platform_ascend'],
           level_mark='level0',
           card_mark='onecard', mem_peak=2048.01)
@@ -63,6 +79,8 @@ def test_unary_op_reference_backward(mode, op_info):
     fact = UnaryOpsFactory(
         op_info=get_op_info(op_info),
     )
+    if op_info == 'mint.nn.functional.hardswish':
+        fact.op_basic_reference_inputs_func = _hardswish_backward_inputs
     fact.set_context_mode(mode=mode)
     fact.test_op_reference(grad_cmp=True)
 
