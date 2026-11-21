@@ -85,6 +85,10 @@ class RUNTIME_HARDWARE_EXPORT DeviceContextManager {
   DISABLE_COPY_AND_ASSIGN(DeviceContextManager);
   void LoadPlugin();
   bool SelectGpuPlugin(const std::string &cuda_home, const std::set<std::string> &file_names);
+  std::vector<DeviceContextPtr> DeviceContextsSnapshot() const;
+
+  // Protect context lookup and publication, not device initialization or execution.
+  std::unique_ptr<std::mutex> device_context_mutex_{std::make_unique<std::mutex>()};
 
   std::map<std::string, void *> plugin_maps_;
   bool load_init_;

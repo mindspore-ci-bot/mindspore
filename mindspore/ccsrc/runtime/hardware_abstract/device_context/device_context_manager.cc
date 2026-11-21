@@ -314,6 +314,7 @@ DeviceContextManager &DeviceContextManager::GetInstance() {
 
 void DeviceContextManager::Register(const std::string &device_name, DeviceContextCreator &&device_context_creator) {
   auto device_type = GetDeviceTypeByName(device_name);
+  std::lock_guard<std::mutex> lock(*device_context_mutex_);
   if (device_context_creators_.find(device_type) == device_context_creators_.end()) {
     (void)device_context_creators_.emplace(device_type, device_context_creator);
   }
@@ -396,7 +397,10 @@ void DeviceContextManager::UnloadPlugin() {
   if (plugin_maps_.empty()) {
     return;
   }
-  device_context_creators_.clear();
+  {
+    std::lock_guard<std::mutex> lock(*device_context_mutex_);
+    device_context_creators_.clear();
+  }
   auto iter = plugin_maps_.begin();
   while (iter != plugin_maps_.end()) {
     plugin_loader::PluginLoader::CloseDynamicLib(iter->first, iter->second);
@@ -406,28 +410,38 @@ void DeviceContextManager::UnloadPlugin() {
 }
 
 void DeviceContextManager::ClearDeviceContexts() {
-  multi_stream_controllers_.clear();
-  for (auto &iter : device_contexts_) {
-    MS_LOG(INFO) << "Release device " << iter.first;
-    MS_EXCEPTION_IF_NULL(iter.second);
-    iter.second->Destroy();
+  // Shutdown still requires the execution pipeline to be quiescent. Do not hold
+  // the registry lock while invoking backend callbacks.
+  {
+    std::lock_guard<std::mutex> lock(*device_context_mutex_);
+    multi_stream_controllers_.clear();
   }
+  // Retain ownership until after the registry lock is released below.
+  const auto contexts = DeviceContextsSnapshot();
+  for (const auto &device_context : contexts) {
+    MS_EXCEPTION_IF_NULL(device_context);
+    MS_LOG(INFO) << "Release device " << device_context->device_context_key().ToString();
+    device_context->Destroy();
+  }
+  std::lock_guard<std::mutex> lock(*device_context_mutex_);
   backend_to_device_context_.clear();
   device_contexts_.clear();
 }
 
 void DeviceContextManager::ChildAfterFork() {
   MS_LOG(DEBUG) << "DeviceContextManager reinitialize after fork.";
+  // A vanished parent thread may have owned the inherited mutex.
+  device_context_mutex_ = std::make_unique<std::mutex>();
   MS_LOG(DEBUG) << "Clear device_contexts_.";
   device_contexts_.clear();
   MS_LOG(DEBUG) << "DeviceContextManager reinitialize after fork done.";
 }
 
 void DeviceContextManager::BindDeviceCtx() const {
-  for (auto &iter : device_contexts_) {
-    MS_EXCEPTION_IF_NULL(iter.second);
-    MS_EXCEPTION_IF_NULL(iter.second->device_res_manager_);
-    if (!iter.second->device_res_manager_->BindDeviceToCurrentThread(true)) {
+  for (const auto &device_context : DeviceContextsSnapshot()) {
+    MS_EXCEPTION_IF_NULL(device_context);
+    MS_EXCEPTION_IF_NULL(device_context->device_res_manager_);
+    if (!device_context->device_res_manager_->BindDeviceToCurrentThread(true)) {
       MS_LOG(EXCEPTION) << "Bind device failed";
     }
   }
@@ -450,6 +464,10 @@ void DeviceContextManager::RegisterDeviceStatelessFunc(py::module *m) {
 DeviceContext *DeviceContextManager::GetOrCreateDeviceContext(const DeviceContextKey &device_context_key) {
   std::string device_context_key_str = device_context_key.ToString();
   DeviceType type = device_context_key.device_type_;
+
+  // All entry points must share this lock. OpRunner's cache lock does not cover
+  // callers such as runtime.synchronize() on the Python thread.
+  std::lock_guard<std::mutex> lock(*device_context_mutex_);
 
   auto device_context_iter = device_contexts_.find(device_context_key_str);
   if (device_context_iter != device_contexts_.end()) {
@@ -477,6 +495,7 @@ DeviceContext *DeviceContextManager::GetOrCreateDeviceContext(const DeviceContex
 }
 
 DeviceContextPtr DeviceContextManager::GetDeviceContext(const std::string &device_target) {
+  std::lock_guard<std::mutex> lock(*device_context_mutex_);
   if (backend_to_device_context_.count(GetDeviceTypeByName(device_target)) == 0) {
     MS_LOG(INFO) << "Device context of device " << device_target << " is not created yet.";
     return nullptr;
@@ -485,6 +504,7 @@ DeviceContextPtr DeviceContextManager::GetDeviceContext(const std::string &devic
 }
 
 MultiStreamControllerPtr &DeviceContextManager::GetMultiStreamController(const DeviceType &device_name) {
+  std::unique_lock<std::mutex> lock(*device_context_mutex_);
   auto &&iter = multi_stream_controllers_.find(device_name);
   if (iter != multi_stream_controllers_.end()) {
     return iter->second;
@@ -493,8 +513,10 @@ MultiStreamControllerPtr &DeviceContextManager::GetMultiStreamController(const D
                   << ".";
   auto device_id = MsContext::GetInstance()->get_param<uint32_t>(MS_CTX_DEVICE_ID);
   DeviceContextKey host_key = {device_name, device_id};
+  lock.unlock();
   const auto &real_device_context = GetOrCreateDeviceContext(host_key);
   MS_EXCEPTION_IF_NULL(real_device_context);
+  lock.lock();
   auto &&iter_again = multi_stream_controllers_.find(device_name);
   if (iter_again == multi_stream_controllers_.end()) {
     MS_LOG(EXCEPTION) << "Get multi stream controller failed, device_name : " << device_name << ".";
@@ -506,6 +528,8 @@ void DeviceContextManager::UpdateDeviceContextKey(const DeviceContextKey &old_ke
   std::string old_key_str = old_key.ToString();
   std::string new_key_str = new_key.ToString();
 
+  std::lock_guard<std::mutex> lock(*device_context_mutex_);
+
   auto handle = device_contexts_.extract(old_key_str);
   if (handle.empty()) {
     MS_LOG(EXCEPTION) << "Can not find device context for: " << old_key_str;
@@ -515,9 +539,18 @@ void DeviceContextManager::UpdateDeviceContextKey(const DeviceContextKey &old_ke
   (void)device_contexts_.insert(std::move(handle));
 }
 
-void DeviceContextManager::WaitTaskFinishOnDevice() const {
+std::vector<DeviceContextPtr> DeviceContextManager::DeviceContextsSnapshot() const {
+  std::lock_guard<std::mutex> lock(*device_context_mutex_);
+  std::vector<DeviceContextPtr> contexts;
+  contexts.reserve(device_contexts_.size());
   for (const auto &item : device_contexts_) {
-    auto device_context = item.second;
+    contexts.push_back(item.second);
+  }
+  return contexts;
+}
+
+void DeviceContextManager::WaitTaskFinishOnDevice() const {
+  for (const auto &device_context : DeviceContextsSnapshot()) {
     if (device_context->GetDeviceType() == device::DeviceType::kMeta) {
       continue;
     }
@@ -535,8 +568,7 @@ void DeviceContextManager::WaitTaskFinishOnDevice() const {
 }
 
 void DeviceContextManager::SyncAllStreams() const {
-  for (const auto &item : device_contexts_) {
-    auto device_context = item.second;
+  for (const auto &device_context : DeviceContextsSnapshot()) {
     if (device_context->GetDeviceType() == device::DeviceType::kMeta) {
       continue;
     }
