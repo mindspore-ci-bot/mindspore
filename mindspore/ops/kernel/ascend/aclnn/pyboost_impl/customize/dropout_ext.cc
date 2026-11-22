@@ -19,6 +19,7 @@
 #include "kernel/ascend/aclnn/pyboost_impl/pyboost_aclnn_utils.h"
 #include "include/pynative/utils/pyboost/infer_output.h"
 #include "primitive/auto_generate/gen_ops_primitive_d.h"
+#include "utils/ms_context.h"
 
 namespace mindspore {
 namespace kernel {
@@ -40,6 +41,11 @@ std::tuple<tensor::TensorPtr, tensor::TensorPtr> DropoutExtAscendCustomize(const
   auto dtype = input->data_type();
   MS_LOG(DEBUG) << "DropoutExt input dtype = " << TypeIdToString(dtype);
 
+  // PTA's ACLNN-only (Ascend950) path produces the packed mask with the output.
+  if (MsContext::GetInstance()->ascend_soc_version() == kAscendVersion950) {
+    DISPATCH_ACLNN(aclnnDropoutV3, input, nullptr, p_value, seed_value, offset_value, output0, output1);
+    return outputs;
+  }
   DISPATCH_ACLNN(aclnnDropoutGenMaskV2, input_shape, p_value, seed_value, offset_value, dtype, output1);
   DISPATCH_ACLNN(aclnnDropoutDoMask, input, output1, p_value, output0);
   return outputs;

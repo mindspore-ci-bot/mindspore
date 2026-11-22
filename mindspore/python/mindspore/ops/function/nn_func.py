@@ -37,7 +37,7 @@ from mindspore.ops.function.random_func import _get_seed, _set_prim_op_user_data
 from mindspore.ops.functional_overload import conv2d as conv2d_op
 from mindspore.ops.functional_overload import lightning_indexer
 from mindspore.common.tensor import Tensor
-from mindspore._c_expression import TensorPy as Tensor_
+from mindspore._c_expression import TensorPy as Tensor_, MSContext
 from mindspore.ops._primitive_cache import _get_cache_prim
 from mindspore import _checkparam as validator
 from mindspore.ops.composite.multitype_ops._constexpr_utils import raise_value_error
@@ -1618,6 +1618,26 @@ def dropout(input, p=0.5, training=True, seed=None):
     return out
 
 
+@constexpr
+def _dropout_ext_uses_v3():
+    """Match PTA's ACLNN-only route without changing the execution mode."""
+    return (context.get_context("device_target") == "Ascend" and
+            MSContext.get_instance().get_ascend_soc_version() == "ascend950")
+
+
+def _dropout_ext_generator_step(input_tensor, inplace):
+    """Advance the fused A5 dropout counter; other routes keep their existing policy."""
+    if inplace or not _dropout_ext_uses_v3():
+        return generator_step_
+    numel = input_tensor.size
+    if numel == 0:
+        return Tensor(0, mstype.int64)
+    # Fixed PTA RandomUtil policy: block=256, 78 SMs, 2048 threads/SM, unroll=4.
+    grid = min((numel + 255) // 256, 78 * (2048 // 256))
+    counter_offset = ((numel - 1) // (256 * grid * 4) + 1) * 4
+    return Tensor(counter_offset, mstype.int64)
+
+
 @_function_forbid_reuse
 def dropout_ext(input, p=0.5, training=True, inplace=False):
     r"""
@@ -1652,7 +1672,10 @@ def dropout_ext(input, p=0.5, training=True, inplace=False):
         >>> print(output.shape)
         (2, 2)
     """
-    seed, offset = default_generator._step(generator_step_)  # pylint: disable=protected-access
+    if p == 0 or p == 1 or not training or (isinstance(input, (Tensor, Tensor_)) and input.size == 0):
+        # Keep argument validation in FuncDropoutExt without consuming RNG state.
+        return func_dropout_ext_op(input, p, training, inplace, Tensor(0, mstype.int64), Tensor(0, mstype.int64))
+    seed, offset = default_generator._step(_dropout_ext_generator_step(input, inplace))  # pylint: disable=protected-access
     return func_dropout_ext_op(input, p, training, inplace, seed, offset)
 
 
