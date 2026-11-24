@@ -40,6 +40,7 @@ from mindspore.ops.auto_generate import UniformExt, NormalTensorTensor, \
     Randn, RandnLike, RandInt, RandIntLike, RandpermExt, InplaceRandom, InplaceNormal, MultinomialExt
 from mindspore.ops.auto_generate.gen_ops_prim import inplace_exponential_op
 from mindspore._c_expression import _uniform__instance
+from mindspore._c_expression import _randperm_instance
 
 inplace_normal_ = InplaceNormal()
 normal_tensor_tensor_op = NormalTensorTensor()
@@ -1294,8 +1295,10 @@ def randint_like(input, low, high, seed=None, *, dtype=None):
     return cast_(output, dtype)
 
 
-def randperm_ext(n, *, generator=None, dtype=mstype.int64):
+def randperm_ext(*args, generator=None, **kwargs):
     r"""
+    randperm(n, *, generator=None, dtype=None, device=None, pin_memory=False) -> Tensor
+
     Generates random permutation of integers from 0 to n-1.
 
     Args:
@@ -1306,7 +1309,13 @@ def randperm_ext(n, *, generator=None, dtype=mstype.int64):
     Keyword Args:
         generator (:class:`mindspore.Generator`, optional): A pseudorandom number generator.
             Default: ``None``, uses the default pseudorandom number generator.
-        dtype (mindspore.dtype, optional): The type of output. Default: mstype.int64.
+        dtype (mindspore.dtype, optional): The output dtype. Default: ``None``, selecting ``mindspore.int64``.
+
+        device (str, optional): Output device. Supports ``"Ascend"``, ``"npu"`` and ``"meta"``.
+            Default: ``None``, using the current device. CPU execution is not supported.
+        pin_memory (Union[bool, None], optional): Allocation option. Ascend outputs use unpinned device
+            storage, following the PTA NPU allocation path. Default: ``False``.
+            ``None`` uses the same behavior as ``False``.
 
     Returns:
         Tensor with shape (n,) and type `dtype`.
@@ -1327,11 +1336,9 @@ def randperm_ext(n, *, generator=None, dtype=mstype.int64):
         >>> print(output.shape)
         (4,)
     """
-    if not generator:
-        generator = default_generator
-    seed, offset = generator._step(  # pylint: disable=protected-access
-        generator_step_)
-    return randperm_ext_(n, seed, offset, dtype)
+    if generator is not None and not isinstance(generator, mindspore.Generator):
+        raise TypeError("For 'randperm_ext', 'generator' must be a mindspore.Generator or None.")
+    return _randperm_instance(*args, generator=generator, **kwargs)
 
 
 @_function_forbid_reuse
