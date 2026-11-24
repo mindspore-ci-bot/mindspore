@@ -98,6 +98,7 @@ def get_convert_type_str(dtype: str, optional, use_basic_type=False):
         'list[bool]': 'ToBoolList<CPythonList>',
         'list[tensor]': 'ToTensorList<CPythonList>',
         'tensor': 'ToTensor',
+        'generator': 'ToGenerator',
         'str': 'ToString',
         'type': 'ToDtype',
     }
@@ -106,6 +107,7 @@ def get_convert_type_str(dtype: str, optional, use_basic_type=False):
         'float': 'ToFloatOptional',
         'number': 'ToScalarOptional',
         'tensor': 'ToTensorOptional',
+        'generator': 'ToGeneratorOptional',
         'type': 'ToDtypeOptional',
         'str': 'ToStringOptional',
         'tuple[int]': 'ToIntListOptional<CPythonTuple>',
@@ -161,6 +163,7 @@ def get_input_args_type_str(dtype: str, optional, use_basic_type=False):
         'list[bool]': 'ValueTuplePtr',
         'list[tensor]': 'ValueTuplePtr',
         'tensor': 'ValuePtr',
+        'generator': 'random::GeneratorPtr',
         'str': 'StringImmPtr',
         'type': 'Int64ImmPtr',
     }
@@ -169,6 +172,7 @@ def get_input_args_type_str(dtype: str, optional, use_basic_type=False):
         'float': 'std::optional<FP32ImmPtr>',
         'number': 'std::optional<ScalarPtr>',
         'tensor': 'std::optional<ValuePtr>',
+        'generator': 'std::optional<random::GeneratorPtr>',
         'type': 'std::optional<Int64ImmPtr>',
         'str': 'std::optional<StringImmPtr>',
         'tuple[int]': 'std::optional<ValueTuplePtr>',
@@ -240,6 +244,7 @@ def get_value_convert_type_str(dtype: str, optional, use_basic_type=False):
         'bool': 'ToBool',
         'number': 'ToScalar',
         'tensor': 'ToTensor',
+        'generator': 'ToGenerator',
         'str': 'ToString',
         'type': 'ToDtype',
         'tuple[int]': 'ToValueTuple',
@@ -256,6 +261,7 @@ def get_value_convert_type_str(dtype: str, optional, use_basic_type=False):
         'float': 'ToFloatOptional',
         'number': 'ToScalarOptional',
         'tensor': 'ToTensorOptional',
+        'generator': 'ToGeneratorOptional',
         'type': 'ToDtypeOptional',
         'str': 'ToStringOptional',
         'tuple[int]': 'ToValueTupleOptional',
@@ -333,6 +339,7 @@ def input_dtype_to_cpp_type(dtype: str, optional):
         'number': 'mindspore::ScalarPtr',
         'str': 'std::string',
         'tensor': 'mindspore::tensor::TensorPtr',
+        'generator': 'mindspore::random::GeneratorPtr',
         'tuple[int]': 'std::vector<int64_t>',
         'tuple[float]': 'std::vector<float>',
         'tuple[bool]': 'std::vector<bool>',
@@ -344,6 +351,7 @@ def input_dtype_to_cpp_type(dtype: str, optional):
     }
     optional_tensor_type_convert = {
         'tensor': 'std::optional<mindspore::tensor::TensorPtr>',
+        'generator': 'std::optional<mindspore::random::GeneratorPtr>',
         'tuple[tensor]': 'std::vector<mindspore::tensor::TensorPtr>',
         'list[tensor]': 'std::vector<mindspore::tensor::TensorPtr>'
     }
@@ -367,6 +375,7 @@ def get_input_dtype(dtype: str, optional, use_basic_type=False):
         'number': 'mindspore::ScalarPtr',
         'str': 'mindspore::StringImmPtr',
         'tensor': 'mindspore::tensor::TensorPtr',
+        'generator': 'mindspore::random::GeneratorPtr',
         'tuple[int]': value_tuple,
         'tuple[float]': value_tuple,
         'tuple[bool]': value_tuple,
@@ -384,6 +393,7 @@ def get_input_dtype(dtype: str, optional, use_basic_type=False):
         'number': 'std::optional<mindspore::ScalarPtr>',
         'str': 'std::optional<mindspore::StringImmPtr>',
         'tensor': 'std::optional<mindspore::tensor::TensorPtr>',
+        'generator': 'std::optional<mindspore::random::GeneratorPtr>',
         'tuple[int]': value_tuple_optional,
         'tuple[float]': value_tuple_optional,
         'tuple[bool]': value_tuple_optional,
@@ -439,6 +449,7 @@ def get_return_type(dtype: str):
         'tuple[tensor]': 'std::vector<mindspore::tensor::TensorPtr>',
         'list[tensor]': 'std::vector<mindspore::tensor::TensorPtr>',
         'tensor': 'mindspore::tensor::TensorPtr',
+        'generator': 'mindspore::random::GeneratorPtr',
     }
     if dtype in type_convert:
         return type_convert[dtype]

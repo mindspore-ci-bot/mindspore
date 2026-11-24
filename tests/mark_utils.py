@@ -16,7 +16,6 @@
 """ define marks """
 import inspect
 import pytest
-import os
 import shutil
 import subprocess
 from tests.st.common.random_generator import set_numpy_global_seed
@@ -33,7 +32,8 @@ def arg_mark(plat_marks, level_mark, card_mark, mem_peak=None):
     Returns:
         function: Decorator function
     """
-    optional_plat_marks = ['platform_ascend', 'platform_ascend910b', 'platform_ascend310p', 'platform_gpu',
+    optional_plat_marks = ['platform_ascend', 'platform_ascend910b', 'platform_ascend950',
+                           'platform_ascend310p', 'platform_gpu',
                            'cpu_linux', 'cpu_windows', 'cpu_macos']
     optional_level_marks = ['level0', 'level1', 'level2', 'level3', 'level4']
     optional_card_marks = ['onecard', 'allcards', 'dryrun', 'dryrun_only']
@@ -51,7 +51,7 @@ def arg_mark(plat_marks, level_mark, card_mark, mem_peak=None):
             func = getattr(pytest.mark, plat_mark)(func)
         func = getattr(pytest.mark, level_mark)(func)
         func = getattr(pytest.mark, card_mark)(func)
-        if mem_peak: 
+        if mem_peak:
             func = pytest.mark.mem_peak(mem_peak)(func)
         set_numpy_global_seed()
         file_path = inspect.getfile(func)
@@ -62,7 +62,7 @@ def arg_mark(plat_marks, level_mark, card_mark, mem_peak=None):
             qual_name = (func.__qualname__).replace('.', '::')
             cmd = f"echo {case_path}::{qual_name},{plat_marks},{level_mark},{card_mark},{mem_peak} >>\
                     {case_root_path}/tests_mark_info.txt"
-            subprocess.run(cmd, timeout=5, shell=True)
+            subprocess.run(cmd, timeout=5, shell=True, check=False)
         return func
 
     return decorator
