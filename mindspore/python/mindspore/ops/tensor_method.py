@@ -2159,3 +2159,9 @@ def _tensor_sparse_flash_attention(query, key, value, sparse_indices, scale_valu
 def functional_hstack(tensors):
     """Keep the existing horizontal-stack implementation for Python dispatch."""
     return F.hstack(tensors)
+
+
+def tensor_uniform_(input, from_=0, to=1, *, generator=None):
+    """Declare the generated uniform_ binding; YAML spells the keyword as from."""
+    raise RuntimeError("Tensor.uniform_ is supported on Ascend only.")
+
