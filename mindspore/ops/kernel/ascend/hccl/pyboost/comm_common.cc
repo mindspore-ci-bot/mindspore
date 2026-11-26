@@ -191,6 +191,16 @@ void CommonCommAscendFunc(const std::shared_ptr<OpRunner> &op, const TensorPtr &
 void InplaceDivByGroupSize(const device::DeviceContext *device_context, size_t stream_id, const TensorPtr &tensor,
                            const std::string &group_name) {
   auto group_size = distributed::collective::CollectiveManager::instance()->GetGroupSize(group_name);
+  const auto dtype = tensor->data_type();
+  if (dtype == kNumberTypeInt8 || dtype == kNumberTypeInt16 || dtype == kNumberTypeInt32 ||
+      dtype == kNumberTypeInt64 || dtype == kNumberTypeUInt8 || dtype == kNumberTypeUInt16 ||
+      dtype == kNumberTypeUInt32 || dtype == kNumberTypeUInt64) {
+    // Keep the divisor integral: floating promotion loses large int64 values and cannot write integer output.
+    ScalarPtr other = std::make_shared<Int64Imm>(static_cast<int64_t>(group_size));
+    constexpr int64_t kTrunc = 1;
+    LAUNCH_ACLNN(aclnnInplaceDivMods, device_context, stream_id, tensor, other, kTrunc);
+    return;
+  }
   ScalarPtr other = std::make_shared<FP32Imm>(static_cast<float>(group_size));
   LAUNCH_ACLNN(aclnnInplaceDivs, device_context, stream_id, tensor, other);
 }

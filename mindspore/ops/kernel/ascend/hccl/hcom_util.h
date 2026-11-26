@@ -93,6 +93,10 @@ class HcomUtil {
     const std::optional<int64_t> rank_size_opt = std::nullopt);
   static device::CollectiveOpReduceType GetCollectiveOpReduceType(const std::string &reduce_op);
   static HcclReduceOp GetHcomReduceOpType(const std::string &reduce_op);
+  static HcclReduceOp GetHcomReduceOpType(const std::string &reduce_op, TypeId dtype) {
+    // HCCL represents bool as int8. MAX preserves bool SUM semantics without overflow.
+    return dtype == kNumberTypeBool && reduce_op == "sum" ? HCCL_REDUCE_MAX : GetHcomReduceOpType(reduce_op);
+  }
   static bool GetHcomOperationType(const PrimitivePtr &primitive, HcclReduceOp *op_type,
                                    device::CollectiveOpReduceType *collective_reduce_type);
   static void GetHcomGroup(NotNull<const AnfNodePtr &> anf_node, NotNull<std::string *> group);

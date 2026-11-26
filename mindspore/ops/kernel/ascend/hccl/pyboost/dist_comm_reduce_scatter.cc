@@ -132,7 +132,7 @@ void DistCommReduceScatterAscendCustomize(const std::shared_ptr<OpRunner> &op, c
     auto op_type_str = GetValue<std::string>(op_type);
     bool is_avg = (op_type_str == "avg");
     auto real_op_type = is_avg ? "sum" : op_type_str;
-    auto op_type_enum = HcomUtil::GetHcomReduceOpType(real_op_type);
+    auto op_type_enum = HcomUtil::GetHcomReduceOpType(real_op_type, input_tensor->data_type());
 
     const auto &op_name = op->primitive()->name();
     auto input_data_ptr = GetDevicePtrFromTensor(op_name, input_tensor);

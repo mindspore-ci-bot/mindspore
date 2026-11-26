@@ -77,7 +77,7 @@ void DistCommReduceScatterTensorUnevenAscendCustomize(const std::shared_ptr<OpRu
     auto op_type_str = GetValue<std::string>(op_type);
     bool is_avg = (op_type_str == "avg");
     auto real_op_type = is_avg ? "sum" : op_type_str;
-    auto op_type_enum = HcomUtil::GetHcomReduceOpType(real_op_type);
+    auto op_type_enum = HcomUtil::GetHcomReduceOpType(real_op_type, input_tensor->data_type());
 
     auto input_split_sizes_vec = ConvertValueTupleToVector<int64_t>(input_split_sizes);
     auto rank_size_val = GetValue<int64_t>(rank_size);

@@ -472,7 +472,10 @@ bool AscendCollectiveCommLib::AllReduce(const void *send_buff, void *recv_buff, 
     MS_LOG(ERROR) << "Can not find hcom reduce type for " << reduce_op;
     return false;
   }
-  const auto hccl_reduce_type = hccl_reduce_type_iter->second;
+  // Bool is stored as HCCL int8; logical SUM must not produce noncanonical bytes or overflow.
+  const auto hccl_reduce_type = data_type == kNumberTypeBool && reduce_op == CollectiveOpReduceType::Reduce_Sum
+                                  ? HCCL_REDUCE_MAX
+                                  : hccl_reduce_type_iter->second;
 
   auto hccl_result = hccl::HcclAdapter::GetInstance().HcclAllReduce(
     const_cast<void *>(send_buff), recv_buff, send_count, hccl_data_type, hccl_reduce_type, stream, comm);
@@ -511,7 +514,10 @@ bool AscendCollectiveCommLib::ReduceScatter(const void *send_buff, void *recv_bu
     MS_LOG(ERROR) << "Can not find hcom reduce type for " << reduce_op;
     return false;
   }
-  const auto hccl_reduce_type = hccl_reduce_type_iter->second;
+  // Bool is stored as HCCL int8; logical SUM must not produce noncanonical bytes or overflow.
+  const auto hccl_reduce_type = data_type == kNumberTypeBool && reduce_op == CollectiveOpReduceType::Reduce_Sum
+                                  ? HCCL_REDUCE_MAX
+                                  : hccl_reduce_type_iter->second;
 
   auto hccl_result = hccl::HcclAdapter::GetInstance().HcclReduceScatter(
     const_cast<void *>(send_buff), recv_buff, recv_count, hccl_data_type, hccl_reduce_type, stream, comm);
