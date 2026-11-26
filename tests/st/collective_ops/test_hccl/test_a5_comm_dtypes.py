@@ -35,12 +35,16 @@ def raw_tensor(dtype, raw):
     return tensor
 
 
-@pytest.mark.parametrize("dtype", [ms.float8_e4m3fn, ms.float8_e5m2, ms.hifloat8, ms.float32])
+@pytest.mark.parametrize("dtype", [ms.float8_e4m3fn, ms.float8_e5m2, ms.hifloat8, ms.float32, ms.complex64])
 def test_inner_comm_dtype_mapping(dtype):
-    """InnerComm P2P must accept the same storage types as the direct HCCL path."""
+    """
+    Feature: A5 communication dtype and reduction parity.
+    Description: InnerComm P2P must accept the same storage types as the direct HCCL path.
+    Expectation: Exact dtype, storage and numerical results agree with the contract.
+    """
     comm.set_comm_ops_inplace(False, ["isend", "irecv"])
-    low_precision = dtype != ms.float32
-    tensor = raw_tensor(dtype, np.arange(256, dtype=np.uint8)) if low_precision else ms.Tensor(np.arange(256, dtype=np.float32))
+    low_precision = dtype in (ms.float8_e4m3fn, ms.float8_e5m2, ms.hifloat8)
+    tensor = raw_tensor(dtype, np.arange(256, dtype=np.uint8)) if low_precision else ms.Tensor(np.arange(256, dtype=np.float32), dtype)
     try:
         # Exchange in both directions, so both ranks validate received storage.
         for sender in range(2):
