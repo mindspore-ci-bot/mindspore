@@ -48,7 +48,7 @@ BaseShapePtr InnerCommAllToAllVFuncImpl::InferShape(const PrimitivePtr &primitiv
 TypePtr InnerCommAllToAllVFuncImpl::InferType(const PrimitivePtr &primitive,
                                               const std::vector<AbstractBasePtr> &input_args) const {
   auto type = input_args[kIndex0]->GetType();
-  (void)CheckAndConvertUtils::CheckTensorTypeValid("input", type, comm_ops_valid_types_with_bool, primitive->name());
+  (void)CheckAndConvertUtils::CheckTensorTypeValid("input", type, GetCommE8M0TransportValidTypes(), primitive->name());
   return type;
 }
 }  // namespace ops

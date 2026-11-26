@@ -42,6 +42,7 @@ constexpr int64_t kComplex64ConvertFloat32Num = 2;
 
 /* Correspondence between data_type and hcom data type in Ascend */
 static const map<int64_t, HcclDataType> kConstOpHcomDataTypeMap = {
+  {TypeId::kNumberTypeFloat8E8M0FNU, HCCL_DATA_TYPE_FP8E8M0},
   {TypeId::kNumberTypeBool, HCCL_DATA_TYPE_INT8},          {TypeId::kNumberTypeInt8, HCCL_DATA_TYPE_INT8},
   {TypeId::kNumberTypeInt16, HCCL_DATA_TYPE_INT16},        {TypeId::kNumberTypeInt32, HCCL_DATA_TYPE_INT32},
   {TypeId::kNumberTypeFloat16, HCCL_DATA_TYPE_FP16},       {TypeId::kNumberTypeFloat32, HCCL_DATA_TYPE_FP32},
@@ -54,6 +55,7 @@ static const map<int64_t, HcclDataType> kConstOpHcomDataTypeMap = {
 
 /* Correspondence between data_type and occupied byte size in hcom */
 static const map<HcclDataType, uint32_t> kConstOpHcomDataTypeSizeMap = {
+  {HCCL_DATA_TYPE_FP8E8M0, sizeof(uint8_t)},
   {HCCL_DATA_TYPE_INT8, sizeof(int8_t)},         {HCCL_DATA_TYPE_INT16, sizeof(int32_t) / 2},
   {HCCL_DATA_TYPE_INT32, sizeof(int32_t)},       {HCCL_DATA_TYPE_FP16, sizeof(float) / 2},
   {HCCL_DATA_TYPE_FP32, sizeof(float)},          {HCCL_DATA_TYPE_INT64, sizeof(int64_t)},

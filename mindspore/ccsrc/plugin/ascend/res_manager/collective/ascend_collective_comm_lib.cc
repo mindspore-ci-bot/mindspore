@@ -39,6 +39,7 @@ static std::map<int64_t, HcclDataType> kConstOpHcomDataTypeMap = {
   {TypeId::kNumberTypeUInt16, HCCL_DATA_TYPE_UINT16}, {TypeId::kNumberTypeUInt32, HCCL_DATA_TYPE_UINT32},
   {TypeId::kNumberTypeFloat64, HCCL_DATA_TYPE_FP64},  {TypeId::kNumberTypeBFloat16, HCCL_DATA_TYPE_BFP16},
   {TypeId::kNumberTypeBool, HCCL_DATA_TYPE_INT8},
+  {TypeId::kNumberTypeFloat8E8M0FNU, HCCL_DATA_TYPE_FP8E8M0},
 };
 
 ::HcclDataType ConvertHcclType(TypeId type_id) {

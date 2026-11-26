@@ -37,7 +37,11 @@ def raw_tensor(dtype, raw):
 
 @pytest.mark.parametrize("async_op", [False, True])
 def test_a5_e8m0_all_gather(async_op):
-    """Communicate native E8M0 scale storage, preserving every exponent and NaN."""
+    """
+    Feature: A5 communication dtype and reduction parity.
+    Description: Communicate native E8M0 scale storage, preserving every exponent and NaN.
+    Expectation: Exact dtype, storage and numerical results agree with the contract.
+    """
     comm.set_comm_ops_inplace(True, ["all_gather_into_tensor"])
     raw = np.roll(np.arange(256, dtype=np.uint8), get_rank())
     tensor = raw_tensor(ms.float8_e8m0fnu, raw)
@@ -51,7 +55,34 @@ def test_a5_e8m0_all_gather(async_op):
 
 
 def test_e8m0_reduction_still_rejected():
-    """E8M0 transport support does not imply arithmetic reduction support."""
+    """
+    Feature: A5 communication dtype and reduction parity.
+    Description: E8M0 transport support does not imply arithmetic reduction support.
+    Expectation: Exact dtype, storage and numerical results agree with the contract.
+    """
     comm.set_comm_ops_inplace(True, ["all_reduce"])
     with pytest.raises(TypeError):
         comm.all_reduce(raw_tensor(ms.float8_e8m0fnu, np.ones(4, np.uint8)))
+        ms.runtime.synchronize()
+
+
+def test_a5_e8m0_inner_p2p():
+    """
+    Feature: A5 communication dtype and reduction parity.
+    Description: The collective library must map native E8M0 for legacy P2P as well.
+    Expectation: Exact dtype, storage and numerical results agree with the contract.
+    """
+    comm.set_comm_ops_inplace(False, ["isend", "irecv"])
+    raw = np.arange(256, dtype=np.uint8)
+    tensor = raw_tensor(ms.float8_e8m0fnu, raw)
+    try:
+        for sender in range(2):
+            if get_rank() == sender:
+                comm.isend(tensor, 1 - sender).wait()
+            else:
+                output, handle = comm.irecv(tensor, src=sender)
+                handle.wait()
+                assert output.dtype == ms.float8_e8m0fnu
+                np.testing.assert_array_equal(output.asnumpy().view(np.uint8), raw)
+    finally:
+        comm.set_comm_ops_inplace(True, ["isend", "irecv"])

@@ -63,7 +63,7 @@ class AllToAllInfer : public abstract::OpInferBase {
                               << ".";
     }
 
-    (void)CheckAndConvertUtils::CheckTensorTypeValid("x", x_type, comm_ops_valid_types_with_bool, prim_name);
+    (void)CheckAndConvertUtils::CheckTensorTypeValid("x", x_type, GetCommE8M0TransportValidTypes(), prim_name);
     return x_type;
   }
 
