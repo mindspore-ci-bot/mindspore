@@ -34,6 +34,9 @@
 
 namespace mindspore {
 ::HcclDataType HcomUtil::ConvertHcclType(TypeId type_id) {
+  if (type_id == kNumberTypeFloat8E8M0FNU && MsContext::GetInstance()->ascend_soc_version() != "ascend950") {
+    MS_EXCEPTION(TypeError) << "HCCL float8_e8m0fnu communication is only supported on Ascend950 (Atlas A5).";
+  }
   auto iter = kConstOpHcomDataTypeMap.find(type_id);
   if (iter == kConstOpHcomDataTypeMap.end()) {
     if (type_id == TypeId::kNumberTypeComplex64) {
