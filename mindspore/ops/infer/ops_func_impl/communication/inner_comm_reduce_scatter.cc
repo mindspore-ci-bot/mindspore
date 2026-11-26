@@ -53,7 +53,7 @@ BaseShapePtr InnerCommReduceScatterFuncImpl::InferShape(const PrimitivePtr &prim
 TypePtr InnerCommReduceScatterFuncImpl::InferType(const PrimitivePtr &primitive,
                                                   const std::vector<AbstractBasePtr> &input_args) const {
   auto type = input_args[kIndex0]->GetType();
-  (void)CheckAndConvertUtils::CheckTensorTypeValid("input", type, comm_ops_reduce_valid_types_with_bool,
+  (void)CheckAndConvertUtils::CheckTensorTypeValid("input", type, GetCommReduceValidTypes(),
                                                    primitive->name());
   return type;
 }

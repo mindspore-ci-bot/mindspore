@@ -39,7 +39,11 @@ def raw_tensor(dtype, raw):
 @pytest.mark.parametrize("dtype", [np.float64, np.uint64])
 @pytest.mark.parametrize("operation", ["sum", "min", "max", "prod"])
 def test_a5_wide_reduction(dtype, inplace, operation):
-    """A5 accepts native FP64 and UInt64 without narrowing values."""
+    """
+    Feature: A5 communication dtype and reduction parity.
+    Description: A5 accepts native FP64 and UInt64 without narrowing values.
+    Expectation: Exact dtype, storage and numerical results agree with the contract.
+    """
     comm.set_comm_ops_inplace(inplace, ["all_reduce"])
     values = [np.array([1.0000000000000002, 1.5], dtype), np.array([1.0000000000000004, 2.], dtype)]
     if dtype == np.uint64:

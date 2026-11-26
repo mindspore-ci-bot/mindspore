@@ -102,7 +102,7 @@ class ReduceScatterInfer : public abstract::OpInferBase {
 
   TypePtr InferType(const PrimitivePtr &primitive, const std::vector<AbstractBasePtr> &input_args) const override {
     auto dtype = input_args[kIndex0]->GetType();
-    (void)CheckAndConvertUtils::CheckTensorTypeValid("input", dtype, comm_ops_reduce_valid_types_with_bool,
+    (void)CheckAndConvertUtils::CheckTensorTypeValid("input", dtype, GetCommReduceValidTypes(),
                                                      primitive->name());
     return dtype;
   }

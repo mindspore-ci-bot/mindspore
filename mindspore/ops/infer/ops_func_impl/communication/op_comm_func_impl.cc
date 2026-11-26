@@ -20,6 +20,7 @@
 #include "mindspore/ops/ops_utils/op_utils.h"
 #include "utils/check_convert_utils.h"
 #include "ops/ops_func_impl/simple_infer.h"
+#include "utils/ms_context.h"
 
 namespace mindspore {
 namespace ops {
@@ -64,6 +65,12 @@ TypeId CheckReduceInferType(const std::string &name, const TypeId type) {
   static const std::set<TypeId> valid_types = {kNumberTypeBool,    kNumberTypeInt8,     kNumberTypeInt16,
                                                kNumberTypeInt32,   kNumberTypeInt64,    kNumberTypeFloat16,
                                                kNumberTypeFloat32, kNumberTypeBFloat16, kNumberTypeComplex64};
+  const auto context = MsContext::GetInstance();
+  if (context->get_param<std::string>(MS_CTX_DEVICE_TARGET) == "Ascend" &&
+      context->ascend_soc_version() == "ascend950" &&
+      (type == kNumberTypeFloat64 || type == kNumberTypeUInt64)) {
+    return type;
+  }
   (void)CheckAndConvertUtils::CheckTypeIdValid("input", type, valid_types, name);
   return type;
 }

@@ -98,7 +98,7 @@ class ReduceScatterVInfer : public abstract::OpInferBase {
       MS_EXCEPTION(TypeError) << "For '" << prim_name << "', input0 must be a Tensor, but got: " << x_type->ToString()
                               << ".";
     }
-    (void)CheckAndConvertUtils::CheckTypeValid("x", x_type, comm_ops_reduce_valid_types_with_bool, prim_name);
+    (void)CheckAndConvertUtils::CheckTypeValid("x", x_type, GetCommReduceValidTypes(), prim_name);
     return x_type->Clone();
   }
 
