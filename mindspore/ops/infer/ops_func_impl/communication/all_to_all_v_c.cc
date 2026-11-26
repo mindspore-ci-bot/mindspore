@@ -141,7 +141,7 @@ class AlltoAllVCInfer : public abstract::OpInferBase {
                               << ".";
     }
     // flag to check different valid types on ascend
-    (void)CheckAndConvertUtils::CheckTypeValid("x", x_type, comm_ops_valid_types_with_bool, prim_name);
+    (void)CheckAndConvertUtils::CheckTypeValid("x", x_type, GetCommTransportValidTypes(), prim_name);
     MS_EXCEPTION_IF_NULL(input_args[kIndex1]);
     auto list_type = input_args[kIndex1]->GetType();
     MS_EXCEPTION_IF_NULL(list_type);

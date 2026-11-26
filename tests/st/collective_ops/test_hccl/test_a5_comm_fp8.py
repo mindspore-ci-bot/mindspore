@@ -38,7 +38,11 @@ def raw_tensor(dtype, raw):
 @pytest.mark.parametrize("dtype", [ms.float8_e4m3fn, ms.float8_e5m2, ms.hifloat8])
 @pytest.mark.parametrize("async_op", [False, True])
 def test_a5_fp8_all_gather(dtype, async_op):
-    """Native FP8 all-gather must preserve all 256 encodings, including NaNs."""
+    """
+    Feature: A5 communication dtype and reduction parity.
+    Description: Native FP8 all-gather must preserve all 256 encodings, including NaNs.
+    Expectation: Exact dtype, storage and numerical results agree with the contract.
+    """
     comm.set_comm_ops_inplace(True, ["all_gather_into_tensor"])
     raw = np.roll(np.arange(256, dtype=np.uint8), get_rank())
     tensor = raw_tensor(dtype, raw)
@@ -52,7 +56,12 @@ def test_a5_fp8_all_gather(dtype, async_op):
 
 @pytest.mark.parametrize("dtype", [ms.float8_e4m3fn, ms.float8_e5m2, ms.hifloat8])
 def test_fp8_reduction_still_rejected(dtype):
-    """Admitting transport types must not admit unsupported FP8 reductions."""
+    """
+    Feature: A5 communication dtype and reduction parity.
+    Description: Admitting transport types must not admit unsupported FP8 reductions.
+    Expectation: Exact dtype, storage and numerical results agree with the contract.
+    """
     comm.set_comm_ops_inplace(True, ["all_reduce"])
     with pytest.raises(TypeError):
         comm.all_reduce(raw_tensor(dtype, np.ones(4, np.uint8)))
+        ms.runtime.synchronize()

@@ -39,7 +39,7 @@ namespace mindspore {
 namespace ops {
 MIND_API_OPERATOR_IMPL(Broadcast, BaseOperator);
 void CheckParallelValidTypes(const AbstractBasePtr x, const std::string &op_name) {
-  (void)CheckAndConvertUtils::CheckTensorTypeValid("x", x->GetType(), comm_ops_valid_types_with_bool, op_name);
+  (void)CheckAndConvertUtils::CheckTensorTypeValid("x", x->GetType(), GetCommTransportValidTypes(), op_name);
 }
 
 class OPS_API BroadcastInfer : public abstract::OpInferBase {

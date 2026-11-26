@@ -28,6 +28,7 @@
 #include <unordered_set>
 #include "ir/dtype/tensor_type.h"
 #include "utils/value_utils.h"
+#include "utils/ms_context.h"
 #include "ops/op_def_utils.h"
 #include "mindapi/base/shape_vector.h"
 #include "primitive/math_ops.h"
@@ -57,6 +58,18 @@ const std::set<TypePtr> comm_ops_reduce_valid_types_with_bool = {kInt8,    kInt1
 const std::set<TypePtr> comm_ops_valid_types_with_bool = {kInt8,    kInt16,  kInt32,    kInt64,    kUInt8,
                                                           kUInt16,  kUInt32, kUInt64,   kFloat16,  kFloat32,
                                                           kFloat64, kBool,   kBFloat16, kComplex64};
+
+// Transport support is separate from reduction support and must follow the active SoC.
+inline const std::set<TypePtr> &GetCommTransportValidTypes() {
+  static const std::set<TypePtr> a5_types = [] {
+    auto types = comm_ops_valid_types_with_bool;
+    types.insert({kFloat8E4M3FN, kFloat8E5M2, kHiFloat8});
+    return types;
+  }();
+  const auto context = MsContext::GetInstance();
+  return context->get_param<std::string>(MS_CTX_DEVICE_TARGET) == "Ascend" &&
+         context->ascend_soc_version() == "ascend950" ? a5_types : comm_ops_valid_types_with_bool;
+}
 
 const std::set<TypePtr> common_valid_types_with_complex_and_bool = {
   kInt8,    kInt16,   kInt32,   kInt64,     kUInt8,      kUInt16, kUInt32,  kUInt64,
