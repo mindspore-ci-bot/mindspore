@@ -261,6 +261,12 @@ void RebuildGroup() {
 void ResetErrorState() {
   UCEException::GetInstance().set_force_stop_flag(false);
   UCEException::GetInstance().clear_uce_error();
+  tools::ErrorHandler::GetInstance().ResetFakeUce();
+  // In PyNative an async launch failure (e.g. an HCCL op interrupted by aclrtDeviceTaskAbort) is cached in
+  // MsException and re-thrown at the next pipeline wait. The fault has already been taken over by the TFT
+  // framework at this point, so the cached exception is stale and must be dropped before repair/rollback,
+  // same as the graph mode clear-state path in GraphScheduler.
+  MsException::Instance().ResetException();
 }
 bool IsRebootNode() { return UCEException::GetInstance().is_reboot_node(); }
 
@@ -374,7 +380,12 @@ void RegisterConfig(const py::object &configs) {
   tools::TftConfig::GetInstance()->RegisterConfig(configs);
 }
 
+void FakeUceError(int32_t level, int32_t delay_launches, int32_t target_rank) {
+  tools::ErrorHandler::GetInstance().ArmFakeUce(level, delay_launches, target_rank);
+}
+
 void RegTFT(py::module *m) {
+  (void)m->def("_tft_fake_uce", &mindspore::FakeUceError, "Fake uce error");
   (void)m->def("_stop_device", &mindspore::StopDevice, "Stop the device.");
   (void)m->def("_reset_error_state", &ResetErrorState, "Reset error state after repair.");
   (void)m->def("_repair_device", &mindspore::UceMemRepair, "Repair the device.");

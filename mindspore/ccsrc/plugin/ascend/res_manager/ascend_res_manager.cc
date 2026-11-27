@@ -1758,9 +1758,15 @@ std::vector<std::pair<device::DeviceMemPtr, size_t>> AscendResManager::GetMemUce
 
 void AscendResManager::UceMemRepair(int32_t device_id) {
   if (device_id != mem_uce_info_.device_id) {
-    MS_LOG(EXCEPTION) << "Uce mem repair device id is not correct, device id is " << mem_uce_info_.device_id
-                      << ", but got " << device_id << ".";
+    MS_LOG(WARNING) << "SKIP REPAIR IF device id is not correct, device id is:" <<  mem_uce_info_.device_id << ", but got " << device_id << ".";
+    return;
+    //MS_LOG(EXCEPTION) << "Uce mem repair device id is not correct, device id is " << mem_uce_info_.device_id
+    //                  << ", but got " << device_id << ".";
   }
+  if (mem_uce_info_.retSize == 0) {
+      MS_LOG(INFO) << "UCE memory size is 0 on device " << device_id << ", skip aclrtMemUceRepair.";
+      return;
+    }
   aclrtMemUceInfo *info = mem_uce_info_.info.data();
   auto ret = CALL_ASCEND_API(aclrtMemUceRepair, mem_uce_info_.device_id, info, mem_uce_info_.retSize);
   if (ret != ACL_SUCCESS) {

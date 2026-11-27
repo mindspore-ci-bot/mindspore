@@ -212,9 +212,9 @@ class MS_CORE_API UCEException {
       return "HBM MULTI BIT ECC, UCEError error occurs when execute, error_code=507054, time us="
       + std::to_string(uce_occur_time_);
     } else if (uce_error_type_ == UCEError::kCommOpRetryFailError) {
-      return "HCCEError error occurs when execute, error_code=507904";
+      return "HCCL OP RETRY FAILED, HCCEError error occurs when execute, error_code=507904";
     } else if (uce_error_type_ == UCEError::kSuspectRemoteError) {
-      return "SuspectRemoteError error occurs when execute, error_code=507057";
+      return "SUSPECT REMOTE ERROR, SuspectRemoteError error occurs when execute, error_code=507057";
     } else if (uce_error_type_ == UCEError::kNoneError) {
       return "No uce error occurs.";
     } else {
@@ -222,7 +222,7 @@ class MS_CORE_API UCEException {
     }
   }
 
-  std::string GetForceStopErrorMsg() const { return "FOECE STOP, ForceStopError error occurs when execute"; }
+  std::string GetForceStopErrorMsg() const { return "FORCE STOP, ForceStopError error occurs when execute"; }
 
  private:
   UCEException() = default;
