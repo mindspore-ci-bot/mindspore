@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "utils/ascend_soc_traits.h"
 #include "kernel/ascend/hccl/hcom_util.h"
 #include <set>
 #include <algorithm>
@@ -34,8 +35,9 @@
 
 namespace mindspore {
 ::HcclDataType HcomUtil::ConvertHcclType(TypeId type_id) {
-  if (type_id == kNumberTypeFloat8E8M0FNU && MsContext::GetInstance()->ascend_soc_version() != "ascend950") {
-    MS_EXCEPTION(TypeError) << "HCCL float8_e8m0fnu communication is only supported on Ascend950 (Atlas A5).";
+  if (type_id == kNumberTypeFloat8E8M0FNU &&
+      !MsContext::GetInstance()->AscendSocSupportsFeature(ascend_soc::kAscendFeatureHcclE8M0Transport)) {
+    MS_EXCEPTION(TypeError) << "HCCL float8_e8m0fnu communication is requires the Ascend950-or-later HCCL E8M0 transport capability.";
   }
   auto iter = kConstOpHcomDataTypeMap.find(type_id);
   if (iter == kConstOpHcomDataTypeMap.end()) {

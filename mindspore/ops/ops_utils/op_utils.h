@@ -16,6 +16,7 @@
 
 #ifndef MINDSPORE_CORE_OPS_OP_UTILS_H
 #define MINDSPORE_CORE_OPS_OP_UTILS_H
+#include "utils/ascend_soc_traits.h"
 #include <algorithm>
 #include <climits>
 #include <memory>
@@ -67,7 +68,9 @@ inline const std::set<TypePtr> &GetCommE8M0TransportValidTypes() {
   }();
   const auto context = MsContext::GetInstance();
   return context->get_param<std::string>(MS_CTX_DEVICE_TARGET) == "Ascend" &&
-         context->ascend_soc_version() == "ascend950" ? a5_types : comm_ops_valid_types_with_bool;
+           context->AscendSocSupportsFeature(ascend_soc::kAscendFeatureHcclE8M0Transport)
+           ? a5_types
+           : comm_ops_valid_types_with_bool;
 }
 
 const std::set<TypePtr> common_valid_types_with_complex_and_bool = {
