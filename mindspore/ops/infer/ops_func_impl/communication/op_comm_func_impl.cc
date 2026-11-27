@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "utils/ascend_soc_traits.h"
 #include "infer/ops_func_impl/communication/op_comm_func_impl.h"
 #include <string>
 #include <set>
@@ -59,7 +60,7 @@ TypeId CheckInferType(const std::string &name, const TypeId type) {
     kNumberTypeFloat32, kNumberTypeBFloat16, kNumberTypeFloat64, kNumberTypeComplex64};
   auto context = MsContext::GetInstance();
   if (context->get_param<std::string>(MS_CTX_DEVICE_TARGET) == "Ascend" &&
-      context->ascend_soc_version() == "ascend950" &&
+      context->AscendSocSupportsFeature(ascend_soc::kAscendFeatureHcclFp8Transport) &&
       (type == kNumberTypeFloat8E4M3FN || type == kNumberTypeFloat8E5M2 || type == kNumberTypeHiFloat8)) {
     return type;
   }
