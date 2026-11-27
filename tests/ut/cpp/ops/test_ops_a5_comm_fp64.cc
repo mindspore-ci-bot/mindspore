@@ -66,6 +66,38 @@ TEST_F(TestA5CommFP64, OlderSocAndCpuKeepExistingAdmission) {
     EXPECT_EQ(GetCommReduceValidTypes().count(TypeIdToType(type)), 0);
   }
 }
+
+// These successor names are synthetic inputs for policy tests, not hardware certification.
+TEST_F(TestA5CommFP64, SuccessorGenerationAdmission) {
+  for (const auto &soc : {"ascend960", "ascend1000", "Ascend950DT_95A1", "Ascend960DT_9601"}) {
+    context_->set_ascend_soc_version(soc);
+    for (auto type : kAdditionalTypes) {
+      EXPECT_EQ(CheckReduceInferType("CommRegression", type), type) << soc;
+      EXPECT_NE(GetCommReduceValidTypes().count(TypeIdToType(type)), 0) << soc;
+    }
+  }
+}
+
+TEST_F(TestA5CommFP64, InvalidSocDoesNotEnableAdmission) {
+  for (const auto &soc : {"unknown", "ascend", "ascend94", "ascend950garbage", "ascend1000000000000000000000"}) {
+    context_->set_ascend_soc_version(soc);
+    for (auto type : kAdditionalTypes) {
+      EXPECT_ANY_THROW(CheckReduceInferType("CommRegression", type));
+      EXPECT_EQ(GetCommReduceValidTypes().count(TypeIdToType(type)), 0) << soc;
+    }
+  }
+}
+
+TEST_F(TestA5CommFP64, SuccessorGenerationDoesNotEnableCpuOrGpu) {
+  for (const auto &target : {"CPU", "GPU"}) {
+    context_->set_param<std::string>(MS_CTX_DEVICE_TARGET, target);
+    context_->set_ascend_soc_version("ascend1000");
+    for (auto type : kAdditionalTypes) {
+      EXPECT_ANY_THROW(CheckReduceInferType("CommRegression", type));
+      EXPECT_EQ(GetCommReduceValidTypes().count(TypeIdToType(type)), 0);
+    }
+  }
+}
 }  // namespace
 }  // namespace ops
 }  // namespace mindspore
