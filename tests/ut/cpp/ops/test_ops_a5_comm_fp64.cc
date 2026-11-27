@@ -67,9 +67,9 @@ TEST_F(TestA5CommFP64, OlderSocAndCpuKeepExistingAdmission) {
   }
 }
 
-// These successor names are synthetic inputs for policy tests, not hardware certification.
-TEST_F(TestA5CommFP64, SuccessorGenerationAdmission) {
-  for (const auto &soc : {"ascend960", "ascend1000", "Ascend950DT_95A1", "Ascend960DT_9601"}) {
+// Runtime family aliases must use the same capability policy as normalized SoC values.
+TEST_F(TestA5CommFP64, RegisteredFamilyAliasesAdmission) {
+  for (const auto &soc : {"Ascend950", "Ascend950DT_95A1", "Ascend950PR_959a"}) {
     context_->set_ascend_soc_version(soc);
     for (auto type : kAdditionalTypes) {
       EXPECT_EQ(CheckReduceInferType("CommRegression", type), type) << soc;
@@ -79,7 +79,7 @@ TEST_F(TestA5CommFP64, SuccessorGenerationAdmission) {
 }
 
 TEST_F(TestA5CommFP64, InvalidSocDoesNotEnableAdmission) {
-  for (const auto &soc : {"unknown", "ascend", "ascend94", "ascend950garbage", "ascend1000000000000000000000"}) {
+  for (const auto &soc : {"unknown", "ascend", "ascend94", "ascend950garbage", "ascend1000000000000000000000", "ascend960", "Ascend960DT_9601"}) {
     context_->set_ascend_soc_version(soc);
     for (auto type : kAdditionalTypes) {
       EXPECT_ANY_THROW(CheckReduceInferType("CommRegression", type));
@@ -88,10 +88,10 @@ TEST_F(TestA5CommFP64, InvalidSocDoesNotEnableAdmission) {
   }
 }
 
-TEST_F(TestA5CommFP64, SuccessorGenerationDoesNotEnableCpuOrGpu) {
+TEST_F(TestA5CommFP64, RegisteredFamilyDoesNotEnableCpuOrGpu) {
   for (const auto &target : {"CPU", "GPU"}) {
     context_->set_param<std::string>(MS_CTX_DEVICE_TARGET, target);
-    context_->set_ascend_soc_version("ascend1000");
+    context_->set_ascend_soc_version("Ascend950DT_95A1");
     for (auto type : kAdditionalTypes) {
       EXPECT_ANY_THROW(CheckReduceInferType("CommRegression", type));
       EXPECT_EQ(GetCommReduceValidTypes().count(TypeIdToType(type)), 0);
