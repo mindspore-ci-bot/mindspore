@@ -40,6 +40,21 @@ TEST_F(TestHcclE8M0Type, NativeMappingRejectsOtherSocs) {
   }
 }
 
+// Synthetic successor versions exercise the same gate used by direct HCCL and InnerComm.
+TEST_F(TestHcclE8M0Type, SuccessorNativeMapping) {
+  for (const auto &soc : {"ascend960", "ascend1000", "Ascend950DT_95A1", "Ascend960DT_9601"}) {
+    MsContext::GetInstance()->set_ascend_soc_version(soc);
+    EXPECT_EQ(HcomUtil::ConvertHcclType(kNumberTypeFloat8E8M0FNU), HCCL_DATA_TYPE_FP8E8M0) << soc;
+  }
+}
+
+TEST_F(TestHcclE8M0Type, InvalidSocRejectsNativeMapping) {
+  for (const auto &soc : {"unknown", "ascend", "ascend94", "ascend950garbage", "ascend1000000000000000000000"}) {
+    MsContext::GetInstance()->set_ascend_soc_version(soc);
+    EXPECT_ANY_THROW(HcomUtil::ConvertHcclType(kNumberTypeFloat8E8M0FNU));
+  }
+}
+
 TEST_F(TestHcclE8M0Type, OneByteStorage) {
   uint32_t size = 0;
   ASSERT_TRUE(HcomUtil::GetHcomTypeSize(HCCL_DATA_TYPE_FP8E8M0, &size));
