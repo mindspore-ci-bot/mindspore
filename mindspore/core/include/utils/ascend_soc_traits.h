@@ -121,6 +121,27 @@ constexpr char kAscendFeatureMemoryVmmDefaultEnabledSocLine[] = "memory_vmm_defa
 // policy).
 constexpr char kAscendFeatureTrainHighPrecisionDtypeLine[] = "train_hq_dtype_line";
 
+// Generation ordering is framework policy, not the numeric part of a product name.
+// New generations must be registered here and in the model lookup before use.
+enum class AscendSocGeneration {
+  kUnknown = 0,
+  kAscend310 = 100,
+  kAscend910 = 200,
+  kAscend910B = 220,
+  kAscend910_93 = 250,
+  kAscend950 = 260,
+};
+
+MS_CORE_API AscendSocGeneration GetAscendSocGenerationForSocVersion(const std::string &soc_version);
+// Queries generation-inherited features only. SKU-specific features retain their existing version policies.
+MS_CORE_API bool SocSupportsAscendFeatureForGeneration(AscendSocGeneration generation, const std::string &feature_name);
+
+// HCCL inherits these specific dtype capabilities from Ascend950 onward.
+// Transport admission does not imply support for arithmetic reductions.
+constexpr char kAscendFeatureHcclFp8Transport[] = "hccl_fp8_transport";
+constexpr char kAscendFeatureHcclFp64UInt64Reduce[] = "hccl_fp64_uint64_reduce";
+constexpr char kAscendFeatureHcclE8M0Transport[] = "hccl_e8m0_transport";
+
 MS_CORE_API bool SocSupportsAscendFeatureForSocVersion(const std::string &soc_version, const std::string &feature_name);
 
 MS_CORE_API bool SocSupportsAscendFeature(const std::string &feature_name);

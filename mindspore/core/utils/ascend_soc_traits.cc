@@ -188,7 +188,48 @@ const std::unordered_map<std::string, FeatureList> &SocToSupportedFeatures() {
 }
 }  // namespace
 
+AscendSocGeneration GetAscendSocGenerationForSocVersion(const std::string &soc_version) {
+  static const std::unordered_map<std::string, AscendSocGeneration> generations = {
+    {kAscendVersion310p, AscendSocGeneration::kAscend310},
+    {kAscendVersion310b, AscendSocGeneration::kAscend310},
+    {kAscendVersion910, AscendSocGeneration::kAscend910},
+    {kAscendVersion910b, AscendSocGeneration::kAscend910B},
+    {kAscendVersion910_93, AscendSocGeneration::kAscend910_93},
+    {kAscendVersion950, AscendSocGeneration::kAscend950},
+  };
+  const auto iter = generations.find(soc_version);
+  if (iter != generations.end()) {
+    return iter->second;
+  }
+  // MsContext retains the raw CANN name when a SKU is absent from its normalization table.
+  // Recognize the registered 950 family; never infer a future generation from model digits.
+  if (soc_version == "Ascend950") {
+    return AscendSocGeneration::kAscend950;
+  }
+  for (const std::string prefix : {"Ascend950DT_", "Ascend950PR_"}) {
+    if (soc_version.size() > prefix.size() && soc_version.compare(0, prefix.size(), prefix) == 0 &&
+        std::all_of(soc_version.begin() + prefix.size(), soc_version.end(), [](char ch) {
+          return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9');
+        })) {
+      return AscendSocGeneration::kAscend950;
+    }
+  }
+  return AscendSocGeneration::kUnknown;
+}
+
+bool SocSupportsAscendFeatureForGeneration(AscendSocGeneration generation, const std::string &feature_name) {
+  if (feature_name == kAscendFeatureHcclFp8Transport || feature_name == kAscendFeatureHcclFp64UInt64Reduce ||
+      feature_name == kAscendFeatureHcclE8M0Transport) {
+    return generation >= AscendSocGeneration::kAscend950;
+  }
+  return false;
+}
+
 bool SocSupportsAscendFeatureForSocVersion(const std::string &soc_version, const std::string &feature_name) {
+  if (feature_name == kAscendFeatureHcclFp8Transport || feature_name == kAscendFeatureHcclFp64UInt64Reduce ||
+      feature_name == kAscendFeatureHcclE8M0Transport) {
+    return SocSupportsAscendFeatureForGeneration(GetAscendSocGenerationForSocVersion(soc_version), feature_name);
+  }
   if (soc_version.empty()) {
     return false;
   }
