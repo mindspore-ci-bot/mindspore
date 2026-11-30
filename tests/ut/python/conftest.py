@@ -16,7 +16,7 @@
 @File   : conftest.py
 @Desc   : common fixtures for pytest
 """
-
+import gc
 import pytest
 from _pytest.runner import runtestprotocol
 
@@ -58,3 +58,12 @@ def pytest_runtest_protocol(item, nextitem):
         if report.when == 'call':
             print(f"\n{item.name} --- {report.outcome}")
     return True
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """
+    forcefully reclaim residual resources before pytest exits
+    """
+    for _ in range(8):
+        if gc.collect() == 0:
+            break
