@@ -152,4 +152,5 @@ MS_MEMORY_POOL_RECYCLE=1        # Memory pool debug
 - `ms-common-write-skills` — Create a new skill for this project
 - `ms-api-develop` — Use the Python API
 - `ms-jit-fusion-pass` — Add IR optimization/fusion passes
+- `ms-operator-dev` — Develop and validate mint, mint.npu and MSAdapter operators, including A2/A5 cross-chip verification
 - `ms-operations-develop` — Add/modify operators

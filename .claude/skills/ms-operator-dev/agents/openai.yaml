@@ -1,0 +1,4 @@
+interface:
+  display_name: "MindSpore 算子开发"
+  short_description: "对齐 PTA 原生接口或接入 MSAdapter 三方算子，核实产物并按上游测试验收交付"
+  default_prompt: "使用 $ms-operator-dev 完成指定算子的开发或修复，按接口归属选择 mint、mint.npu 或 MSAdapter 三方流程，核实上游实现与产物并验收后创建中文 PR。"

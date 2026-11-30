@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "paths": {
+    "mindspore": "",
+    "pta_source": "",
+    "op_plugin_source": "",
+    "build_checkout": "",
+    "cann_env": ""
+  },
+  "test_repositories": {
+    "pta_root": "",
+    "atk_root": ""
+  },
+  "python": "",
+  "skills": {
+    "pylint": "",
+    "document": ""
+  },
+  "repository": {},
+  "lint": {
+    "tools": {},
+    "versions": {
+      "cpplint": "2.0.2",
+      "cmakelint": "1.4.1",
+      "cppcheck": "1.90",
+      "markdownlint": "0.9.33"
+    }
+  },
+  "credentials": {
+    "token_env": "GITCODE_ACCESS_TOKEN",
+    "token_file": ""
+  },
+  "revisions": {}
+}
