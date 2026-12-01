@@ -153,3 +153,4 @@ MS_MEMORY_POOL_RECYCLE=1        # Memory pool debug
 - `ms-api-develop` — Use the Python API
 - `ms-jit-fusion-pass` — Add IR optimization/fusion passes
 - `ms-operations-develop` — Add/modify operators
+- `ms-operations-scheduler` — Schedule specified Ascend operator tasks with isolated sessions, build slots and evidence-based recovery

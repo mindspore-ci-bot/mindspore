@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+opdev_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+export PYTHONPATH="$opdev_root${PYTHONPATH:+:$PYTHONPATH}"
+exec "${OPDEV_PYTHON:-python3}" -m opdev "$@"

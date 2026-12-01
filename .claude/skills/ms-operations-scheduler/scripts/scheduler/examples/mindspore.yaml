@@ -1,0 +1,21 @@
+# Use examples/machines/a5.yaml, copy it to machine.local.yaml and fill local paths.
+# This small example uses paths relative to this file; the detailed template lists all knobs.
+version: 2
+paths:
+  repo: ../../mindspore
+  python: ${env:OPDEV_PYTHON}
+  skill: ${env:OPDEV_OPERATOR_SKILL}
+  state: ../../opdev-state
+  worktrees: ../../opdev-worktrees
+  locks: ../../opdev-locks
+agent: {kind: codex, executable: codex, model: null}
+resources: {chip: A5, devices: [], agents: 8, build_slots: 8, tests: 8}
+sources: {}
+testing:
+  parity: {repo: ../../mint-pta-parity, branch: test/mint-pta-op-parity}
+  atk: {enabled: false}
+runtime: {setup_scripts: [~/cann_env.sh]}
+build:
+  args: [-e, ascend, -V, '910']
+  jobs: 16
+  ccache: {enabled: true, executable: ccache}

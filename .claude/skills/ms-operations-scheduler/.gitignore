@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+/machine.local.yaml
+/scripts/scheduler/machine.local.yaml

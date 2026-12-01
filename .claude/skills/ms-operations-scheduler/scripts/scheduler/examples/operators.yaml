@@ -1,0 +1,17 @@
+tasks:
+  - id: example-existing
+    operator: mint.example_existing
+    mode: repair
+    base: upstream/next_gen
+    chip: A2
+    priority: 10
+    depends_on: []
+    brief: 替换为待开发表中明确的存量接口、失败方法与本轮支持范围。
+  - id: example-new
+    operator: mint.nn.functional.example_new
+    mode: new
+    base: upstream/next_gen
+    chip: A5
+    priority: 5
+    depends_on: []
+    brief: 替换为待开发表中的新增接口；KBK仅在任务明确要求时接入。
