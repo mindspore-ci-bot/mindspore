@@ -43,6 +43,20 @@ class ChipCoverage(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'A5 implementation cannot be omitted'):
             self.check()
 
+    def test_a5_hardware_does_not_justify_omitting_a2(self):
+        self.coverage.update(implementation_chips=['A5'], validation_chips=['A5'])
+        self.coverage['branches'][0]['chips'] = ['A5']
+        self.matrix['rows'] = [self.matrix['rows'][1]]
+        self.matrix['rows'][0]['validation'] = 'runtime'
+        with self.assertRaisesRegex(ValueError, 'A2 implementation cannot be omitted'):
+            self.check()
+
+    def test_both_implementations_allow_later_hardware_validation(self):
+        self.coverage['validation_chips'] = []
+        for row in self.matrix['rows']:
+            row.update(validation='source_only', reason='Developer will validate on each chip later')
+        self.check()
+
     def test_missing_a5_matrix_row_is_rejected(self):
         self.matrix['rows'].pop()
         with self.assertRaisesRegex(ValueError, 'omits implementation chip'):
@@ -60,6 +74,23 @@ class ChipCoverage(unittest.TestCase):
         q.validate_chip_coverage(self.root, self.task, self.coverage)
         with self.assertRaisesRegex(ValueError, 'still planned'):
             q.validate_chip_coverage(self.root, self.task, self.coverage, complete=True)
+
+    def test_each_chip_specific_branch_must_be_completed_before_build(self):
+        """Require both chip routes to be complete before building on either device."""
+        for pending in ('A2', 'A5'):
+            with self.subTest(pending=pending):
+                coverage = copy.deepcopy(self.coverage)
+                coverage['branches'] = []
+                for chip in ('A2', 'A5'):
+                    branch = copy.deepcopy(self.coverage['branches'][0])
+                    branch.update(id=chip.lower(), chips=[chip])
+                    if chip == pending:
+                        branch['implementation'] = 'planned'
+                        branch.pop('ms_sources')
+                    coverage['branches'].append(branch)
+                q.validate_chip_coverage(self.root, self.task, coverage)
+                with self.assertRaisesRegex(ValueError, 'still planned: ' + pending.lower()):
+                    q.validate_chip_coverage(self.root, self.task, coverage, complete=True)
 
     def test_implemented_needs_ms_source_evidence(self):
         self.coverage['branches'][0]['implementation'] = 'implemented'
@@ -101,6 +132,17 @@ class ChipCoverage(unittest.TestCase):
         self.coverage['branches'][0]['chips'] = ['A2']
         self.matrix['rows'].pop()
         self.coverage['exclusions'] = [{'chip': 'A5', 'reason': 'User narrowed this task to A2'}]
+        with self.assertRaisesRegex(ValueError, 'concrete evidence'):
+            self.check()
+        self.coverage['exclusions'][0]['approval'] = [self.refs['approval.md']]
+        self.check()
+
+    def test_explicit_a2_exclusion_requires_approval(self):
+        self.coverage.update(implementation_chips=['A5'], validation_chips=['A5'])
+        self.coverage['branches'][0]['chips'] = ['A5']
+        self.matrix['rows'] = [self.matrix['rows'][1]]
+        self.matrix['rows'][0]['validation'] = 'runtime'
+        self.coverage['exclusions'] = [{'chip': 'A2', 'reason': 'User narrowed this task to A5'}]
         with self.assertRaisesRegex(ValueError, 'concrete evidence'):
             self.check()
         self.coverage['exclusions'][0]['approval'] = [self.refs['approval.md']]

@@ -618,14 +618,22 @@ class TaskChecks(unittest.TestCase):
         remote['pr']['body'] = (self.directory / 'pr.md').read_text()
         self.assertEqual(self.check('delivered', remote)[0], 0)
 
+    def test_new_task_defaults_to_both_implementation_chips(self):
+        self.assertEqual(self.task['quality']['chip_coverage']['implementation_chips'], ['A2', 'A5'])
+        self.assertEqual(self.task['quality']['chip_coverage']['validation_chips'], [])
+
     def test_chip_scope_is_checked_before_code(self):
+        """Reject either single-chip omission at the actual before-code gate."""
         self.ready()
         self.assertEqual(self.check('before-code')[0], 0)
-        self.task['quality']['chip_coverage']['implementation_chips'] = ['A2']
-        self.persist()
-        rc, report = self.check('before-code')
-        self.assertEqual(rc, 1)
-        self.assertTrue(any(item['check'] == 'chip implementation coverage' for item in report['errors']))
+        for targets in (['A2'], ['A5']):
+            with self.subTest(targets=targets):
+                self.task['quality']['chip_coverage'].update(
+                    implementation_chips=targets, validation_chips=targets)
+                self.persist()
+                rc, report = self.check('before-code')
+                self.assertEqual(rc, 1)
+                self.assertTrue(any(item['check'] == 'chip implementation coverage' for item in report['errors']))
 
     def test_planned_a5_branch_blocks_build_gate(self):
         self.ready()

@@ -1,6 +1,6 @@
 ---
 name: ms-operator-dev
-description: "开发、修复或验证已有 PR 中的 MindSpore Ascend PyNative 算子；支持 A2/A5 跨芯片验证。普通 ATen 对齐 mint，torch_npu 接入 mint.npu，独立三方库接入 MSAdapter。核实上游契约、构建产物和有效测试，按授权范围交付；不授权无关公共机制或测试框架重构。"
+description: "开发、修复或验证已有 PR 中的 MindSpore Ascend PyNative 算子；原生默认同分支完成 A2/A5 实现，支持跨芯片补验。普通 ATen 对齐 mint，torch_npu 接入 mint.npu，独立三方库接入 MSAdapter。核实上游契约、构建产物和有效测试，按授权范围交付；不授权无关公共机制或测试框架重构。"
 ---
 
 # MindSpore 算子开发
@@ -25,7 +25,7 @@ description: "开发、修复或验证已有 PR 中的 MindSpore Ascend PyNative
 | `torch_npu.npu_xxx` | `mindspore.mint.npu.npu_xxx` | [原生流程](references/native-operator-workflow.md)，再读 [mint.npu 接入差异](references/mint-npu-operator-workflow.md) |
 | `fla_npu`、`cann_ops_transformer`、`cann_ops_nn` 等独立三方接口 | `msa_thirdparty/<库名>`，保持上游顶层导入 | [三方库流程](references/thirdparty-operator-workflow.md) |
 
-每条路线自行定义上游来源、芯片/参数范围、实现、构建和测试资产要求。原生默认 A5、PTA/ATK 仓配置、mint 参数暂不接入项仅在原生流程维护；三方按目标接口与原生产物支持确定。选定路线后只加载当前阶段需要的参考，不遍历全部文档。
+每条路线自行定义上游来源、芯片/参数范围、实现、构建和测试资产要求。原生新增和修复默认在当前开发分支一次性完成 A2、A5 的相关算子业务实现；PTA 有 A5 分支时必须本轮接入，缺机器只影响实测，不能把代码留到换机补验时再写，详见 [芯片分支覆盖](references/chip-coverage.md)。PTA/ATK 仓配置、mint 参数暂不接入项在原生流程维护；三方按目标接口与原生产物支持确定。选定路线后只加载当前阶段需要的参考，不遍历全部文档。
 
 ## 再选执行协议
 

@@ -2,7 +2,7 @@
 
 适用：从 [原生公共流程](native-operator-workflow.md) 进入的修复任务。三方修复沿其上游实现、产物和公开接口链路执行，不套用本页的 mint 专属契约。
 
-先按 [芯片分支覆盖](chip-coverage.md) 区分实现目标与实测芯片，核对 PTA 的共用和 A5 分支及 MS 对应实现；不能因为当前只在 A2 验收而省略 A5 的算子业务接入。
+先按 [芯片分支覆盖](chip-coverage.md) 区分实现目标与实测芯片，在当前开发分支完成 PTA 共用路径及 A2、A5 的相关分支；PTA 有 A5 实现时本轮必须接入，运行验证可由开发者后续换机完成。
 
 用于已指定接口的缺陷修复或已有能力对齐。先完成主入口的任务建档，再读取 [源码映射](source-mapping.md)、[实现对齐要求](implementation-alignment.md) 和 [API 契约](new-api-contract.md)。本流程不自行选择算子或扩大接口范围。
 

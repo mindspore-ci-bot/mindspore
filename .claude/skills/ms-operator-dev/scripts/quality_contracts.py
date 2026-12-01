@@ -42,7 +42,7 @@ def blank():
         'execution_modes': {'status': 'pending', 'rows': []},
         'build_provenance': {'status': 'pending', 'source_tree': '', 'inputs': [], 'generation': 'pending',
                              'generated': [], 'artifacts': [], 'runtime_reports': [], 'probes': []},
-        'chip_coverage': {'status': 'pending', 'implementation_chips': ['A5'],
+        'chip_coverage': {'status': 'pending', 'implementation_chips': ['A2', 'A5'],
                           'validation_chips': [], 'exclusions': [], 'branches': []},
         'support_matrix': {'status': 'pending', 'rows': []},
         'output_memory': {'status': 'pending', 'reason': '', 'inference': '', 'allocation': '',
@@ -115,8 +115,9 @@ def validate_chip_coverage(root, task, spec, complete=False):
                 'invalid or conflicting implementation chip exclusion')
         evidence(root, item.get('approval'))
         excluded.add(chip)
-    require('A5' in targets or 'A5' in excluded,
-            'A5 implementation cannot be omitted because validation hardware is A2')
+    for chip in ('A2', 'A5'):
+        require(chip in targets or chip in excluded,
+                chip + ' implementation cannot be omitted without explicit user approval')
     # Frozen PTA source entries include common paths even where no chip-specific if exists.
     evidence(root, spec.get('pta_entries'))
     evidence(root, spec.get('scope_basis'))
