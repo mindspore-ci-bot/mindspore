@@ -1,4 +1,4 @@
-# Copyright 2023 Huawei Technologies Co., Ltd
+# Copyright 2023-2026 Huawei Technologies Co., Ltd
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -198,3 +198,109 @@ def test_cell_and_ops():
     # amp_cast should not exist in `class CellAndOpsOpt(CellAndOps, nn.Cell)`
     assert codes.count("x = amp_cast(x, mindspore.float16)") == 0, codes
     assert codes.count("x = amp_cast(x, mindspore.float32)") == 4, codes
+
+def _amp_local_dense_net():
+    """Build a Cell whose class is defined in function scope."""
+    class LocalNet(nn.Cell):
+        def __init__(self):
+            super().__init__()
+            self.fc = nn.Dense(2, 2)
+
+        def construct(self, x):
+            return self.fc(x)
+
+    return LocalNet()
+
+
+def _amp_nested_local_dense_net():
+    """Build a Cell that nests another locally defined Cell."""
+    class LocalSub(nn.Cell):
+        def __init__(self):
+            super().__init__()
+            self.fc = nn.Dense(2, 2)
+
+        def construct(self, x):
+            return self.fc(x)
+
+    class LocalNet(nn.Cell):
+        def __init__(self):
+            super().__init__()
+            self.sub = LocalSub()
+
+        def construct(self, x):
+            return self.sub(x)
+
+    return LocalNet()
+
+
+class _TopLevelAmpDenseNet(nn.Cell):
+    def __init__(self):
+        super().__init__()
+        self.fc = nn.Dense(2, 2)
+
+    def construct(self, x):
+        return self.fc(x)
+
+
+def _amp_forward(net, amp_level, x):
+    wrapped = amp.auto_mixed_precision(net, amp_level=amp_level)
+    return wrapped(x)
+
+
+def test_auto_mixed_precision_o1_local_cell_no_name_error():
+    """
+    Feature: auto_mixed_precision O1 with a Cell defined in function scope.
+    Description: O1 rewrite used to raise NameError because the generated class
+                 inherits the original local class that is not importable.
+    Expectation: O0, O1 and O2 all run without NameError and return a tensor
+                 with the same shape.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE, device_target="CPU")
+    x = ms.Tensor(np.ones([2, 2]), ms.float32)
+    for level in ("O0", "O1", "O2"):
+        y = _amp_forward(_amp_local_dense_net(), level, x)
+        assert y.shape == (2, 2), "amp_level=%s got shape %s" % (level, y.shape)
+
+
+def test_auto_mixed_precision_o1_nested_local_cell_no_name_error():
+    """
+    Feature: auto_mixed_precision O1 with nested locally defined Cells.
+    Description: Both the top Cell and a sub Cell are defined in function scope.
+    Expectation: O0, O1 and O2 all run without NameError.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE, device_target="CPU")
+    x = ms.Tensor(np.ones([2, 2]), ms.float32)
+    for level in ("O0", "O1", "O2"):
+        y = _amp_forward(_amp_nested_local_dense_net(), level, x)
+        assert y.shape == (2, 2), "amp_level=%s got shape %s" % (level, y.shape)
+
+
+def test_auto_mixed_precision_local_and_toplevel_cell():
+    """
+    Feature: auto_mixed_precision on local Cell and module-level Cell.
+    Description: Compare O0/O1/O2 for a locally defined Cell and a top-level Cell
+                 with the same structure.
+    Expectation: All levels succeed; O0 results of local and top-level nets match.
+    """
+    ms.set_context(mode=ms.PYNATIVE_MODE, device_target="CPU")
+    x = ms.Tensor(np.ones([2, 2]), ms.float32)
+    local_net = _amp_local_dense_net()
+    local_o0 = None
+    top_o0 = None
+    for level in ("O0", "O1", "O2"):
+        # Recreate nets and copy the same weights for each level so later
+        # wrappers do not reuse a network already processed by AMP.
+        local = _amp_local_dense_net()
+        top = _TopLevelAmpDenseNet()
+        for p_src, p_dst in zip(local_net.get_parameters(), local.get_parameters()):
+            p_dst.set_data(p_src)
+        for p_src, p_dst in zip(local_net.get_parameters(), top.get_parameters()):
+            p_dst.set_data(p_src)
+        local_y = _amp_forward(local, level, x)
+        top_y = _amp_forward(top, level, x)
+        assert local_y.shape == (2, 2), "local amp_level=%s got shape %s" % (level, local_y.shape)
+        assert top_y.shape == (2, 2), "top-level amp_level=%s got shape %s" % (level, top_y.shape)
+        if level == "O0":
+            local_o0 = local_y.asnumpy()
+            top_o0 = top_y.asnumpy()
+    assert np.allclose(local_o0, top_o0, atol=1e-5, rtol=1e-5)

@@ -1,4 +1,4 @@
-# Copyright 2022 Huawei Technologies Co., Ltd
+# Copyright 2022-2026 Huawei Technologies Co., Ltd
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -1673,6 +1673,50 @@ class SymbolTree(Observer, Observable, NodeManager):
                 normalized_args[key] = value
         node.set_normalized_args(normalized_args)
 
+
+    def _inject_unimportable_origin_classes(self, module):
+        """
+        Put locally defined Cell classes into the rewritten module before import.
+
+        Generated code subclasses the original cell, for example
+        `class LocalNetOpt(LocalNet, nn.Cell)`. A class defined inside a function
+        is not an attribute of its module, so `add_import` cannot emit a valid
+        import and loading the rewritten file would raise NameError.
+        """
+        if module is None:
+            return
+        origin = self.get_origin_network()
+        if origin is None:
+            return
+
+        def _need_inject(cls):
+            name = getattr(cls, "__name__", None)
+            modname = getattr(cls, "__module__", None)
+            if not isinstance(name, str) or not name or not isinstance(modname, str):
+                return False
+            host = sys.modules.get(modname)
+            if host is None:
+                return True
+            return getattr(host, name, None) is not cls
+
+        def _walk(cell):
+            if cell is None:
+                return
+            cls = type(cell)
+            cls_id = id(cls)
+            if cls_id in seen:
+                return
+            seen.add(cls_id)
+            if _need_inject(cls):
+                setattr(module, cls.__name__, cls)
+            cells_fn = getattr(cell, "cells", None)
+            if callable(cells_fn):
+                for sub in cells_fn():
+                    _walk(sub)
+
+        seen = set()
+        _walk(origin)
+
     def _get_cls_through_file(self):
         """
         Load rewritten network class of current SymbolTree.
@@ -1707,6 +1751,7 @@ class SymbolTree(Observer, Observable, NodeManager):
             spec = importlib.util.spec_from_file_location(tmp_module_name, network_file)
             if spec:
                 tmp_module = importlib.util.module_from_spec(spec)
+                self._inject_unimportable_origin_classes(tmp_module)
                 spec.loader.exec_module(tmp_module)
             else:
                 logger.warning(f"load module {tmp_module_name} failed, retrying.")
