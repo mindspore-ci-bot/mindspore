@@ -25,6 +25,7 @@ API 签名、重载前置检查、参数暂不接入项和 device 审查统一�
 | 修复 | [修复循环](repair-workflow.md)、API 契约 | 原失败与同范围基线、根因、修复层次、接口变化和原有模式影响 |
 | 代码开发完成 | [独立代码复核](independent-review.md) | 独立 agent 检查适用规则；实质问题修正后复核，尚未运行的阶段明确待验 |
 | 生成与构建 | [构建与产物](build.md) | 生成/类型链已检查；实际构建与加载产物对应当前源码 |
+| ATK 测试资产准备 | [ATK 缺例补齐](acceptance.md#atk-单算子资产缺失时补齐)、配置测试仓的 README | 普通 torch/torch_npu 算子复用已有 YAML/JSON；缺失时手写 YAML，以 shape 模式生成并核对非空 JSON，随后用 run.py 对拍 |
 | 验收 | [验收流程](acceptance.md) | 原始对拍、直接 API、MS 单算子回归和文档；未覆盖/原有失败/延期分开 |
 | 交付 | [文档规则](api-documentation.md)、[PR 规则](pr-delivery.md) | 最终 lint、Issue、模板、提交范围、远端状态和失败复盘 |
 

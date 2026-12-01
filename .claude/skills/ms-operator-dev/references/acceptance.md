@@ -22,9 +22,39 @@
 
 普通 `torch`/ATen 和 `torch_npu` 算子以 **PTA 对拍框架、MindsporeOpTest 测试仓** 为两个测试基准；后者对应配置中的 `atk_root`，不是 ATK 运行时包。建档时分别确认该算子的测试资产、执行入口和本轮要求；本参考给出的是已经存在的 PTA 映射流程。MindsporeOpTest 的入口按固定仓库实际说明执行，不能推测它已集成进此框架。
 
-核查某仓确实没有对应算子用例时，在 PR 描述明确写出仓库/版本、缺少用例的算子及未覆盖范围，并说明实际执行的其他测试；不得将“无用例”写成通过或双仓验收完成。缺少本机 checkout、依赖未安装、导入/收集失败或尚未执行不能归为“测试仓无用例”，应分别报告和处理。已有用例继续执行，公开 API 检查与 MS 自有回归仍须完成；不为填补报告数字另建公共测试框架。
+普通 torch/torch_npu 算子缺少 MindsporeOpTest 的对应 YAML/JSON 时，先按下节补齐并运行，不能只登记“无用例”就结束。核查其他来源确无原始用例，或补齐后仍因 ATK 源资产/适配缺口无法执行时，在 PR 描述明确写出仓库/版本、算子、补齐情况、阻塞及未覆盖范围，并说明实际执行的其他测试；不得将“无用例”写成通过或双仓验收完成。缺少本机 checkout、依赖未安装、导入/收集失败或尚未执行不能归为“测试仓无用例”，应分别报告和处理。已有用例继续执行，公开 API 检查与 MS 自有回归仍须完成；不为填补报告数字另建公共测试框架。
 
 原生开发记录通过 [阶段检查工具](task-checks.md) 的 `run` 包装现有构建/测试命令；已有 PR 纯验证按 [验证记录协议](execution-protocols.md#已有-pr-验证的记录) 选取可用执行记录方式。均须保留源码 tree、退出码和日志摘要；测试结果的有效比较数和覆盖结论仍须据原始报告填写，不凭退出 0 推断。
+
+## ATK 单算子资产缺失时补齐
+
+适用于普通 `torch`/ATen → mint 和 `torch_npu` → mint.npu。`atk_test_root` 取已确认配置的 `test_repositories.atk_root`；手写规则以该仓 README 的“手写算子 YAML 与生成 JSON”及实际 `tools/gen.py`、`tools/run.py --help` 为准，不在 skill 中复制整份字段规范。
+
+1. **先核对现有资产。** 按完整公开接口、别名和元信息查找 YAML/JSON，不只按文件名判断。已有有效 JSON 就复用；只有 YAML 就生成 JSON；两者都没有时，在 `configs/mint/<name>.yaml` 手写本算子配置，文件名中的 `.` 转 `_`。已有但过期的配置按目标契约修正，保留原有必验范围。
+2. **核对来源并手写配置。** 固定 ATK 版本和源资产，核实 `inputs / tensor_input / method_inputs` 后，填写 `interface`、`params`、双端调用和 `compare`。参数顺序、模板占位及必要的显式改名须与真实输入对应。`fixed_case` 在 `interface` 下；随机元信息比较由 `compare.random: true` 开启。不靠新增占位符凭空扩充属性取值，不通过 shape/dtype 过滤、关反向或放宽容差绕过产品失败。
+3. **按 shape 模式生成并复核。** 使用下方真实入口；保留 YAML、ATK 来源 revision、生成器版本/摘要、命令和 JSON 摘要。确认输出非空、case ID 唯一、映射正确，复核抽样/去重/超大输入剔除的实际范围。shape 子集不代表全部 shape、属性、边界或数值分布；未覆盖的本轮必验场景继续按原资产补充，不能缩减已有范围。
+4. **用 run.py 双端对拍。** 核实本轮 MS 加载产物、真实 torch/torch_npu 和空闲设备；执行完整生成文件，不用 `--limit` 或临时 `--no-backward` 代替必需验收。分别记录前向数值、有效梯度、异常一致、元信息检查、skip、失败和未验证项；零 case、无可比梯度或退出码零均不能直接称为数值通过。
+5. **保留测试资产及阻塞依据。** 手写 YAML 与复核后的 JSON 留在独立测试仓，按其 README 纳入范围、锁定摘要与来源记录，关联本次 MS 实现版本。缺 ATK 设计资产、依赖/插件失败、模板错绑、out 清洗冲突或运行器入口不足时保留具体失败并按公共边界处理，不能伪称该算子无用例，也不借此修改共享生成器、执行器或断言。PTA 原始对拍、直接公开 API 和 MS 回归继续独立验收。
+
+示例变量由本次任务赋值：`test_python` 为已核实的解释器，`operator_config_name` 为单算子配置文件名主体，`idle_device` 为已分配的空闲设备。先激活对应 Python/CANN 和本任务 MS 产物；ATK Python 包及 PyYAML 按测试仓 README 准备。
+
+```bash
+cd "$atk_test_root"
+mkdir -p cases/generated results
+"$test_python" tools/gen.py \
+  --config "configs/mint/${operator_config_name}.yaml" \
+  --mode shape --seed 1234 \
+  --out "cases/generated/${operator_config_name}.shape.json" -v
+
+# 先按 README 核对 JSON 非空、ID、调用和实际覆盖，再执行。
+"$test_python" tools/run.py \
+  --cases "cases/generated/${operator_config_name}.shape.json" \
+  --device npu --device-id "$idle_device" -v \
+  --failout "results/${operator_config_name}.shape.failures.json" \
+  > "results/${operator_config_name}.shape.log" 2>&1
+```
+
+MindsporeOpTest 是测试仓；`third_party/ATK_CIDA` 是生成器当前要求的源资产目录，ATK wheel 是运行时依赖，三者不能混同。`interface.module` 只是元信息，不会自动导入或绑定 `torch_npu`；torch_npu 模板须核实执行器实际可解析且符合目标契约的 PTA 入口，不能把未绑定名称造成的错误当作对拍结果。
 
 ## 验收步骤
 
