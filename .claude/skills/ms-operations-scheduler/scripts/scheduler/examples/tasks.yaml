@@ -1,0 +1,11 @@
+# Submit only operators explicitly selected by the user; replace this example.
+- id: chosen-operator
+  operator: torch.chosen_operator
+  repo: /absolute/path/to/mindspore
+  base: upstream/next_gen
+  target_repo: mindspore/mindspore
+  target_branch: next_gen
+  instruction: 修复用户指定的算子，完成对应验收和正式 PR；不扩大到其他算子。
+  # To continue an existing PR: fetch its head first, then fill both fields.
+  # start: local-ref-for-existing-pr
+  # existing_pr: https://gitcode.com/mindspore/mindspore/pull/12345

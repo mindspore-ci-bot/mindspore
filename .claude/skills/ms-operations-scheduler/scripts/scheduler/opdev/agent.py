@@ -1,324 +1,204 @@
-"""Configurable agent runner (Codex CLI or OpenCode); agent stages only."""
+"""One operator conversation, resumed until verified delivery."""
 import json
 import os
 from pathlib import Path
 import re
+import selectors
 import shlex
 import subprocess
+import time
 
-from opdev.failure import FAILURE_KINDS
-from opdev.util import save
-from opdev.machine import agent_environment
-from opdev.sessions import SessionError, read_session, stream_run
+from .core import environment, read, save, update
 
-SCHEMA = {'type': 'object', 'properties': {
-    'status': {'type': 'string', 'enum': ['passed', 'failed', 'blocked']},
-    'summary': {'type': 'string'},
-    'failure_kind': {'type': 'string', 'enum': list(FAILURE_KINDS)},
-    'mechanism_scope': {'type': 'string', 'enum': ['none', 'core', 'scoped']},
-    'evidence': {'type': 'array', 'items': {'type': 'string'}}},
-    'required': ['status', 'summary', 'failure_kind', 'mechanism_scope', 'evidence'], 'additionalProperties': False}
-
-
-def agent_settings():
-    """Read the optional agent section from the frozen scheduler request."""
-    request = os.environ.get('OPDEV_REQUEST')
-    if request and Path(request).is_file():
-        try:
-            return (json.loads(Path(request).read_text()).get('config') or {}).get('agent') or {}
-        except (OSError, ValueError):
-            return {}
-    return {}
+SCHEMA = {
+    'type': 'object', 'additionalProperties': False,
+    'properties': {
+        'status': {'type': 'string', 'enum': ['continue', 'wait', 'blocked', 'done']},
+        'summary': {'type': 'string'},
+        'task_record': {'type': 'string'},
+        'reason': {'type': 'string', 'enum': ['none', 'credentials', 'user_decision', 'core_mechanism']},
+        'evidence': {'type': 'array', 'items': {'type': 'string'}},
+        'retry_after': {'type': 'integer', 'minimum': 0},
+    },
+    'required': ['status', 'summary', 'task_record', 'reason', 'evidence', 'retry_after'],
+}
 
 
-def context_text(handoff):
-    if handoff.get('task', {}).get('task_kind') == 'thirdparty':
-        from opdev.thirdparty_worker import context_text as thirdparty_context
-        return thirdparty_context(handoff, SCHEMA)
-    if handoff.get('workflow_v2'):
-        stage = handoff['stage']
-        guides = {
-            'analyze': '建立 task.json、源码映射和 implementation-plan.json；PTA 准入由宿主执行。读取 skill 的建档和源码映射资料。',
-            'develop': '定位根因并按 PTA 业务路径修改算子；更新 implementation-plan.json 的事实、假设、验证和结论。准备 test-plan.json 的 smoke 和 runs、build-evidence.json、独立测试资产修改计划。格式化源文件后由宿主提交。尚无硬件证据如实记为 source_only，安排宿主验证，不猜结果。',
-            'review': '只整理本轮已经存在的证据与 PR、Issue 草稿。计数从 acceptance-facts.json 和 skill 的 paired_results 读取，不手算；未知不得补成通过。若统计或测试错误，返回精确失败类型和修复建议，不修改 runner 或重跑测试。远端发布由宿主执行。',
-            'triage': '只分析当前失败证据；区分 implementation/test_adapter/test_assets/environment/runtime_origin/review_material。将事实、假设、验证、结论分开记录；不得修改代码、测试计划或运行器。需要试验时准备给宿主的明确计划，不擅自使用设备。',
-        }
-        return ('使用指定算子 skill，仅处理当前阶段。原算子必须续接原 session，不新建会话；'
-                '先读取 skill 入口和本阶段引用，未变化的已验证结论沿用。'
-                '遵守 scope、公共机制核心阻塞/局部延期、API/文档/前反向及 KBK 规则。'
-                '开发完成不代表验收通过；只可报告实际执行结果。不得编译、发布、改调度器或 skill。'
-                '只有宿主分配设备的子任务可以执行设备命令。每项实质进展写 work-progress.json：'
-                'done、evidence、hypotheses、next_actions；恢复先处理缺项，不重走完整流程。'
-                + ('可修复的算子代码问题返回 failed/implementation，材料缺项返回 failed/review_material；'
-                   '不能因下一阶段尚未执行、source_only、缺远端 Issue 编号或仅局部授权延期就停单。'
-                   '核心必需验收失败仍拦交付；导入/适配/环境故障按实际边界分类，不冒充算子能力缺口。'
-                   '修复测试仓或验收器由主 agent 集中处理，不能在本算子内绕过。')
-                + guides.get(stage, '') + '\n' + json.dumps(handoff, ensure_ascii=False)
-                + '\n将结果写到 OPDEV_RESULT，严格使用该 schema：' + json.dumps(SCHEMA, ensure_ascii=False))
-    context = ('使用指定算子 skill，处理下面这个阶段。遵守 scheduler-managed 边界。'
-        '只处理任务指定的算子。当前阶段为 analyze 时建立 task.json 并完成 before-code 所需材料；'
-        '配置 admit 阶段时必须写 admission-plan.json，列出冻结源文件与方法、原始 PTA 基线命令与 methods.jsonl 报告、适配器可表达性；'
-        '计划结构固定为 {sources:[{snapshot:"op_plugin/pta",path:"快照内相对路径",sha256:"实际摘要",target_api:"公开接口",'
-        'methods:["类.方法"],method_kinds:{"类.方法":"numerical/metadata/exception/negative/contract/layout/random"}}],'
-        'adapter:{status:"supported/partial",evidence:["实际文件绝对路径"]},'
-        'baseline:{argv:["{python}","实际 runner",...],cwd:"{attempt}",reports:["{attempt}/.../methods.jsonl"]}}。'
-        'method_kinds 每个值必须是单一枚举，不能写组合标签；sources 和 baseline 不能为空。'
-        '原始 PTA 基线由下一 admit 阶段执行，尚未执行不是 analyze 阻塞理由。原始测试部分失败也不是阻塞理由，记录范围即可；'
-        '公共机制先按影响面分类：逐项核对公开接口的主要参数分支；仅一个样本可运行而多数核心分支缺失时仍属核心路径阻塞。'
-        '只有目标公开接口的核心调用路径不可实现才返回 blocked/shared_mechanism；'
-        '若只有个别 dtype、参数组合、模式或对拍方法受影响，填 task.json 的 public_mechanism_status=scoped_deferred 和'
-        ' public_mechanism_cases，写明精确条件、失败影响、可执行核心路径和证据，继续开发和完整测试。'
-        '若所选方法在禁用清单，先找该公开接口其他可运行方法，仍无方法才报告阻塞。不得猜测基线结果。'
-        'develop 时先将本次改变的参数和类型边界填入 quality.behavior_contract，核对已有同输入 PTA 实测；'
-        '仅当 OPDEV_PHYSICAL_DEVICE 已由调度器分配时，才可在该设备上运行同输入 PTA/MS 探针；'
-        '对尚无实测但有源码依据的边界，按 skill 格式写 validation=source_only、pta_result=unverified、reason 和源码证据，'
-        '不得写成已验证，并在 test-plan.json 安排后续同输入 NPU 验证。source_only 本身不是 develop 阻塞理由；'
-        '再实现和准备验收计划；需要在 test 阶段运行的 NPU 对拍，先写入 test-plan.json，不因尚未执行验收而阻塞 develop。'
-        '无法满足 skill 要求的同输入行为证据时仍如实阻塞。完成前把全部改动文件及原因列入 task.json.scope。'
-        '返回 passed 前用目标仓库的 clang-format 配置格式化本算子改动的 C/C++ 文件，并审阅格式 diff；'
-        '后续 check 阶段只做只读比对，不能依赖 check 自动改写已提交文件。'
-        '禁止运行 git add/commit；返回 passed 后由宿主 worker '
-        '按 scope 提交或 amend 相对基线的唯一 commit。不执行编译、NPU验收或发布。'
-        'review 时读取已完成的原始证据，补齐 skill 记录、Feature Issue 草稿、PR 草稿和复盘，不能猜测结果；'
-        'PR 正文必须是发布态：删除模板提示注释（含 <!-- -->）、未选分支、空表和所有占位符；'
-        '只保留一个真实的 Fixes #<编号>，不得出现重复或空的 Fixes；'
-        '自检清单项必须与目标模板原文逐字一致，接口/文档“不涉及”的说明写在清单之外，不能改写清单项文本；'
-        'attempt 路径、宿主/接受统计、复盘、runner/环境日志等内部验收痕迹只留在内部记录，不得写入 PR 正文。'
-        '局部公共机制延期项必须逐项写入 PR 的公共机制延期场景表、验证统计和最终用户反馈，不能计入通过；'
-        '不要在沙箱内访问 GitCode，也不要因 Issue 编号尚未填写而阻塞本地草稿。'
-        '本阶段返回 passed 后，宿主 worker 查重并创建或复用 Issue，再运行 pre-push 检查。此阶段不推送或创建 PR。'
-        'triage 时仅分析 previous_error 指向的本轮日志、报告和源码，不能改代码或启动构建/设备测试。'
-        '已确认属于该算子实现错误时返回 passed + failure_kind=implementation 并解释根因；'
-        '公共机制缺口若仅影响精确场景，返回 passed + failure_kind=shared_mechanism + mechanism_scope=scoped，'
-        '并在 summary/evidence 写清失败方法、输入条件、未受影响的核心路径。只补充 task.json 和测试计划的验收材料，'
-        '不得修改产品源码或原始报告；后续复用产物直接重做 test，不重新开发或编译。'
-        'native 延期必须保留同范围未修改 base 的 JUnit、产物 manifest、runtime 来源及哈希；基线通过的失败不得延期。'
-        '缺少基线或具体根因证据时返回 blocked，不用前几个开发版本失败代替原始基线。'
-        '公共机制影响核心调用路径时返回 blocked + failure_kind=shared_mechanism + mechanism_scope=core。'
-        '环境或证据不足返回 blocked。非公共机制场景 mechanism_scope=none。passed 在 triage 仅表示归因完成。'
-        'deliver 由宿主进程负责推送和创建/更新 PR，沙箱 agent 不执行远端发布。'
-        '不得因局部公共机制缺口停止整项任务，也不得把环境、适配或未归因失败列为延期。不要直接操作调度数据库。\n'
-        + json.dumps(handoff, ensure_ascii=False))
-    return (context + '\n\n最终结果必须写入环境变量 OPDEV_RESULT 指向的文件，且必须是严格符合以下 JSON Schema 的对象：\n'
-            + json.dumps(SCHEMA, ensure_ascii=False)
-            + '\n使用文件写入工具保存该 JSON；不要只在回复中给出自然语言结论。无法完成时也要写 status=blocked。')
+def prompt(cfg, row, directory, device):
+    spec = json.loads(row['spec'])
+    device_command = shlex.join([cfg['python'], str(Path(__file__).resolve().with_name('device_entry.py')),
+                                 '--state', cfg['state'], '--'])
+    return f'''你是这个算子的完整负责人，从当前状态持续工作到已核验的正式 PR 交付。
+读取 {cfg['operator_skill']}/SKILL.md，采用该 skill 的独立执行协议。
+这是任务级 worker，不是旧版 opdev 阶段 handoff；不采用旧版 scheduler-stages 的阶段权限或主 agent 审批。
+任务范围和已有授权持续有效，开发、构建、测试、修复、独立代码复核及发布均在同一任务内自行推进。
+按 skill 调用独立 reviewer；这不是让主 agent 介入。独立复核与必要验收不能省略。
+原生使用 operator_task.py 的 init/run/check/record-review/render/publish，复用已有记录及有效证据。
+测试框架问题按算子 skill 在本任务独立测试 worktree 中修复并交付测试 PR。不要修改其他 worker 的目录或共享 checkout。
+模型回合结束、编译或测试失败、报告缺项、临时网络失败，都不代表任务阻塞；自行修复并继续。
+无需等待主 agent 做阶段诊断、手工交接或格式批准；格式检查由你完成。
+同一槽位只处理这个算子，构建缓存与产物放本槽位内，不并发启动多个构建。
+本任务工作目录：{row['worktree']}
+槽位目录：{Path(row['worktree']).parent}
+证据目录：{directory.parent.parent / 'records'} （代码 worktree 外；唯一业务记录保存在这里）
+源码 checkout 和 build/ 是固定编译槽，跨算子复用；ccache 使用槽位 cache/ccache。
+临时包、解包副本、测试仓 worktree、虚拟环境全部放在 TMPDIR 中。不要在槽位其他位置遗留任务目录。
+原始测试报告、构建日志、独立复核报告和发布证据全部保存在上述 records 中，不能仅留在源码/临时目录。
+完成后的执行器会清理 TMPDIR 和 checkout 中除 build/ 外的未跟踪/忽略文件，并删除 build 中的 core dump。
+有需要继续使用的原始证据或产物先归档至 records；不要让清理删除仍需补验的材料。
+机器输入（路径、芯片、构建参数、测试资产、已授权例外）：{json.dumps(cfg.get('context', {}), ensure_ascii=False)}
+设备池：{cfg['devices']}。所有 NPU 命令，包括基线/探针，都用以下前缀启动：
+{device_command} <完整命令 argv>
+该入口会等待空闲卡并设置 ASCEND_RT_VISIBLE_DEVICES，进程内使用逻辑索引 0；不要覆盖物理卡分配。
+卡数不足时由命令自动等待，不需要主 agent 调度；设备池为空时继续独立工作，必需设备缺失属于外部资源问题。
+任务（base/start 已固定为真实 SHA；existing_pr 如存在只能更新该 PR）：
+{json.dumps(spec, ensure_ascii=False, indent=2)}
+上一次执行器反馈：{row['message']}
+恢复时先读 {directory.parent.parent / 'checkpoint.json'}、现有业务记录、日志及真实 git/远端状态。
+每次实质进展更新 checkpoint.json：已完成事项、原始证据路径、当前问题、下一步。不要重做有效构建和验收。
+发布响应不确定时先查询已有 PR，防止重复创建。默认正式 PR，不自动 merge。
+完成后返回 done 并给 task_record 的绝对路径；执行器会重新调用只读交付检查器核对源码、验收和远端 PR。
+仅缺少凭据、需要用户决策/资源、已证明无法在授权范围解决的核心机制缺口可以返回 blocked，必须附已有诊断证据文件。
+普通错误请返回 continue；临时资源/服务等待返回 wait 和合理 retry_after，执行器会自动续接同一会话。
+除非确已交付或存在上述外部阻塞，尽量在本回合内持续推进到 PR，不为流程分段主动结束。
+最终将 JSON 写入 {directory / 'result.json'}，并以相同 JSON 结束回复：
+{json.dumps(SCHEMA, ensure_ascii=False)}
+'''
 
 
-def transport_failure(log, offset=0):
-    """Read terminal provider events, never classify tool output as model failure.
-
-    A recovered retry is not a failure. Return only sanitized type/code fields;
-    arbitrary provider messages can contain request URLs or credentials.
-    """
-    terminal = None
-    with Path(log).open('rb') as stream:
-        stream.seek(offset)
-        for line in stream:
-            try:
-                event = json.loads(line)
-            except (ValueError, UnicodeDecodeError):
-                continue
-            if not isinstance(event, dict):
-                continue
-            if event.get('type') == 'turn.completed':
-                terminal = None
-            if event.get('type') not in ('error', 'turn.failed'):
-                continue
-            error = event.get('error') or {}
-            if not isinstance(error, dict):
-                error = {}
-            message = str(error.get('message') or event.get('message') or '')
-            code = re.search(r'\b(ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|EPIPE)\b', message)
-            connection_message = any(signature in message.lower() for signature in (
-                'stream disconnected before completion', 'error sending request',
-                'socket connection was closed', 'connection reset by peer',
-                'connection timed out', 'tls handshake timeout',
-            ))
-            terminal = None
-            if error.get('type') == 'provider.transport' or code or connection_message:
-                terminal = {'agent_error_type': 'provider.transport',
-                            'agent_error_code': code.group(1) if code else 'connection_failure'}
-    return terminal
+def session_from_event(event, kind):
+    if not isinstance(event, dict):
+        return None
+    value = (event.get('thread_id') if event.get('type') == 'thread.started' else None) if kind == 'codex' else event.get('sessionID')
+    if value is not None and (not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_-]{8,160}', value)):
+        raise ValueError('invalid session id emitted by CLI')
+    return value
 
 
-def save_transport_failure(result, log, exit_code, offset=0):
-    failure = transport_failure(log, offset)
-    if failure is None:
-        return False
-    save(result, {'status': 'blocked', 'failure_kind': 'agent_transport',
-                  'summary': 'Model transport failed (' + failure['agent_error_code'] +
-                             '); resume this stage after service recovery or an explicit agent switch.',
-                  'mechanism_scope': 'none', 'evidence': [str(log)],
-                  'agent_exit_code': exit_code, **failure})
-    return True
+def remember(state, row, directory, session):
+    if row.get('session') and row['session'] != session:
+        raise ValueError('CLI returned a different session; refusing to switch task history')
+    row['session'] = session
+    # The log is flushed before the DB write, so recovery can replay the ID.
+    update(state, row['id'], session=session)
+    save(directory.parent.parent / 'session.json', {'session': session, 'kind': row['kind']})
 
 
-def run_codex(handoff_path, handoff, context, schema, settings=None):
-    settings=settings or {}
-    command = [settings.get('executable') or os.environ.get('OPDEV_CODEX', 'codex'), 'exec', '--json', '--color', 'never',
-               '--sandbox', 'workspace-write', '--add-dir', str(handoff_path.parent),
-               '--add-dir', str(Path(handoff['operator_task_json']).parent)]
-    command.extend(['--output-schema', str(schema), '-o', os.environ['OPDEV_RESULT'], '-'])
-    # Model/profile are optional user configuration, not selected by the scheduler.
-    model=settings.get('model') or os.environ.get('OPDEV_MODEL')
-    if model:
-        command[2:2] = ['--model',model]
-    profile=settings.get('profile') or os.environ.get('OPDEV_CODEX_PROFILE')
-    if profile:
-        command[2:2] = ['--profile',profile]
-    log = handoff_path.parent / 'codex.log'
-    with log.open('wb') as stream:
-        completed = subprocess.run(command, input=context, text=True, stdout=stream,
-                                   stderr=subprocess.STDOUT,env=agent_environment(settings))
-    if save_transport_failure(os.environ['OPDEV_RESULT'], log, completed.returncode):
-        return 0
-    return completed.returncode
+def recover_session(state, row, directory):
+    log = directory / 'agent.jsonl'
+    if log.exists():
+        with log.open(errors='replace') as stream:
+            for line in stream:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                session = session_from_event(event, row['kind'])
+                if session:
+                    remember(state, row, directory, session)
 
 
-def run_opencode(handoff, context, settings):
-    """Run one agent stage in an OpenCode child session.
-
-    OpenCode runs as the host user, so /dev/davinci* and npu-smi are visible
-    (the Codex workspace-write sandbox hides them). The host still owns git
-    commits and verifies the changed-file scope afterwards.
-    """
-    result = Path(os.environ['OPDEV_RESULT'])
-    attempt = Path(os.environ['OPDEV_ATTEMPT'])
-    log = attempt / 'opencode.log'
-    context += ('\n\n当前 agent 运行在 OpenCode（不是 Codex workspace-write 沙箱），'
-                '可直接访问 /dev/davinci*、npu-smi 和调度器分配的 NPU。'
-                '设备探针必须使用 OPDEV_PHYSICAL_DEVICE / ASCEND_RT_VISIBLE_DEVICES，'
-                '不要因设备枚举失败而放弃。')
-    binary = settings.get('executable') or os.environ.get('OPDEV_OPENCODE', 'opencode')
-    command = [binary, 'run', '--format', 'json', '--archived', '--auto']
-    model = os.environ.get('OPDEV_OPENCODE_MODEL') or settings.get('model')
-    if model:
-        command += ['--model', model]
-    agent = os.environ.get('OPDEV_OPENCODE_AGENT') or settings.get('agent') or 'build'
-    command += ['--agent', agent]
-    extra = settings.get('extra_args') or []
-    if isinstance(extra, str):
-        extra = shlex.split(extra)
-    env_extra = os.environ.get('OPDEV_OPENCODE_ARGS')
-    if env_extra:
-        extra = list(extra) + shlex.split(env_extra)
-    command += list(extra)
-    task = handoff.get('task') or {}
-    command += ['--title', 'opdev-%s-%s-r%s' % (task.get('id', 'task'),
-                                                handoff.get('stage', 'stage'),
-                                                handoff.get('revision', ''))]
-    cwd = task.get('worktree') or os.getcwd()
-    try:
-        with log.open('ab') as stream:
-            stream.write(('\n=== %s opencode start ===\n' % __import__('datetime').datetime.now().isoformat()).encode())
-            stream.flush()
-            offset = stream.tell()
-            completed = subprocess.run(command + [context], cwd=cwd, text=True, stdout=stream,
-                                       stderr=subprocess.STDOUT, env=agent_environment(settings), check=False)
-    except FileNotFoundError as exc:
-        save(result, {'status': 'failed', 'failure_kind': 'environment',
-                      'summary': 'opencode binary is unavailable: ' + str(exc),
-                      'mechanism_scope': 'none', 'evidence': [str(log)]})
-        return 0
-    if save_transport_failure(result, log, completed.returncode, offset):
-        return 0
-    if not result.is_file():
-        reminder = context + ('\n\n上一轮没有写出 OPDEV_RESULT 文件。现在只需用文件写入工具把最终 JSON 写入 '
-                              + str(result) + '，不要修改其他文件，也不要只回复文字。')
-        with log.open('ab') as stream:
-            offset = stream.tell()
-            completed = subprocess.run(command + [reminder], cwd=cwd, text=True, stdout=stream,
-                                       stderr=subprocess.STDOUT, env=agent_environment(settings), check=False)
-        if save_transport_failure(result, log, completed.returncode, offset):
-            return 0
-    if not result.is_file():
-        save(result, {'status': 'failed', 'failure_kind': 'unclassified',
-                      'summary': 'opencode agent finished without writing stage-result.json',
-                      'mechanism_scope': 'none', 'evidence': [str(log)],
-                      'agent_exit_code': completed.returncode})
-    return 0
-
-
-def main():
-    handoff_path = Path(os.environ['OPDEV_HANDOFF'])
-    handoff = json.loads(handoff_path.read_text())
-    schema = handoff_path.parent / 'agent-schema.json'
-    save(schema, SCHEMA)
-    context = context_text(handoff)
-    settings = agent_settings()
-    if handoff.get('session_file'):
-        try:
-            return run_owned(handoff_path, handoff, context, schema, settings)
-        except (SessionError, OSError, subprocess.TimeoutExpired) as exc:
-            save(os.environ['OPDEV_RESULT'], {'status': 'blocked', 'failure_kind': 'environment',
-                 'summary': 'Agent session cannot continue: ' + str(exc), 'mechanism_scope': 'none',
-                 'evidence': [handoff['session_file']]})
-            return 0
-    kind = os.environ.get('OPDEV_AGENT_KIND') or settings.get('kind') or 'codex'
-    if kind == 'opencode':
-        return run_opencode(handoff, context, settings)
-    if kind != 'codex':
-        raise ValueError('unknown agent kind: ' + kind)
-    return run_codex(handoff_path, handoff, context, schema, settings)
-
-
-def run_owned(handoff_path, handoff, context, schema, settings):
-    binding = read_session(handoff['session_file'], handoff['task'])
-    if binding:
-        settings = binding.get('settings', settings)
-    kind = binding['kind'] if binding else settings.get('kind') or os.environ.get('OPDEV_AGENT_KIND','codex')
-    if binding and os.environ.get('OPDEV_AGENT_KIND', kind) != kind:
-        raise SessionError('Agent kind override differs from the task session')
-    session_id = binding.get('session_id') if binding else None
-    log = handoff_path.parent / (kind + '.log')
-    result = os.environ['OPDEV_RESULT']
+def command(cfg, row, directory, context):
+    settings = cfg['agent']
+    binary, kind = settings['executable'], settings['kind']
     if kind == 'codex':
-        command = [settings.get('executable') or os.environ.get('OPDEV_CODEX', 'codex'), 'exec', '--sandbox', 'workspace-write',
-                   '--add-dir', str(handoff_path.parent), '--add-dir', str(Path(handoff['operator_task_json']).parent)]
-        if session_id:
-            command += ['resume']
-        command += ['--json', '--output-schema', str(schema), '-o', result]
-        model = settings.get('model') or os.environ.get('OPDEV_MODEL')
-        if model: command += ['--model', model]
-        profile = settings.get('profile') or os.environ.get('OPDEV_CODEX_PROFILE')
-        if profile:
-            command[2:2] = ['--profile', profile]
-        settings = {**settings, 'kind': kind, 'model': model, 'profile': profile}
-        command += [session_id, '-'] if session_id else ['-']
-    elif kind == 'opencode':
-        binary = settings.get('executable') or os.environ.get('OPDEV_OPENCODE', 'opencode')
-        if session_id:
-            # This CLI creates missing --session IDs! Check existence first.
-            exported = subprocess.run([binary, 'session', 'export', '--sanitize', session_id],
-                                      cwd=handoff['task']['worktree'], capture_output=True, text=True, timeout=30,env=agent_environment(settings))
-            try: data = json.loads(exported.stdout)
-            except ValueError: data = {}
-            actual = data.get('id') or data.get('info', {}).get('id') or data.get('session', {}).get('id')
-            if exported.returncode or actual != session_id:
-                raise SessionError('OpenCode session export could not verify the original ID; refusing implicit creation')
-        command = [binary, 'run', '--format', 'json', '--auto']
-        command += ['--session', session_id] if session_id else ['--archived']
-        model = settings.get('model') or os.environ.get('OPDEV_OPENCODE_MODEL')
-        if model: command += ['--model', model]
-        command += ['--agent', settings.get('agent') or 'build']
-        extra = settings.get('extra_args') or []
-        if isinstance(extra, str): extra = shlex.split(extra)
-        if any(arg.split('=')[0] in ('--session', '-s', '--continue', '-c', '--fork', '--worktree', '-w') for arg in extra):
-            raise SessionError('extra_args cannot change the task session')
-        command += [*extra, context]
-        settings = {**settings, 'kind': kind, 'model': model}
+        # Global config works for both initial exec and exec resume. Never use
+        # --last or inherit an interactive approval policy in an unattended job.
+        cmd = [binary, '-c', 'approval_policy="never"', '-c',
+               'sandbox_mode=' + json.dumps(settings['sandbox'])]
+        if settings.get('profile'):
+            cmd += ['--profile', settings['profile']]
+        cmd += ['exec']
+        if row.get('session'):
+            cmd += ['resume']
+        cmd += ['--json', '--output-schema', str(directory / 'schema.json'),
+                '-o', str(directory / 'result.json')]
+        if settings.get('model'):
+            cmd += ['--model', settings['model']]
+        cmd += [row['session'], '-'] if row.get('session') else ['-']
+        return cmd
+    cmd = [binary, 'run', '--format', 'json', '--auto']
+    if row.get('session'):
+        cmd += ['--session', row['session']]
+    if settings.get('model'):
+        cmd += ['--model', settings['model']]
+    if settings.get('agent'):
+        cmd += ['--agent', settings['agent']]
+    return cmd + [context]
+
+
+def run(state, cfg, row, directory, device, lock_fds):
+    row['kind'] = cfg['agent']['kind']
+    context = prompt(cfg, row, directory, device)
+    (directory / 'prompt.txt').write_text(context)
+    save(directory / 'schema.json', SCHEMA)
+    env = environment(cfg)
+    slot = Path(row['worktree']).parent
+    scratch = slot / 'tmp' / row['id']
+    scratch.mkdir(parents=True, exist_ok=True)
+    (slot / 'cache/ccache').mkdir(parents=True, exist_ok=True)
+    env.update(TMPDIR=str(scratch), CCACHE_DIR=str(slot / 'cache/ccache'))
+    env.update(OPDEV_POOL_TASK=row['id'], OPDEV_POOL_RECORDS=str(directory.parent.parent / 'records'))
+    if device is not None:
+        env['ASCEND_RT_VISIBLE_DEVICES'] = device
+        env['OPDEV_POOL_DEVICE'] = device
     else:
-        raise SessionError('unknown Agent kind: ' + kind)
-    code, identified = stream_run(command, handoff, kind, settings, context, log)
-    if save_transport_failure(result, log, code):
-        return 0
-    if not identified or not Path(result).is_file():
-        save(result, {'status': 'blocked', 'failure_kind': 'environment',
-                      'summary': 'Agent did not confirm its original session and write a stage result; inspect logs before retry.',
-                      'mechanism_scope': 'none', 'evidence': [str(log)]})
-        return 0
+        env['ASCEND_RT_VISIBLE_DEVICES'] = ''
+    if row['kind'] == 'opencode' and row.get('session'):
+        # Some CLI releases create unknown IDs. Verify before resuming.
+        checked = subprocess.run([cfg['agent']['executable'], 'export', row['session'], '--sanitize'],
+                                 cwd=row['worktree'], env=env, capture_output=True, text=True, timeout=30)
+        try:
+            record = json.loads(checked.stdout)
+            actual = record.get('id') or record.get('info', {}).get('id')
+        except (ValueError, AttributeError):
+            actual = None
+        if checked.returncode or actual != row['session']:
+            raise ValueError('cannot verify original OpenCode session; no replacement session was created')
+    cmd = command(cfg, row, directory, context)
+    # This process and all tools stay in the worker's process group. A dead
+    # supervisor cannot free this slot while the CLI/build remains alive.
+    with (directory / 'prompt.txt').open('rb') as source, (directory / 'agent.jsonl').open('ab') as log:
+        child = subprocess.Popen(cmd, cwd=row['worktree'], stdin=source if row['kind'] == 'codex' else subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, pass_fds=tuple(lock_fds))
+        save(directory / 'process.json', {'pid': child.pid, 'started': time.time(), 'kind': row['kind']})
+        buffer = b''
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(child.stdout, selectors.EVENT_READ)
+                while True:
+                    ready = selector.select(timeout=1)
+                    if ready:
+                        chunk = os.read(child.stdout.fileno(), 65536)
+                        if not chunk:
+                            break
+                        log.write(chunk)
+                        log.flush()
+                        buffer += chunk
+                        while b'\n' in buffer:
+                            line, buffer = buffer.split(b'\n', 1)
+                            try:
+                                event = json.loads(line)
+                            except (ValueError, UnicodeDecodeError):
+                                continue
+                            session = session_from_event(event, row['kind'])
+                            if session:
+                                remember(state, row, directory, session)
+                        # Non-JSON tool output must not consume unbounded memory.
+                        if len(buffer) > 2**20:
+                            buffer = b''
+                    elif child.poll() is not None:
+                        break
+            code = child.wait()
+        except BaseException:
+            child.terminate()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+            raise
+        finally:
+            child.stdout.close()
+    save(directory / 'exit.json', {'code': code, 'finished': time.time()})
     return code
-
-
-if __name__ == '__main__':
-    raise SystemExit(main())

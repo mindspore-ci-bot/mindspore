@@ -1,2 +1,2 @@
-"""Operator development scheduler."""
-__version__ = "0.1.0"
+"""Operator task pool: one task per slot until a verified PR exists."""
+__version__ = '1.0.0'

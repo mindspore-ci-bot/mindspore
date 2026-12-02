@@ -1,0 +1,21 @@
+version: 1
+slots: 8                         # N slots = N operator workers
+workspace: /absolute/path/to/operator-pool
+operator_skill: /absolute/path/to/ms-operator-dev
+python: /absolute/path/to/python3
+agent:
+  kind: codex                    # codex or opencode
+  executable: codex
+  sandbox: danger-full-access
+  # model: your-model
+  # profile: your-codex-profile
+# Only physical devices already allocated to this pool. Fewer than slots is OK.
+devices: []
+environment: {}
+# environment:
+#   GITCODE_ACCESS_TOKEN: {from_env: GITCODE_ACCESS_TOKEN}
+context:
+  operator_config: /absolute/path/to/operator-config.yaml
+  chip: A5
+  build_jobs_per_slot: 16
+  # Add exact upstream/test asset paths and versions required by this machine.

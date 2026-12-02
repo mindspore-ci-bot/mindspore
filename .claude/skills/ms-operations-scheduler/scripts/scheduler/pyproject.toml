@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "opdev-scheduler"
-version = "0.1.0"
-description = "Versioned operator development pipeline with isolated build artifacts"
+version = "1.0.0"
+description = "N operator workers, each owning a task through verified PR delivery"
 requires-python = ">=3.10"
 dependencies = ["PyYAML>=6"]
 
