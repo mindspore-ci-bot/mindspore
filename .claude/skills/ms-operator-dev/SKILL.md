@@ -40,7 +40,9 @@ description: "开发、修复或验证已有 PR 中的 MindSpore Ascend PyNative
 - 修改手写源码和生成输入，不直接修补生成产物；保持只读上游源码和原始测试。MS 自有用例的契约调整须有目标依据，不改测试掩盖实现缺陷。
 - 在独立分支/worktree 工作，核对精确源码、实际构建和加载产物；保留有效缓存及证据，源码/资产变化只重做受影响阶段。不覆盖无关改动。
 - 固定验收范围、同输入基线和比较标准。原始失败、skip、缺资产、适配阻塞和未验证项单列，不计通过；异常一致不计数值通过。前向、一阶、高阶、芯片和执行模式分别记录，不能互相代替。存量能力按影响面回归。
-- 普通 `torch`/ATen 和 `torch_npu` 算子先核对 MindsporeOpTest 中的 YAML/JSON；缺 JSON 时复用已有 YAML，没有 YAML/JSON 时按该仓 README 手写单算子 YAML，再以 `shape` 模式生成 JSON，用 `run.py` 执行完整生成范围的双端对拍。详细步骤、资产前提和阻塞处理见 [ATK 缺例补齐](references/acceptance.md#atk-单算子资产缺失时补齐)；不能因未登记就省略此项，也不替代已有 PTA 或其他必验范围。
+- 普通 `torch`/ATen 和 `torch_npu` 算子先核对 MindsporeOpTest 中的 YAML/JSON；缺 JSON 时复用已有 YAML，没有 YAML/JSON 时按该仓 README 在 `configs/addon/<算子名>.yaml` 手写配置，算子名沿用已有格式并将 `.` 替换为 `_`，再以 `shape` 模式生成 JSON，用 `run.py` 执行完整生成范围的双端对拍。详细步骤、资产前提和阻塞处理见 [ATK 缺例补齐](references/acceptance.md#atk-单算子资产缺失时补齐)；不能因未登记就省略此项，也不替代已有 PTA 或其他必验范围。
+- 测试仓库的框架自身问题可以直接在对应测试仓修复，随该算子的测试 PR 交付，不因涉及共享测试代码而停工，也不在算子实现或用例中规避。保留原始失败、修复依据及受影响范围回归，不能删样本、放宽阈值或掩盖产品缺陷；详见 [测试框架修复边界](references/test-repositories.md#测试框架自身问题的修复)。
+- 两个对拍测试仓有修改时，分别基于各自仓库创建或更新独立测试 PR；链接和已验测试 SHA 放在 MS 算子 PR 正文末尾。流程和正文生成材料见 [两个测试仓 PR 交付](references/test-repositories.md#两个测试仓的变更以-pr-交付)，不只把链接留在 Issue，不为未修改的仓创建空 PR。
 - 存量 KBK 修改前成功、修改后失败时先尽可能修复；确认是图模式公共机制限制且本轮难修复，可按 [KBK 回归例外](references/acceptance.md#执行模式与-kbk图模式回归) 保留证据并在 PR 披露后继续创建流程。PyNative 必需验收必须通过，KBK 延期失败不计通过；普通缺陷、未归因或未运行不能使用该例外。
 - 新增 MindSpore Ascend Python ST 用例统一使用 `plat_marks=['platform_ascend910b']`，按当前 A2 门禁收集；A5 实测及芯片专属场景按 [验收规则](references/acceptance.md#新增用例的平台标记) 单独记录，不从标签推断支持范围。
 - 不新增或要求构建 C++ UT 可执行文件；以本轮上游对拍、公开 API 与正常 MS Python UT/ST 验收。不同来源与单位的测试数字分别报告，不能用退出码零代替有效比较。

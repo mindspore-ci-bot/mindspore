@@ -35,7 +35,7 @@ implementation-plan.json、test-plan.json、build-evidence.json、work-progress.
 
 agent 负责实现判断、根因、支持范围、接口/文档及业务测试；宿主负责路径展开、摘要、运行来源、测试数字和发布回执。新证据可写 `{path: 实际文件, capture: true}`，由宿主 `python -m opdev.task_material capture --directory TASK_DIR` 一次性补 SHA；已有摘要不自动刷新，源文件变化必须重新审查证据。
 
-只有实现或正常 MS 回归错误返回 develop。公共测试运行器用 test_framework/test_adapter，验收器用 acceptance_validator，资产用 test_assets，环境与来源用 environment/runtime_origin，文案用 review_material；共同缺陷交主 agent 单独修复，不在各算子复制方案。triage 不修改运行器；review 只整理解释和发布材料。审核一次汇总所有问题，不逐项多次退回。
+只有实现或正常 MS 回归错误返回 develop。公共测试运行器用 test_framework/test_adapter，验收器用 acceptance_validator，资产用 test_assets，环境与来源用 environment/runtime_origin，文案用 review_material；共同缺陷由主 agent 协调共享修改，算子会话可直接在对应测试仓修复框架自身问题并随测试 PR 交付，无需另请授权；不在各算子复制规避方案。宿主更新实际执行输入和冻结资产后定向恢复原任务。triage 不修改运行器；review 只整理解释和发布材料。审核一次汇总所有问题，不逐项多次退回。
 
 审计附件放 task/audit 或宿主 review-materials；不能从该目录运行测试代码。新任务可使用 execution-inputs.json（schema=1，files 为任务目录内相对文件清单），宿主会拒绝清单外的执行脚本。所有嵌套执行依赖仍需登记在测试 inputs。材料变化不重跑无关计算；输入/执行环境/计算代码变化按检查点保守失效。无新证据、无输入变化时不重复执行已失败的同一测试。
 

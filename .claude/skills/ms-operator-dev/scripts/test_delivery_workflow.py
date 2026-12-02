@@ -91,6 +91,68 @@ class DeliveryWorkflow(unittest.TestCase):
             workflow.render(self.args)
         self.assertEqual(body.read_bytes(), before)
 
+    def test_both_test_pr_links_follow_the_complete_template(self):
+        """Both repositories remain separate PRs at the end of the operator body."""
+        source = self.prepared()
+        original = (self.directory / 'pr.md').read_text(encoding='utf-8')
+        materials = json.loads(source.read_text(encoding='utf-8'))
+        references = {
+            'pta': {'url': 'https://gitcode.com/fixture/pta/pull/12', 'commit': 'a' * 40},
+            'atk': {'url': 'https://gitcode.com/fixture/atk/merge_requests/34', 'commit': 'b' * 40},
+        }
+        materials['delivery']['test_prs'] = references
+        tool.save(source, materials)
+        workflow.render(self.args)
+        body = (self.directory / 'pr.md').read_text(encoding='utf-8')
+        self.assertTrue(body.startswith(original))
+        footer = body[len(original):]
+        for item in references.values():
+            self.assertIn(item['url'], footer)
+            self.assertIn(item['commit'], footer)
+        tool.validate_pr_body(self.task, body)
+        workflow.validate_generated(self.path, json.loads(self.path.read_text(encoding='utf-8')))
+
+    def test_invalid_test_pr_reference_does_not_replace_the_body(self):
+        """Missing real PR identity or a full verified SHA cannot become a footer."""
+        source = self.prepared()
+        original = (self.directory / 'pr.md').read_bytes()
+        materials = json.loads(source.read_text(encoding='utf-8'))
+        invalid = [
+            {'pta': {'url': 'https://gitcode.com/fixture/pta', 'commit': 'a' * 40}},
+            {'atk': {'url': 'https://gitcode.com/fixture/atk/pull/1', 'commit': 'abc123'}},
+            {'pta': {'url': 'https://gitcode.com/fixture/pta/pull/1?access_token=secret',
+                     'commit': 'a' * 40}},
+            {'other': {'url': 'https://gitcode.com/fixture/pta/pull/1', 'commit': 'a' * 40}},
+            {'pta': None},
+            [],
+        ]
+        for references in invalid:
+            with self.subTest(references=references):
+                materials['delivery']['test_prs'] = references
+                tool.save(source, materials)
+                with self.assertRaisesRegex(ValueError, 'test PR|test_prs'):
+                    workflow.render(self.args)
+                self.assertEqual((self.directory / 'pr.md').read_bytes(), original)
+
+    def test_changed_test_pr_metadata_requires_rerender_without_new_tests(self):
+        """Reference updates invalidate the body binding and reuse existing evidence."""
+        source = self.prepared()
+        materials = json.loads(source.read_text(encoding='utf-8'))
+        materials['delivery']['test_prs'] = {
+            'pta': {'url': 'https://gitcode.com/fixture/pta/pull/12', 'commit': 'a' * 40}}
+        tool.save(source, materials)
+        workflow.render(self.args)
+        materials['delivery']['test_prs']['pta']['url'] = 'https://gitcode.com/fixture/pta/pull/13'
+        tool.save(source, materials)
+        task = json.loads(self.path.read_text(encoding='utf-8'))
+        with self.assertRaisesRegex(ValueError, 'input changed'):
+            workflow.validate_generated(self.path, task)
+        workflow.render(self.args)
+        workflow.validate_generated(self.path, task)
+        body = (self.directory / 'pr.md').read_text(encoding='utf-8')
+        self.assertIn('https://gitcode.com/fixture/pta/pull/13', body)
+        self.assertNotIn('https://gitcode.com/fixture/pta/pull/12', body)
+
     def test_preview_never_replaces_body_or_receipt(self):
         """Verify preview never replaces body or receipt."""
         self.prepared()

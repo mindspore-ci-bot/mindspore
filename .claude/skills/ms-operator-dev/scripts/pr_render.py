@@ -70,6 +70,29 @@ def _cell(value):
     return _text(value).replace('|', '\\|').replace('\n', '；')
 
 
+def test_pr_footer(semantic):
+    """Render verified test-repository references after the repository template."""
+    references = semantic.get('test_prs', {})
+    if not isinstance(references, dict) or set(references) - {'pta', 'atk'}:
+        raise ValueError('delivery.test_prs must map pta/atk to test PR references')
+    lines = []
+    for kind, label in (('pta', 'PTA / ms-pta-parity'), ('atk', 'ATK / MindsporeOpTest')):
+        if kind not in references:
+            continue
+        item = references[kind]
+        if not isinstance(item, dict):
+            raise ValueError('invalid test PR reference: ' + kind)
+        url, commit = item.get('url'), item.get('commit')
+        if not isinstance(url, str) or not re.fullmatch(
+                r'https://[A-Za-z0-9.-]+(?::\d+)?/[A-Za-z0-9_./-]+/'
+                r'(?:pull|pulls|merge_requests)/[1-9]\d*', url):
+            raise ValueError('test PR requires an HTTPS pull request URL: ' + kind)
+        if not isinstance(commit, str) or not re.fullmatch(r'[0-9a-fA-F]{40}', commit):
+            raise ValueError('test PR requires the verified full test commit: ' + kind)
+        lines.append('- ' + label + '：[测试 PR](' + url + ')；已验测试提交：`' + commit + '`。')
+    return '\n### 对拍测试仓 PR\n\n' + '\n'.join(lines) + '\n' if lines else ''
+
+
 def render(root, skill=None, context=None, *, output=None, plan_override=None, plan_path=None, replace_sha256=None):
     """Generate the fixed PR body from canonical materials and bound original reports."""
     root = Path(root)
@@ -82,6 +105,7 @@ def render(root, skill=None, context=None, *, output=None, plan_override=None, p
     for field in ('functional_differences', 'remaining_differences'):
         if not isinstance(semantic.get(field), str) or not semantic[field].strip():
             raise ValueError('missing semantic delivery decision: ' + field)
+    footer = test_pr_footer(semantic)
     material_v2 = task.get('workflow_contract', {}).get('material_schema') == 2
     implementation = plan.get('root_cause', {}).get('conclusion') if material_v2 else (
         semantic.get('implementation') or plan.get('root_cause', {}).get('conclusion'))
@@ -212,6 +236,7 @@ def render(root, skill=None, context=None, *, output=None, plan_override=None, p
             checklist = re.sub(r'^- \[ \]( \*\*' + label + r'\*\*)', r'- [x]\1', checklist, flags=re.M)
     sections.append(checklist)
     body = '\n\n----\n\n'.join(header + '\n\n' + value for header, value in zip(headers, sections)) + '\n'
+    body += footer
     destination = Path(output) if output is not None else root / task['delivery']['pr_body']
     receipt_path = root / 'rendered-pr.json'
     if output is None and destination.exists():
