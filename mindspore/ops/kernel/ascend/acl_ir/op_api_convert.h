@@ -34,6 +34,7 @@
 #include "kernel/ascend/acl_ir/acl_convert.h"
 #include "device_address/device_address.h"
 #include "kernel/ascend/acl_ir/acl_helper.h"
+#include "kernel/ascend/acl_ir/op_api_arg_info.h"
 
 namespace mindspore::device::ascend {
 // Api data struct.
@@ -537,6 +538,11 @@ T ConvertType(T value) {
   return value;
 }
 
+template <typename T>
+T ConvertType(const AclnnArgWithHiddenInput<T> &arg) {
+  return ConvertType(arg.value);
+}
+
 template <typename... Ts>
 constexpr auto ConvertTypes(const Ts &...args) {
   return std::make_tuple(ConvertType(args)...);
@@ -605,6 +611,11 @@ inline std::vector<void *> GetAddr(const std::pair<std::vector<int64_t>, bool> &
     return {nullptr};
   }
   return {};
+}
+
+template <typename T>
+inline std::vector<void *> GetAddr(const AclnnArgWithHiddenInput<T> &) {
+  return {nullptr};
 }
 
 template <typename T>

@@ -148,6 +148,13 @@ BACKEND_EXPORT inline void GatherInfo(TypeId type_id) { MemcpyToBuf(&type_id, si
 
 BACKEND_EXPORT void GatherInfo();
 
+template <typename T>
+void GatherInfo(const AclnnArgWithHiddenInput<T> &arg) {
+  constexpr bool hidden_input = true;
+  MemcpyToBuf(&hidden_input, sizeof(hidden_input));
+  GatherInfo(arg.value);
+}
+
 template <typename T, typename... Args>
 void GatherInfo(const T &arg, const Args &...args) {
   if (runtime::RuntimeConf::GetInstance()->IsEnableResLimit()) {
