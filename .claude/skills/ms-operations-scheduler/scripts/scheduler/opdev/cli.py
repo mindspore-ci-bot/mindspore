@@ -764,6 +764,8 @@ def main(argv=None):
                     db.execute('UPDATE tasks SET paused=1 WHERE id=?', (args.task,))
                     print('Paused future stages; the current attempt may finish.')
                 elif args.command == 'resume':
+                    if db.execute("SELECT 1 FROM attempts WHERE task_id=? AND state='running'", (args.task,)).fetchone():
+                        raise ValueError('task still has an active or quarantined worker; wait for a safe boundary')
                     if task['status']=='done':raise ValueError('completed task; use revise for a new revision')
                     admission = state / 'tasks' / args.task / 'admission-result.json'
                     if (json.loads(task['spec']).get('task_kind') != 'thirdparty'
@@ -773,6 +775,8 @@ def main(argv=None):
                     db.execute("UPDATE tasks SET paused=0,status=CASE WHEN status='blocked' THEN 'queued' ELSE status END WHERE id=?", (args.task,))
                     print('Resumed; resource locks and revision checks still apply.')
                 elif args.command == 'revise':
+                    if db.execute("SELECT 1 FROM attempts WHERE task_id=? AND state='running'", (args.task,)).fetchone():
+                        raise ValueError('task still has an active or quarantined worker; wait for a safe boundary')
                     if task['status']=='running':raise ValueError('pause and let the active attempt finish first')
                     admission = state / 'tasks' / args.task / 'admission-result.json'
                     third = json.loads(task['spec']).get('task_kind') == 'thirdparty'

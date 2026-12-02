@@ -65,7 +65,8 @@ def boot_id():
 
 
 def alive(row):
-    return row.get('boot_id') == boot_id() and row.get('pid') and proc_identity(row['pid']) == row.get('proc_start')
+    return bool(row.get('proc_start') and row.get('boot_id') == boot_id() and row.get('pid')
+                and proc_identity(row['pid']) == row['proc_start'])
 
 
 def group_alive(pgid):

@@ -41,8 +41,10 @@ def npu_free_memory(cache_seconds=10):
     returns an empty map so dynamic scheduling does not guess a device.
     """
     now = time.time()
-    if now - _NPU_CACHE['time'] <= cache_seconds and _NPU_CACHE['value']:
+    if now - _NPU_CACHE['time'] <= cache_seconds:
         return _NPU_CACHE['value']
+    # Throttle unsuccessful probes too, including before the first success.
+    _NPU_CACHE['time'] = now
     try:
         completed = subprocess.run(['npu-smi', 'info'], capture_output=True, text=True,
                                    timeout=8, check=False)
@@ -119,24 +121,80 @@ class Scheduler:
 
     def recover(self):
         for attempt in rows(self.db, "SELECT * FROM attempts WHERE state='running'"):
-            folder = self.state / 'attempts' / attempt['id']
-            completion = folder / 'completion.json'
-            identity_file = folder / 'worker.json'
-            identity = json.loads(identity_file.read_text()) if identity_file.exists() else {}
-            child = self.children.get(attempt['id'])
-            if child:
-                child.poll()  # reap completed children before checking /proc
-            if identity and alive(identity):
-                continue
-            if identity and identity.get('boot_id') == boot_id() and group_alive(identity['pid']):
-                continue  # Old compiler/device process still owns the reservation even if worker died.
+            try:
+                self.recover_attempt(attempt)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                # Keep the resource claim until a later tick proves the process
+                # group is gone. Bad task material must not stop other tasks.
+                self.quarantine(attempt, {'status': 'blocked', 'failure_kind': 'environment',
+                    'summary': 'Cannot read task/attempt material: ' + str(exc)})
+
+    def quarantine(self, attempt, result):
+        previous = json.loads(attempt.get('result') or '{}')
+        if previous.get('resources_quarantined'):
+            return
+        detail = {'status': 'blocked', 'failure_kind': 'environment',
+                  'summary': 'Resource reservation retained; inspect worker/process group: ' + result.get('summary', ''),
+                  'attempt': attempt['id'], 'failed_stage': attempt['stage'],
+                  'resources_quarantined': True, 'stage_result': result}
+        detail['resolution'] = blocking_resolution({'stage': attempt['stage']}, detail)
+        with self.db:
+            # The attempt remains running as a resource claim, not an execution
+            # verdict. All existing recovery/upgrade guards keep applying.
+            self.db.execute('UPDATE attempts SET result=? WHERE id=?',
+                            (json.dumps(detail), attempt['id']))
+            self.db.execute("UPDATE tasks SET status='blocked',last_error=?,updated=? "
+                            "WHERE id=? AND stage=? AND revision=?",
+                            (json.dumps(detail), time.time(), attempt['task_id'], attempt['stage'], attempt['revision']))
+            event(self.db, attempt['task_id'], 'resources_quarantined', detail)
+
+    def recover_attempt(self, attempt):
+        folder = self.state / 'attempts' / attempt['id']
+        completion = folder / 'completion.json'
+        # PID identity is saved by the dispatcher, before worker.py can import
+        # or write its own identity. It also survives daemon restart.
+        identity = {k: attempt.get(k) for k in ('pid', 'proc_start', 'boot_id')}
+        identity_file = folder / 'worker.json'
+        if identity_file.exists():
+            identity = json.loads(identity_file.read_text())
+        child = self.children.get(attempt['id'])
+        worker_alive = bool(child and child.poll() is None) or bool(identity.get('pid') and alive(identity))
+        if worker_alive:
+            request_path = folder / 'request.json'
+            request = json.loads(request_path.read_text()) if request_path.exists() else {}
+            deadline = request.get('deadline')
+            # Allow bounded session/process cleanup after the worker's alarm.
+            # A stuck syscall must still be visible without releasing its locks.
+            if deadline is not None and time.time() > deadline + 45:
+                self.quarantine(attempt, {'status': 'failed', 'exit_code': 124,
+                    'summary': 'Worker exceeded its total deadline and cleanup grace'})
+            return
+        group_exists = (identity.get('pid') and identity.get('boot_id') == boot_id()
+                        and group_alive(identity['pid']))
+        recorded = json.loads(attempt.get('result') or '{}')
+        if group_exists:
             if completion.exists():
-                result = json.loads(completion.read_text())
-                self.complete(attempt, result)
+                self.quarantine(attempt, json.loads(completion.read_text()))
             elif time.time() - attempt['started'] > self.config.get('startup_grace', 15):
-                # Never assume a stale PID means its descendants stopped. Locks remain checked on retry.
-                self.complete(attempt, {'status': 'blocked', 'failure_kind': 'environment',
-                    'summary': 'Worker interrupted without completion. Inspect log/processes, then resume explicitly.'})
+                self.quarantine(attempt, {'status': 'blocked', 'summary': 'Worker exited with surviving descendants'})
+            return
+        if recorded.get('resources_quarantined'):
+            recorded['resources_quarantined'] = False
+            self.complete(attempt, recorded)
+        elif completion.exists():
+            self.complete(attempt, json.loads(completion.read_text()))
+        elif time.time() - attempt['started'] > self.config.get('startup_grace', 15):
+            self.complete(attempt, {'status': 'blocked', 'failure_kind': 'environment',
+                'summary': 'Worker interrupted without completion. Inspect log/processes, then resume explicitly.'})
+
+    def block_material(self, task, exc):
+        detail = {'status': 'blocked', 'failure_kind': 'environment', 'failed_stage': task['stage'],
+                  'phase': 'task_material', 'summary': 'Repair task material before recovery: ' + str(exc)}
+        detail['resolution'] = blocking_resolution(task, detail)
+        with self.db:
+            self.db.execute("UPDATE tasks SET status='blocked',last_error=?,updated=? WHERE id=? AND status='queued'",
+                            (json.dumps(detail), time.time(), task['id']))
+            event(self.db, task['id'], 'task_material_error', detail)
 
     def automatic_retry(self, task, stage, detail, attempt):
         """Requeue only failures the host caused and can resolve without changing evidence.
@@ -337,7 +395,7 @@ class Scheduler:
                     from opdev.review import prepare_packet
                     try:
                         packet = prepare_packet(self.config, self.db, task['id'])
-                    except (ValueError, OSError) as exc:
+                    except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                         # A broken evidence packet must not stop unrelated operators.
                         # Keep the review gate and slot; explicit refresh is required.
                         packet = {'error': str(exc), 'action': 'repair evidence and refresh final review'}
@@ -374,6 +432,7 @@ class Scheduler:
             candidates.sort(key=lambda t: (not bool((self.ownership.binding(t['id']) or {}).get('lease_slot')),
                                            -t['priority'], {'deliver': 0, 'review': 1}.get(t['stage'], 2), t['updated']))
         launched = 0
+        device_choices = {}
         for task in candidates:
             stage = task['stage']
             if counts[stage] >= self.config['limits'].get(stage, 0):
@@ -392,9 +451,19 @@ class Scheduler:
             needs_device = self.config['stages'][stage].get('requires_device', stage in ('admit', 'test'))
             if self.config.get('workflow_v2') and stage in ('analyze', 'develop', 'review', 'triage'):
                 needs_device = False  # Device work is a host job, not an entire model turn.
-            devices = eligible_devices(self.config, spec['chip']) if needs_device else [None]
-            slots = (self.ownership.slots(task) if self.ownership else
-                     self.config['build_slots'] if stage == 'build' and self.config.get('build_mode') == 'slots' else [None])
+            if needs_device and spec['chip'] not in device_choices:
+                device_choices[spec['chip']] = eligible_devices(self.config, spec['chip'])
+            devices = device_choices[spec['chip']] if needs_device else [None]
+            try:
+                # Validate inputs before taking locks. In particular, a broken
+                # test plan cannot leak descriptors or abort the dispatch loop.
+                test_attempt = (lifecycle.latest_valid(self.db, self.config, task, 'test')
+                                if self.config.get('workflow_v2') else None)
+                slots = (self.ownership.slots(task) if self.ownership else
+                         self.config['build_slots'] if stage == 'build' and self.config.get('build_mode') == 'slots' else [None])
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                self.block_material(task, exc)
+                continue
             acquired, device, build_slot, names = None, None, None, None
             for candidate_slot in slots:
                 for candidate_device in devices:
@@ -420,11 +489,12 @@ class Scheduler:
             directory = self.state / 'attempts' / attempt_id
             directory.mkdir(parents=True)
             request = {'id': attempt_id, 'directory': str(directory), 'config': self.config, 'task': task,
-                       'spec': spec, 'device': device, 'build_slot': build_slot, 'lock_fds': acquired}
+                       'spec': spec, 'device': device, 'build_slot': build_slot, 'lock_fds': acquired,
+                       'deadline': time.time() + self.config['stages'][stage].get('timeout', 1800)}
             previous_test = self.db.execute("SELECT id FROM attempts WHERE task_id=? AND revision=? AND stage='test' AND state='passed' ORDER BY started DESC LIMIT 1",
                                             (task['id'], task['revision'])).fetchone()
             if self.config.get('workflow_v2'):
-                request['test_attempt'] = lifecycle.latest_valid(self.db, self.config, task, 'test')
+                request['test_attempt'] = test_attempt
             else:
                 request['test_attempt'] = previous_test['id'] if previous_test else None
             if self.ownership:
@@ -453,6 +523,9 @@ class Scheduler:
                         env=env, cwd=directory, stdout=log, stderr=subprocess.STDOUT,
                         start_new_session=True, pass_fds=tuple(acquired))
                 self.children[attempt_id] = process
+                with self.db:
+                    self.db.execute('UPDATE attempts SET pid=?,proc_start=?,boot_id=? WHERE id=?',
+                                    (process.pid, proc_identity(process.pid), boot_id(), attempt_id))
             except OSError as exc:
                 self.complete({'id': attempt_id, 'task_id': task['id'], 'revision': task['revision'], 'stage': stage},
                               {'status': 'failed', 'summary': str(exc), 'failure_kind': 'environment'})

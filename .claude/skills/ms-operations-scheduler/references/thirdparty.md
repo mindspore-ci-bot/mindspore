@@ -99,3 +99,37 @@ agent lane, and waits for primary integration. It does not mean remotely
 delivered. The primary keeps one commit per operator, resolves shared registration
 conflicts, validates the integrated artifact and updates the authorized existing
 PR. The scheduler never creates an Issue/PR or pushes in these modes.
+
+After primary integration and validation, explicitly acknowledge completion:
+
+```bash
+opdev --state /absolute/state confirm-release TASK \
+  --report /absolute/integration-confirmation.json --reason '集成及验证完成'
+```
+
+The JSON report binds the original task and immutable local-ready receipt:
+
+```json
+{
+  "schema": 1,
+  "task": "TASK",
+  "revision": 1,
+  "commit": "<original operator full commit SHA>",
+  "local_ready_sha256": "<SHA256 of TASK/local-ready.json>",
+  "integration": {
+    "repo": "/absolute/integration-repository",
+    "commit": "<verified integration full commit SHA>",
+    "pr_url": "<authorized existing PR, required when local-ready records one>"
+  },
+  "evidence": [
+    {"path": "/absolute/integration-test-report.json", "sha256": "<actual SHA256>"}
+  ]
+}
+```
+
+This is a primary acknowledgement, not a publication command or remote PR check.
+The primary verifies integration and its build/test evidence; the host checks the
+exact task version, source HEAD, local-ready hash, current passed test/review/deliver
+receipts, existence of the integration commit and evidence hashes. Operator workers
+cannot acknowledge their own release. On success the task becomes `done`, enabling
+its `depends_on` consumers. Old or changed reports leave it `awaiting_release`.

@@ -473,8 +473,26 @@ def main():
     directory = request_path.parent
     save(directory / 'worker.json', {'pid': os.getpid(), 'proc_start': proc_identity(os.getpid()),
                                      'boot_id': boot_id()})
+    class StageDeadline(BaseException):
+        # Operation-level error handlers must not swallow the total deadline.
+        pass
+    def deadline_expired(*unused):
+        # Only a dispatcher-created session may signal its entire group.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        if os.getpgrp() == os.getpid():
+            os.killpg(os.getpgrp(), signal.SIGTERM)
+        raise StageDeadline('stage exceeded total deadline, including preparation and finalization')
+    stage = request['task']['stage']
+    timeout = request['config']['stages'][stage].get('timeout', 1800)
+    remaining = max(.001, request.get('deadline', time.time() + timeout) - time.time())
+    old_alarm = signal.signal(signal.SIGALRM, deadline_expired)
+    signal.setitimer(signal.ITIMER_REAL, remaining)
     try:
         result = execute(request)
+    except StageDeadline as exc:
+        result = {'status': 'failed', 'failure_kind': 'agent_timeout' if stage in
+                  ('analyze', 'develop', 'review', 'triage') else 'environment',
+                  'phase': 'deadline', 'exit_code': 124, 'summary': str(exc)}
     except Exception as exc:
         from opdev.thirdparty import ThirdpartyError
         if isinstance(exc, ThirdpartyError):
@@ -482,6 +500,14 @@ def main():
         else:
             result = {'status': 'failed', 'failure_kind': boundary(request['task']['stage'], str(exc)), 'summary': str(exc),
                       'traceback': traceback.format_exc()}
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old_alarm)
+    if result.get('phase') == 'deadline' and stage in ('analyze', 'develop', 'review', 'triage'):
+        from opdev.thirdparty_worker import stop_timed_out_session
+        result['session_cleanup'] = stop_timed_out_session(request)
+        if not result['session_cleanup']['verified_idle']:
+            result['summary'] += '; remote session stop is UNVERIFIED: confirm it is idle before recovery'
     if request['config'].get('workflow_v2') and 'input_identity' not in result:
         try:
             lifecycle.attest(request['config'],request['task'],result)

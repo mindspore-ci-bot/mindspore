@@ -9,7 +9,7 @@ from opdev.ownership import event
 from opdev.store import connect
 from opdev.util import digest, git, lock, resource_path, save
 
-COMMANDS = {'recover', 'design-review', 'takeover', 'return-takeover', 'progress', 'configure-workflow-v2', 'approve-commit-policy', 'queue-probe'}
+COMMANDS = {'recover', 'design-review', 'takeover', 'return-takeover', 'progress', 'configure-workflow-v2', 'approve-commit-policy', 'queue-probe', 'confirm-release'}
 
 
 def arguments(commands):
@@ -28,6 +28,8 @@ def arguments(commands):
     p = commands.add_parser('queue-probe');p.add_argument('task');p.add_argument('--plan',required=True);p.add_argument('--reason',required=True)
     commands.add_parser('progress')
     p = commands.add_parser('configure-workflow-v2'); p.add_argument('--reason', required=True)
+    p = commands.add_parser('confirm-release'); p.add_argument('task')
+    p.add_argument('--report', required=True); p.add_argument('--reason', required=True)
 
 
 def handle(args, config):
@@ -69,6 +71,9 @@ def handle(args, config):
         if fd is None or db.execute("SELECT 1 FROM attempts WHERE task_id=? AND state='running'", (args.task,)).fetchone():
             raise ValueError('task still has an active worker; wait for a safe boundary')
         root = lifecycle.root_for(config, task)
+        if args.command == 'confirm-release':
+            from opdev.thirdparty import confirm_release
+            return confirm_release(config, db, task, args.report, args.reason)
         if args.command == 'queue-probe':
             stopped = task['status'] in ('blocked', 'awaiting_design') or (task['status'] == 'queued' and task['paused'])
             if not stopped or task['stage'] not in ('analyze','develop','triage','review','design_review'):
@@ -192,8 +197,8 @@ def progress(config, db):
         if attempt:
             log = Path(attempt['log'])
             item['attempt'] = attempt['id']
-            item['seconds_since_log_update'] = max(0,time.time()-log.stat().st_mtime) if log.exists() else None
-            item['attention'] = 'inspect progress; quiet log alone is not proof of a hang' if item['seconds_since_log_update'] is not None and item['seconds_since_log_update'] > 600 else None
+            item['seconds_since_log_update'] = max(0,time.time()-(log.stat().st_mtime if log.exists() else attempt['started']))
+            item['attention'] = 'inspect progress; quiet or missing log alone is not proof of a hang' if item['seconds_since_log_update'] > 600 else None
         spec=json.loads(task['spec'])
         item['waiting_dependencies']=[d for d in spec.get('depends_on',[]) if not db.execute("SELECT 1 FROM tasks WHERE id=? AND status='done'",(d,)).fetchone()]
         try:
@@ -203,7 +208,7 @@ def progress(config, db):
         from opdev.owned_cli import status_fields
         try:
             status_fields(config,db,item)
-        except (OSError,ValueError,KeyError) as exc:
+        except (OSError,ValueError,KeyError,TypeError,AttributeError) as exc:
             item['display_warning']=str(exc)
         if task['status']=='awaiting_design': item['waiting_for']='primary implementation review'
         if task['status']=='awaiting_review': item['waiting_for']='primary final review'

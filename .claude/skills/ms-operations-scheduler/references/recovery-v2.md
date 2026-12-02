@@ -120,6 +120,28 @@ progress 返回状态、会话/槽位、等待原因、最近日志时间、依�
 
 持续服务使用 start。start --until-idle 在没有可推进任务时退出，包括等待审核；审核放行后需重新启动，不能因此误认为任务自然结束。每次交付/阻塞的 skill 复盘依旧告知用户，不自动修改 skill。
 
+## 调度故障隔离与阶段截止时间
+
+单任务材料解析失败只阻塞该任务，保留错误和原始材料，其他任务继续调度。
+修复材料后从原阶段恢复。损坏的 task.json 也会记录到反馈的 material_error，
+不会回滚已经登记的失败或中断整个调度服务。
+
+阶段 timeout 覆盖 worker 的准备、命令和收尾，包括 Git 管理锁、worktree、
+子模块和冻结操作。超时记录 phase=deadline；需要时核实模型服务端会话已停止。
+尚未创建 command.log 的任务按 attempt 启动时间计算静默时长，同样产生关注事件。
+设备探测在同一轮按芯片复用快照，失败也受 cache_seconds 限流。
+
+worker 退出后若其进程组仍存活，任务显示 blocked，last_error.resources_quarantined=true，
+原始阶段回执保留在 completion.json 和 stage_result。对应 attempt 继续保持 running，
+仅表示资源仍被隔离；设备、执行位和构建槽保留，不能 resume、revise、recover 或升级引擎。
+先检查并处理精确进程组；调度器确认进程组消失后结束该资源占用，主 Agent 再从原阶段恢复。
+不要直接改 SQLite、删除锁文件或仅凭超时释放设备。
+新 attempt 的截止时间还由调度器监督；超过截止时间及 45 秒清理宽限后仍存活的
+worker 同样显示隔离阻塞，避免不可中断的调用让超时长期不可见。
+
+启动阶段优先检查 dispatcher 保存的 PID/启动时间及实际子进程，身份文件尚未写出
+不等于 worker 已死。该身份记录同时用于调度器重启后的恢复。
+
 ## 本轮任务效率修正
 
 固定会话、设备租约、独占编译槽与最终主审保持原规则。新增 test_framework/test_adapter 与 acceptance_validator 分类，用于集中修复共享测试问题；不自动修改公共框架、不自动重试未处理的错误。scoped triage 若执行输入与上一次失败一致，不自动再次跑原测试。

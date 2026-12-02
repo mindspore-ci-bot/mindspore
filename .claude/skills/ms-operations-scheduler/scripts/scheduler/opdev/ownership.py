@@ -94,7 +94,9 @@ class Ownership:
 
     def restore(self):
         for row in rows(self.db, 'SELECT o.*,t.status FROM task_owners o JOIN tasks t ON t.id=o.task_id WHERE lease_slot IS NOT NULL'):
-            if row['status'] in ('done', 'blocked', 'awaiting_release'):
+            active = self.db.execute("SELECT 1 FROM attempts WHERE task_id=? AND state='running'",
+                                     (row['task_id'],)).fetchone()
+            if row['status'] in ('done', 'blocked', 'awaiting_release') and not active:
                 self.release(row['task_id'])
             else:
                 self.acquire_slot(row['task_id'], row['lease_slot'])
@@ -111,9 +113,17 @@ def feedback(state, task, result):
     """Proposals are an outbox for the primary Agent, never automatic skill edits."""
     root = Path(state) / 'tasks' / task['id']
     record = root / 'task.json'
-    quality = json.loads(record.read_text()).get('quality', {}) if record.exists() else {}
+    error = None
+    try:
+        quality = json.loads(record.read_text()).get('quality', {}) if record.exists() else {}
+        if not isinstance(quality, dict):
+            raise ValueError('task quality must be an object')
+    except (OSError, ValueError, AttributeError) as exc:
+        quality, error = {}, str(exc)
     note = {'task': task['id'], 'revision': task['revision'], 'commit': task['commit_sha'],
             'outcome': result, 'retrospective': quality.get('retrospective', {}),
             'status': 'pending_primary_report', 'skill_changes_applied': False}
+    if error:
+        note['material_error'] = error
     save(root / 'feedback.json', note)
     return note

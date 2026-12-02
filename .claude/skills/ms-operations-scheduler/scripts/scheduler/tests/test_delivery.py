@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import sys
 import unittest
 
 from opdev import delivery, facts
@@ -98,22 +99,53 @@ class Delivery(unittest.TestCase):
         save(summary, {'effective_checks': 1, 'count_unit': 'passed_methods', 'verdict': 'passed'})
         facts.publish(self.root, {'id': 'op', 'commit_sha': git(repo, 'rev-parse', 'HEAD'), 'artifact': 'frozen'},
                       [facts.category(json.loads(summary.read_text()), 'pta', summary)])
+        if (SKILL / 'scripts/pr_description.py').is_file():
+            # New companion versions require structured materials and original
+            # per-case reports. Keep this fixture valid for both supported APIs.
+            sys.path.insert(0, str(SKILL / 'scripts'))
+            import pr_description
+            task['delivery']['issue'] = '123'
+            task['tests'] = {kind: {'required': kind == 'native'} for kind in ('pta','atk','native','api')}
+            task['tests']['native']['result_report'] = ref
+            task['quality'].update(acceptance={'native_junit': ref}, chip_coverage={'validation_chips':['A2']})
+            description = {'schema':1, 'route':'native', 'purpose':'新增 fixture 计算接口。',
+                'api':{'MindSpore 接口':['mindspore.mint.fixture(input)'],
+                       '上游接口':['torch.fixture(input)'], '上游依据':'PyTorch 2.8.0 / torch_npu 2.8.0',
+                       '返回值':'返回计算结果', '原地行为':'不修改输入'},
+                'implementation':{key:'fixture native path' for key in pr_description.IMPLEMENTATION['native']},
+                'differences':[], 'documentation':{key:'不涉及' for key in pr_description.DOCS},
+                'environment':{key:'1.0.0' for key in pr_description.ENVIRONMENT['native']},
+                'results':[], 'checklist':{'接口':False}}
+            for chip in ('A2','A5'):
+                for suite in pr_description.SUITES['native']:
+                    row={'chip':chip,'suite':suite,'state':'未验证','reason':'fixture 不执行此范围'}
+                    if chip == 'A2' and suite == 'MS 原生回归':
+                        row={'chip':chip,'suite':suite,'state':'已执行','reports':[{**ref,'format':'junit'}]}
+                    description['results'].append(row)
+            plan['delivery']['description'] = description
+            save(self.root / 'task.json', task)
+            save(self.root / 'implementation-plan.json', plan)
         return task
 
     @unittest.skipUnless((SKILL / 'scripts/paired_results.py').is_file(), 'operator skill is required')
     def test_renderer_uses_template_and_refuses_silent_manual_overwrite(self):
         task = self.fixture()
         body = delivery.render(self.root, SKILL, {'chip': 'A2', 'artifact': 'frozen'})
-        self.assertIn('### 1. 算子定义与接口', body)
-        self.assertIn('1（passed_methods）', body)
-        self.assertIn('| A5 | 未分配 | 未验证 |', body)
+        if (SKILL / 'scripts/pr_description.py').is_file():
+            self.assertIn('| A2 | MS 原生回归 | 1 | 1 | 0 | 0 | 1/1（100.00%） |', body)
+            self.assertIn('| A5 | MS 原生回归 | 未验证 |', body)
+        else:
+            self.assertIn('### 1. 算子定义与接口', body)
+            self.assertIn('1（passed_methods）', body)
+            self.assertIn('| A5 | 未分配 | 未验证 |', body)
         self.assertNotIn('<!--', body)
         self.assertNotIn('全部通过', body)
         import operator_task
         # Simulate only the verified host Issue-link update, preserving all other content.
-        task['delivery']['issue'] = '123'
+        old_issue = task['delivery']['issue']
+        task['delivery']['issue'] = '456'
         save(self.root / 'task.json', task)
-        (self.root / 'pr.md').write_text(body.replace('Fixes #\n', 'Fixes #123\n'))
+        (self.root / 'pr.md').write_text(body.replace('Fixes #' + old_issue + '\n', 'Fixes #456\n'))
         verified_body = delivery.render(self.root, SKILL, {'chip': 'A2'})
         operator_task.validate_pr_body(task, verified_body)
         with (self.root / 'pr.md').open('a') as stream:
@@ -137,6 +169,8 @@ class Delivery(unittest.TestCase):
         plan = json.loads(path.read_text())
         plan['root_cause'] = {'conclusion': 'canonical native infer fix'}
         plan['delivery']['implementation'] = 'stale duplicate must not be used'
+        if 'description' in plan['delivery']:
+            plan['delivery']['description']['implementation']['主要计算路径'] = plan['root_cause']['conclusion']
         save(path, plan)
         body = delivery.render(self.root, SKILL, {'chip': 'A2'})
         self.assertIn('canonical native infer fix', body)

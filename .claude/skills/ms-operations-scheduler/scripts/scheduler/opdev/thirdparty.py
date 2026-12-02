@@ -7,6 +7,8 @@ aggregate. Missing capability fails closed; native mint/PTA gates are never
 entered and never silently replaced.
 """
 import json
+import re
+import time
 from pathlib import Path
 
 from opdev.util import digest, git, save
@@ -480,3 +482,72 @@ def local_ready(root, spec, commit, changed, test_receipt, review_receipt):
             'status': 'local_ready'}
     save(root / 'local-ready.json', note)
     return note
+
+
+def confirm_release(config, db, task, report_path, reason):
+    """Record the primary's evidence-bound integration acknowledgement, never publish."""
+    from opdev import lifecycle
+    from opdev.ownership import event
+    from opdev.util import git
+    spec = json.loads(task['spec'])
+    if not is_thirdparty(spec) or task['status'] != 'awaiting_release':
+        raise ValueError('confirm-release requires a thirdparty task awaiting_release')
+    if db.execute("SELECT 1 FROM attempts WHERE task_id=? AND state='running'", (task['id'],)).fetchone():
+        raise ValueError('task still has an active or quarantined worker')
+    root = lifecycle.root_for(config, task)
+    ready_path = root / 'local-ready.json'
+    ready = lifecycle.read_json(ready_path, {})
+    if ready.get('status') != 'local_ready' or ready.get('commit') != task['commit_sha']:
+        raise ValueError('local-ready receipt does not match the current task commit')
+    if git(spec['worktree'], 'rev-parse', 'HEAD') != task['commit_sha']:
+        raise ValueError('operator source changed after local readiness')
+    attempts = {}
+    for stage in ('test', 'review', 'deliver'):
+        if config.get('workflow_v2'):
+            attempt = lifecycle.latest_valid(db, config, task, stage)
+        else:
+            row = db.execute("SELECT id,state FROM attempts WHERE task_id=? AND stage=? AND revision=? "
+                             "ORDER BY started DESC LIMIT 1", (task['id'], stage, task['revision'])).fetchone()
+            attempt = row['id'] if row and row['state'] == 'passed' else None
+        if not attempt:
+            raise ValueError('integration confirmation needs a current passed ' + stage + ' receipt')
+        attempts[stage] = attempt
+    report_path = Path(report_path).resolve()
+    report = lifecycle.read_json(report_path, {})
+    expected = {'task': task['id'], 'revision': task['revision'], 'commit': task['commit_sha'],
+                'local_ready_sha256': digest(ready_path)}
+    if not isinstance(report, dict) or report.get('schema') != 1 or any(report.get(k) != v for k, v in expected.items()):
+        raise ValueError('integration report must bind task, revision, commit and local-ready SHA')
+    integration = report.get('integration', {})
+    if not isinstance(integration, dict):
+        raise ValueError('integration must be an object')
+    commit = integration.get('commit', '')
+    repo = integration.get('repo', '')
+    if not re.fullmatch('[0-9a-f]{40}', commit) or not Path(repo).is_absolute():
+        raise ValueError('integration report needs an absolute repository and full commit')
+    if git(repo, 'rev-parse', commit + '^{commit}') != commit:
+        raise ValueError('integration commit is unavailable')
+    if ready.get('existing_pr') and integration.get('pr_url') != ready['existing_pr']:
+        raise ValueError('integration report must identify the authorized existing PR')
+    evidence = report.get('evidence')
+    if not isinstance(evidence, list) or not evidence:
+        raise ValueError('integration report needs hashed integration/build/test evidence')
+    for ref in evidence:
+        if not isinstance(ref, dict) or not isinstance(ref.get('path'), str):
+            raise ValueError('integration evidence needs path/sha256 objects')
+        path = (report_path.parent / ref.get('path', '')).resolve()
+        if not path.is_file() or not path.stat().st_size or digest(path) != ref.get('sha256'):
+            raise ValueError('integration evidence missing or changed')
+    note = {**expected, 'integration': integration, 'attempts': attempts, 'evidence': evidence,
+            'report': str(report_path), 'report_sha256': digest(report_path), 'reason': reason,
+            'confirmed_by': 'primary_agent', 'remote_verified_by_scheduler': False}
+    save(root / 'release-confirmation.json', note)
+    with db:
+        changed = db.execute("UPDATE tasks SET status='done',last_error=NULL,updated=? "
+                             "WHERE id=? AND status='awaiting_release' AND revision=? AND commit_sha=?",
+                             (time.time(), task['id'], task['revision'], task['commit_sha'])).rowcount
+        if changed != 1:
+            raise ValueError('task changed during integration confirmation')
+        event(db, task['id'], 'release_confirmed', note)
+    return {'task': task['id'], 'status': 'done', 'integration': integration,
+            'remote_verified_by_scheduler': False}
