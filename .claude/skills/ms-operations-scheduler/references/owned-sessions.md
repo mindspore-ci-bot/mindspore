@@ -63,6 +63,10 @@ flowchart LR
 
 完成后，算子源码和测试仓各有自己的 commit；对拍 YAML 不进入算子源码 PR。已经提交到共享分支的测试资产不得自动重写历史；后续若必须改动，需要明确处理共享分支上的单提交约束。首次准备的测试范围应在发布前充分检查。
 
+PTA 对拍仓与 MindsporeOpTest 的修改分别基于各自仓库创建或更新本算子专用测试 PR；两个仓都有修改就提交两个 PR。上述共享分支提交及不可变快照不能代替测试 PR 交付。测试 PR 使用实际目标分支和算子专用源分支，不夹带其他算子；沿用原快照机制验收精确测试版本，分支合并造成范围变化时按上文复验。
+
+整理 review 材料时，将各测试 PR 的真实链接及已验测试 SHA 写入 `implementation-plan.json` 的 `delivery.test_prs.pta/atk`（每项含 `url`、`commit`），由配套算子 skill 的共享正文生成器在 MS 算子 PR 全部固定栏目和自检清单之后追加“对拍测试仓 PR”。创建/更新测试 PR 及生成正文按配套 skill 的测试仓交付规则进行，不能只留本地提交、推送分支或 Issue 索引；未修改的仓记录沿用版本，不建空 PR。主审核核对两仓改动、真实链接、已验测试/MS 版本及原始报告，发布后回读正文末尾，不能只检查算子 PR 的 head。
+
 ## 最终审核与反馈
 
 review 阶段负责准备材料，不直接等同交付通过。结束后任务停在 `final_review / awaiting_review`，生成 `final-review.json`，绑定源码 commit、revision、产物清单、当前测试和审核 attempt、PR/Issue 草稿及证据摘要。
