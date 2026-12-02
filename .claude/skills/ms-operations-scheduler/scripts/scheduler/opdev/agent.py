@@ -34,6 +34,7 @@ def prompt(cfg, row, directory, device):
 任务范围和已有授权持续有效，开发、构建、测试、修复、独立代码复核及发布均在同一任务内自行推进。
 按 skill 调用独立 reviewer；这不是让主 agent 介入。独立复核与必要验收不能省略。
 原生使用 operator_task.py 的 init/run/check/record-review/render/publish，复用已有记录及有效证据。
+业务记录的 operator 使用算子 skill 要求的真实目标公开接口。若与下方任务 JSON 指定的 operator 不同，在记录 source_operator 中逐字保留完整任务接口；来源与目标的参数和语义映射仍须完整验收及独立复核，不改假 actual_entry、不用末尾同名代替来源身份。
 测试框架问题按算子 skill 在本任务独立测试 worktree 中修复并交付测试 PR。不要修改其他 worker 的目录或共享 checkout。
 缺少外部 ATK_CIDA 设计资产时，先核查配置路径和可下载来源。若仍不可得，在算子 skill 允许的补充范围内，可把固定 PTA 原测的真实输入矩阵转写为算子专属 ATK 补充设计，记录原 commit、文件摘要、参数映射和完整范围。
 补充设计须用测试仓原版生成器生成，核对全部原矩阵、重复生成及实际输入重建，执行全部双端用例并独立复核；保留原测初始化等比较前语义，不比较 empty 的未初始化值，不缩减已有必验范围。
