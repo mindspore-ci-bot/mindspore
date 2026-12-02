@@ -7,6 +7,7 @@ import re
 
 from evidence_io import digest
 from quality_contracts import evidence
+from method_results import target_pass
 
 
 def ensure(condition, message):
@@ -22,34 +23,6 @@ def unique(rows, key):
         result[identity] = row
     return result
 
-
-def target_pass(row, target):
-    events = [e for e in row['events'] if target in (
-        e.get('execution', {}).get('requested_binding'),
-        e.get('execution', {}).get('actual_entry'), e.get('native_binding'))]
-    if not events:
-        ensure(row['status'] not in ('passed', 'metadata_only'), f"passed without target evidence: {row['case']}")
-        return False
-    if row['status'] not in ('passed', 'metadata_only'):
-        return False
-    checked = False
-    for e in events:
-        if e['status'] == 'both_raised':
-            contract = e.get('exception_contract', {})
-            ensure(all(contract.get(k) is True for k in ('type_matches', 'message_matches', 'phase_matches'))
-                   and e.get('negative_check', {}).get('status') == 'rejected', 'unverified exception')
-            checked = True
-        elif e['status'] in ('passed', 'metadata_only'):
-            execution = e.get('execution', {})
-            ensure(execution.get('actual_entry') == target and execution.get('public_api') is True,
-                   'passing call lacks target public API execution')
-            checks = e.get('comparisons', [])
-            ensure(all(c.get('passed') is True for c in checks), 'passing call contains failed checks')
-            checked |= bool(checks) or e.get('forward', {}).get('passed') is True
-        elif e['status'] not in ('excluded_out', 'excluded_unmapped'):
-            raise ValueError('passed method contains unresolved target call: ' + row['case'])
-    ensure(checked, 'passed method lacks an effective target check: ' + row['case'])
-    return True
 
 
 def compute(operator, original, before, after):
@@ -96,7 +69,8 @@ def compute(operator, original, before, after):
             path = entry['evidence'] + '/methods.jsonl'
             if path not in raw:
                 raw[path] = unique(read(original, path, True), lambda r: (r['source'], r['case']))
-            status = raw[path][name, method]['status']
+            original_row = raw[path][name, method]
+            status = original_row['status']
             ensure(status == entry['pta_status'], 'original PTA status differs from raw record')
             a, b = (run[method] for run in runs)
             if status != 'passed':
@@ -105,7 +79,7 @@ def compute(operator, original, before, after):
                 exclusions.append([name, method, 'pta_' + status])
                 counts['pta_' + status] += 1
                 continue
-            if a['status'] == b['status'] == 'no_target_call':
+            if original_row.get('target_called') is False:
                 exclusions.append([name, method, 'no_target_call'])
                 counts['no_target_call'] += 1
                 continue
@@ -128,10 +102,14 @@ def cell(result):
 
 
 def verify(root, task, body, tree):
+    fixed = '### 3. 本 PR 后仍存在的行为差异' in body
     section = body.split('### 3. 验证硬件与结果\n', 1)[-1].split('### 4. 新增用例与存量回归', 1)[0]
+    if fixed:
+        section = body.split('### 2. 测试结果\n', 1)[-1].split('### 3. 失败与未完成原因', 1)[0]
     reports = {}
     for chip in ('A2', 'A5'):
-        rows = re.findall(r'^\|\s*' + chip + r'\s*\|[^\n]+', section, re.M)
+        pattern = r'^\|\s*' + chip + (r'\s*\|\s*PTA 对拍\s*\|[^\n]+' if fixed else r'\s*\|[^\n]+')
+        rows = re.findall(pattern, section, re.M)
         ensure(len(rows) == 1, 'expected one result row for ' + chip)
         cells = rows[0].strip('|').split('|')
         ensure(len(cells) >= 3, 'missing PTA column')
@@ -156,8 +134,14 @@ def verify(root, task, body, tree):
             paired_ids = {(r[0], r[1]) for r in result['methods'] + result['excluded_methods']}
             ensure(paired_ids == approved_ids, 'paired method IDs differ from task acceptance reports')
         expected = cell(result)
-        ensure(value == expected or value == f"同一组 {result['total']} 个 PTA 有效方法，" + expected,
-               f'{chip} result must read: {expected}')
+        if fixed:
+            ensure(len(cells) == 7, 'fixed result row needs seven columns')
+            total, passed, failed, unfinished = map(int, (c.strip() for c in cells[2:6]))
+            ensure((total, passed) == (result['total'], result['after']) and passed + failed + unfinished == total,
+                   'fixed repair result differs from paired original methods')
+        else:
+            ensure(value == expected or value == f"同一组 {result['total']} 个 PTA 有效方法，" + expected,
+                   f'{chip} result must read: {expected}')
         reports[chip] = result
     if task['tests']['pta'].get('required') is not False:
         ensure(reports, 'required repair PTA result lacks paired evidence')

@@ -12,6 +12,7 @@ import gitcode_delivery_issue as issues
 import gitcode_delivery_pr as prs
 import operator_task as tool
 import test_operator_task as fixtures
+from test_pr_description import fixture as description_fixture, reference as description_reference
 ISSUE = dict(fixtures.ISSUE, html_url='https://example.invalid/issues/I12')
 
 
@@ -42,7 +43,8 @@ class DeliveryWorkflow(unittest.TestCase):
         self.ready()
         for kind, spec in self.task['tests'].items():
             report = self.directory / (kind + '-original.json')
-            tool.save(report, {'effective_checks': 1, 'count_unit': 'target_checks', 'verdict': 'passed'})
+            tool.save(report, {'effective_checks': 1, 'count_unit': 'target_checks', 'verdict': 'passed',
+                               'rows': [{'case': 'fixture', 'status': 'passed'}]})
             spec['result_report'] = self.ref(report)
         self.task['workflow_contract'] = {'delivery_gate': 1}
         self.persist()
@@ -50,7 +52,41 @@ class DeliveryWorkflow(unittest.TestCase):
         source = self.directory / 'pr-materials.json'
         tool.save(source, {'api': {}, 'delivery': {'functional_differences': 'fixture changed behavior',
                                                   'remaining_differences': 'fixture has no further differences',
-                                                  'comparison_method': 'Use recorded inputs and original threshold.'}})
+                                                  'comparison_method': 'Use recorded inputs and original threshold.',
+                                                  'description': description_fixture(
+                                                      self.directory, mode=self.task['mode'])}})
+        materials = json.loads(source.read_text())
+        materials['delivery']['description']['checklist'] = {'接口': False}
+        for row in materials['delivery']['description']['results']:
+            suite_kind = {'PTA 对拍': 'pta', 'MindsporeOpTest': 'atk', 'MS 原生回归': 'native', '公开 API': 'api'}[row['suite']]
+            if row['chip'] == 'A2':
+                row.clear()
+                row.update(chip='A2', suite={'pta': 'PTA 对拍', 'atk': 'MindsporeOpTest', 'native': 'MS 原生回归',
+                                            'api': '公开 API'}[suite_kind], state='已执行',
+                           reports=[description_reference(self.directory / (suite_kind + '-original.json'))])
+                if suite_kind in ('pta', 'atk'):
+                    row['upstream_reports'] = list(row['reports'])
+                if suite_kind == 'pta' and self.task['mode'] == 'repair':
+                    row.update(upstream_reports=[description_reference(
+                                   self.directory / 'original/0/methods.jsonl', 'jsonl',
+                                   manifest=description_reference(self.directory / 'original/run_manifest.json'))],
+                               reports=[description_reference(self.directory / 'after/test_x.py.jsonl', 'jsonl')],
+                               target='mindspore.' + self.task['operator'])
+            else:
+                row.clear()
+                row.update(chip='A5', suite={'pta': 'PTA 对拍', 'atk': 'MindsporeOpTest', 'native': 'MS 原生回归',
+                                            'api': '公开 API'}[suite_kind], state='未验证', reason='未分配设备')
+        if self.task['mode'] == 'repair':
+            self.task['quality']['acceptance']['raw_reports'] = [self.ref(self.directory / 'after/test_x.py.jsonl')]
+            self.task['quality']['acceptance']['original_reports'] = next(
+                r['upstream_reports'] for r in materials['delivery']['description']['results']
+                if r['chip'] == 'A2' and r['suite'] == 'PTA 对拍')
+        self.task['quality']['acceptance']['original_atk_reports'] = next(
+            r['upstream_reports'] for r in materials['delivery']['description']['results']
+            if r['chip'] == 'A2' and r['suite'] == 'MindsporeOpTest')
+        self.task['environment'] = {'chip': 'A2'}
+        self.persist()
+        tool.save(source, materials)
         self.args = argparse.Namespace(task=str(self.path), materials=str(source), context=None, output=None,
                                        replace_body_sha256=tool.digest(self.directory / 'pr.md'))
         workflow.render(self.args)
@@ -78,6 +114,50 @@ class DeliveryWorkflow(unittest.TestCase):
         self.assertTrue(all(Path(c['summary']).name.endswith('-original.json') for c in facts['categories']))
         self.assertTrue(list((self.directory / 'audit').glob('pr-before-*.md')))
 
+    def test_description_cannot_select_unbound_case_reports(self):
+        """Verify description cannot select unbound case reports."""
+        source = self.prepared()
+        material = json.loads(source.read_text())
+        row = next(r for r in material['delivery']['description']['results']
+                   if r['chip'] == 'A2' and r['suite'] == '公开 API')
+        fake = self.directory / 'unbound-passed.json'
+        tool.save(fake, {'rows': [{'case': 'invented', 'status': 'passed'}]})
+        row['reports'] = [description_reference(fake)]
+        tool.save(source, material)
+        with self.assertRaisesRegex(ValueError, 'complete bound case report scope|outside the bound task'):
+            workflow.render(self.args)
+
+    def test_description_cannot_omit_a_frozen_report_or_replace_original_pta(self):
+        """Verify description cannot omit a frozen report or replace original pta."""
+        source = self.prepared()
+        material = json.loads(source.read_text())
+        row = next(r for r in material['delivery']['description']['results']
+                   if r['chip'] == 'A2' and r['suite'] == 'PTA 对拍')
+        original = json.loads(json.dumps(row))
+        row['reports'] = []
+        tool.save(source, material)
+        with self.assertRaisesRegex(ValueError, 'complete bound case report scope'):
+            workflow.render(self.args)
+        row.update(original)
+        arbitrary = self.directory / 'fabricated-upstream.json'
+        tool.save(arbitrary, {'rows': [{'case': 'fixture', 'status': 'failed'}]})
+        row['upstream_reports'] = [description_reference(arbitrary)]
+        tool.save(source, material)
+        with self.assertRaisesRegex(ValueError, 'frozen original PTA'):
+            workflow.render(self.args)
+
+    def test_description_cannot_relabel_hardware_or_hide_required_results(self):
+        """Verify description cannot relabel hardware or hide required results."""
+        source = self.prepared()
+        material = json.loads(source.read_text())
+        row = next(r for r in material['delivery']['description']['results']
+                   if r['chip'] == 'A2' and r['suite'] == '公开 API')
+        row.clear()
+        row.update(chip='A2', suite='公开 API', state='未验证', reason='pretend missing')
+        tool.save(source, material)
+        with self.assertRaisesRegex(ValueError, 'cannot hide required'):
+            workflow.render(self.args)
+
     def test_manual_body_edit_is_preserved_and_rejected(self):
         """Verify manual body edit is preserved and rejected."""
         self.prepared()
@@ -104,11 +184,11 @@ class DeliveryWorkflow(unittest.TestCase):
         tool.save(source, materials)
         workflow.render(self.args)
         body = (self.directory / 'pr.md').read_text(encoding='utf-8')
-        self.assertTrue(body.startswith(original))
-        footer = body[len(original):]
+        self.assertEqual(body.split('### 对拍测试仓 PR')[0], original.split('### 对拍测试仓 PR')[0])
+        footer = body.split('### 对拍测试仓 PR')[1]
         for item in references.values():
             self.assertIn(item['url'], footer)
-            self.assertIn(item['commit'], footer)
+            self.assertNotIn(item['commit'], footer)
         tool.validate_pr_body(self.task, body)
         workflow.validate_generated(self.path, json.loads(self.path.read_text(encoding='utf-8')))
 

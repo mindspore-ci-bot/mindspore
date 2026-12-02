@@ -42,12 +42,16 @@ description: "开发、修复或验证已有 PR 中的 MindSpore Ascend PyNative
 - 固定验收范围、同输入基线和比较标准。原始失败、skip、缺资产、适配阻塞和未验证项单列，不计通过；异常一致不计数值通过。前向、一阶、高阶、芯片和执行模式分别记录，不能互相代替。存量能力按影响面回归。
 - 普通 `torch`/ATen 和 `torch_npu` 算子先核对 MindsporeOpTest 中的 YAML/JSON；缺 JSON 时复用已有 YAML，没有 YAML/JSON 时按该仓 README 在 `configs/addon/<算子名>.yaml` 手写配置，算子名沿用已有格式并将 `.` 替换为 `_`，再以 `shape` 模式生成 JSON，用 `run.py` 执行完整生成范围的双端对拍。详细步骤、资产前提和阻塞处理见 [ATK 缺例补齐](references/acceptance.md#atk-单算子资产缺失时补齐)；不能因未登记就省略此项，也不替代已有 PTA 或其他必验范围。
 - 测试仓库的框架自身问题可以直接在对应测试仓修复，随该算子的测试 PR 交付，不因涉及共享测试代码而停工，也不在算子实现或用例中规避。保留原始失败、修复依据及受影响范围回归，不能删样本、放宽阈值或掩盖产品缺陷；详见 [测试框架修复边界](references/test-repositories.md#测试框架自身问题的修复)。
-- 两个对拍测试仓有修改时，分别基于各自仓库创建或更新独立测试 PR；链接和已验测试 SHA 放在 MS 算子 PR 正文末尾。流程和正文生成材料见 [两个测试仓 PR 交付](references/test-repositories.md#两个测试仓的变更以-pr-交付)，不只把链接留在 Issue，不为未修改的仓创建空 PR。
+- 两个对拍测试仓有修改时，分别基于各自仓库创建或更新独立测试 PR；链接放在 MS 算子 PR 正文末尾，已验 SHA 保留在内部配对记录和测试 PR。流程和正文生成材料见 [两个测试仓 PR 交付](references/test-repositories.md#两个测试仓的变更以-pr-交付)，不只把链接留在 Issue，不为未修改的仓创建空 PR。
 - 存量 KBK 修改前成功、修改后失败时先尽可能修复；确认是图模式公共机制限制且本轮难修复，可按 [KBK 回归例外](references/acceptance.md#执行模式与-kbk图模式回归) 保留证据并在 PR 披露后继续创建流程。PyNative 必需验收必须通过，KBK 延期失败不计通过；普通缺陷、未归因或未运行不能使用该例外。
 - 新增 MindSpore Ascend Python ST 用例统一使用 `plat_marks=['platform_ascend910b']`，按当前 A2 门禁收集；A5 实测及芯片专属场景按 [验收规则](references/acceptance.md#新增用例的平台标记) 单独记录，不从标签推断支持范围。
 - 不新增或要求构建 C++ UT 可执行文件；以本轮上游对拍、公开 API 与正常 MS Python UT/ST 验收。不同来源与单位的测试数字分别报告，不能用退出码零代替有效比较。
 - 新增 API 和接口变更按 [文档规则](references/api-documentation.md) 核对英文真实源、使用目标仓 `ms-document` 检查并同步中文；无关内容不扩写。
 - 发布前 lint 必须按完整 PR 文件集合核对适用检查、工具版本及实际结果，缺项不得算通过，局部结果不得冒充 CI 全通过；按 [交付规则](references/pr-delivery.md) 完成最终 lint、单算子提交范围、Issue/PR 模板及远端核验。Issue 按 [填充模板](references/issue-template.md) 写清具体问题/缺口、方案边界和可执行的验收条件，不能只填齐栏目。会话中已确认的授权和例外持续有效；不增加合并或额外通知。
+
+## 固定 PR 正文
+
+按 [固定正文模板](references/pr-template.md) 选择原生或 MSAdapter 三方路线，填结构化字段并由同一生成器生成和检查。正文只显示 A2/A5 case 通过率、失败/未完成及原因；对拍分母排除上游原测失败和跳过，不排除 MS 失败。上游依据用实际发布版本，源码和逐阶段计数留在内部证据。行为差异只写应用本 PR 后仍存在的差异，不重复测试归因；不新增性能验证段。三方默认 PyNative，不添加模式或一阶/高阶支持行，用例随本 PR 提交。
 
 ## 发布入口
 

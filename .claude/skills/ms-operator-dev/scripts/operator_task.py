@@ -98,7 +98,7 @@ def init(args):
         'scope': {},
         'analysis': {'pta_chain': '', 'ms_chain': '', 'root_cause_or_plan': '',
                      'api_mapping': '', 'backward': '', 'shared_mechanisms': ''},
-        'workflow_contract': {'delivery_gate': 1},
+        'workflow_contract': {'delivery_gate': 1, 'description_schema': 1},
         'public_mechanism_status': 'unknown',
         'public_mechanism_cases': [],
         'docs': {'zh': [], 'en': []},
@@ -396,6 +396,12 @@ def validate_pr_body(task, body):
     require(re.search(r'^/kind (bug|feature|task|refactor|clean_code)\s*$', body, re.M), 'missing PR kind')
     require(re.search(r'^Fixes #' + re.escape(str(task['delivery']['issue'])) + r'\s*$', body, re.M),
             'PR must link the actual Issue number')
+    fixed_description = task.get('workflow_contract', {}).get('description_schema') == 1
+    if fixed_description or '### 3. 本 PR 后仍存在的行为差异' in body:
+        import pr_description
+        route = 'thirdparty' if task.get('task_kind') == 'thirdparty' else 'native'
+        pr_description.validate_body(body, route, task['mode'])
+        return
     clean_body = re.sub(r'<!--.*?-->', '', body, flags=re.S)
     new_repair_format = task['mode'] == 'repair' and bool(re.search(
         r'^### 1\. 接口变更\s*$', clean_body, re.M))

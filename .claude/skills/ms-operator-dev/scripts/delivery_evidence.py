@@ -6,6 +6,7 @@ from pathlib import Path
 
 from evidence_io import digest
 import pr_render
+import operator_config
 from pr_render import task_material
 
 
@@ -106,7 +107,26 @@ def validate_generated(path, task):
         context = Path(receipt['context_path'])
         require(context.is_file() and digest(context) == receipt.get('context_sha256'),
                 'PR environment context changed')
+    require(receipt.get('description_schema') == 1, 'rerender with the fixed PR template')
+    for name, expected in receipt.get('description_sources', {}).items():
+        require(Path(name).is_file() and digest(name) == expected,
+                'PR template/case evidence changed; rerender: ' + name)
+    require(receipt.get('description_sources'), 'fixed PR source bindings are missing')
+    material = json.loads(Path(receipt['plan_path']).read_text(encoding='utf-8'))
+    context = {}
+    if receipt.get('context_path'):
+        context = json.loads(Path(receipt['context_path']).read_text(encoding='utf-8'))
+    if material['delivery']['description'].get('route') == 'native':
+        pr_render.validate_description_sources(path.parent, task, material['delivery']['description'], context)
+    import pr_description
+    template = pr_render.git(task['repo'], 'show', task['base_commit'] + ':' +
+                             operator_config.template_file(task, 'pr_template',
+                                                                       '.gitcode/PULL_REQUEST_TEMPLATE.zh-CN.md'))
+    generated, _ = pr_description.render(material['delivery']['description'], template,
+                                         str(task['delivery']['issue']), task['mode'],
+                                         Path(receipt['plan_path']).parent, material['delivery'].get('test_prs'))
     body = (path.parent / task['delivery']['pr_body']).read_text(encoding='utf-8')
+    require(body == generated, 'PR body changed outside its source; differs from fixed template and case reports')
     require(hashlib.sha256(body.encode()).hexdigest() == receipt.get('sha256'),
             'PR body changed outside its source; reconcile materials and rerender')
 

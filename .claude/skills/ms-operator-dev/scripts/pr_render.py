@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import re
 import subprocess
-import sys
 import uuid
 
 import operator_config
@@ -70,27 +69,119 @@ def _cell(value):
     return _text(value).replace('|', '\\|').replace('\n', '；')
 
 
-def test_pr_footer(semantic):
-    """Render verified test-repository references after the repository template."""
-    references = semantic.get('test_prs', {})
-    if not isinstance(references, dict) or set(references) - {'pta', 'atk'}:
-        raise ValueError('delivery.test_prs must map pta/atk to test PR references')
-    lines = []
-    for kind, label in (('pta', 'PTA / ms-pta-parity'), ('atk', 'ATK / MindsporeOpTest')):
-        if kind not in references:
+def test_pr_footer(semantic, table_only=False):
+    """Compatibility entry point; the fixed renderer owns the footer format."""
+    from pr_description import test_pr_footer as render_footer
+    return render_footer(semantic, table_only=table_only)
+
+
+def validate_description_sources(root, task, description, context):
+    """Do not let new presentation fields select different tests or hardware."""
+    from pr_description import ensure
+    import delivery_protocol
+    quality = delivery_protocol.quality_view(root, task)
+    acceptance = quality.get('acceptance', {})
+    chips = quality.get('chip_coverage', {}).get('validation_chips', [])
+    actual_chip = context.get('chip') or task.get('environment', {}).get('chip')
+    if not actual_chip and len(chips) == 1:
+        actual_chip = chips[0]
+    if not chips and actual_chip:
+        chips = [actual_chip]
+    suites = {'PTA 对拍': 'pta', 'MindsporeOpTest': 'atk', 'MS 原生回归': 'native', '公开 API': 'api'}
+    for name, version in context.get('versions', {}).items():
+        label = 'Driver' if name == 'driver' else name
+        if label in description['environment']:
+            ensure(description['environment'][label] == str(version),
+                   'description release version differs from execution context')
+    if actual_chip and context.get('chip_model'):
+        ensure(description['environment'][actual_chip + ' 实际芯片'] == context['chip_model'],
+               'description chip model differs from execution context')
+    used = {}
+    def collect(value, allowed):
+        if isinstance(value, dict):
+            if value.get('path') and value.get('sha256'):
+                path = (root / value['path']).resolve()
+                ensure(path.is_file() and digest(path) == value['sha256'], 'bound task report changed')
+                allowed[str(path)] = value['sha256']
+                if path.suffix == '.json':
+                    child = json.loads(path.read_text(encoding='utf-8'))
+                    if isinstance(child, dict) and child.get('source_report'):
+                        collect(child['source_report'], allowed)
+            else:
+                for item in value.values():
+                    collect(item, allowed)
+        elif isinstance(value, list):
+            for item in value:
+                collect(item, allowed)
+    def leaf(reference):
+        path = (root / reference['path']).resolve()
+        if path.suffix == '.json':
+            value = json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(value, dict) and value.get('source_report'):
+                return leaf(value['source_report'])
+        return str(path)
+    for row in description['results']:
+        kind = suites[row['suite']]
+        if row['chip'] == actual_chip and task['tests'].get(kind, {}).get('required') is not False:
+            ensure(row['state'] == '已执行', 'description cannot hide required executed task results')
+        if row['state'] != '已执行':
             continue
-        item = references[kind]
-        if not isinstance(item, dict):
-            raise ValueError('invalid test PR reference: ' + kind)
-        url, commit = item.get('url'), item.get('commit')
-        if not isinstance(url, str) or not re.fullmatch(
-                r'https://[A-Za-z0-9.-]+(?::\d+)?/[A-Za-z0-9_./-]+/'
-                r'(?:pull|pulls|merge_requests)/[1-9]\d*', url):
-            raise ValueError('test PR requires an HTTPS pull request URL: ' + kind)
-        if not isinstance(commit, str) or not re.fullmatch(r'[0-9a-fA-F]{40}', commit):
-            raise ValueError('test PR requires the verified full test commit: ' + kind)
-        lines.append('- ' + label + '：[测试 PR](' + url + ')；已验测试提交：`' + commit + '`。')
-    return '\n### 对拍测试仓 PR\n\n' + '\n'.join(lines) + '\n' if lines else ''
+        ensure(row['chip'] in chips, 'description claims tests on an unvalidated chip')
+        allowed = {}
+        collect(task['tests'][kind].get('result_report', {}), allowed)
+        complete = {leaf(task['tests'][kind]['result_report'])}
+        if kind == 'pta':
+            collect(acceptance.get('raw_reports', []), allowed)
+            complete = {str((root / item['path']).resolve()) for item in acceptance['raw_reports']}
+            originals = acceptance.get('original_reports', [])
+            ensure(originals, 'bind the complete original PTA reports in quality.acceptance.original_reports')
+            ensure(row['upstream_reports'] == originals, 'description must use the frozen original PTA reports')
+            for original in row['upstream_reports']:
+                ensure(original.get('format') == 'jsonl' and original.get('manifest'),
+                       'original PTA methods need JSONL and their source manifest')
+            if row.get('target'):
+                ensure(row['target'] == 'mindspore.' + task['operator'],
+                       'description target differs from task operator')
+        elif kind in ('api', 'native'):
+            collect(acceptance.get(kind + '_junit', {}), allowed)
+            if kind == 'api' and acceptance.get('api_junit'):
+                ensure(len(row['reports']) == 1 and row['reports'][0].get('format') == 'api',
+                       'API scenario ledger must bind its original JUnit verification without double counting')
+                verify = row['reports'][0].get('verification', {})
+                expected = acceptance['api_junit']
+                ensure(verify.get('format') == 'junit' and verify.get('path') == expected.get('path')
+                       and verify.get('sha256') == expected.get('sha256'), 'API original JUnit verification changed')
+            for report in row['reports']:
+                if Path(report['path']).suffix == '.json':
+                    ensure(report.get('key', 'rows') == 'rows' and report.get('format') in ('json', 'api'),
+                           'canonical case ledger must use its full rows array')
+        if kind == 'atk':
+            primary = Path(next(iter(complete)))
+            original = json.loads(primary.read_text(encoding='utf-8')) if primary.suffix == '.json' else {}
+            if isinstance(original, dict) and isinstance(original.get('rows'), list):
+                frozen = acceptance.get('original_atk_reports', [])
+                ensure(frozen and row['upstream_reports'] == frozen,
+                       'bind the original ATK case reports before rendering')
+            else:
+                receipts = sorted((root / 'runs').glob('*-atk.json'))
+                ensure(receipts, 'missing ATK execution receipt')
+                receipt = json.loads(receipts[-1].read_text(encoding='utf-8'))
+                complete = set()
+                for command in receipt['commands']:
+                    log = (root / command['log']).resolve()
+                    ensure(log.is_file() and digest(log) == command['log_sha256'], 'bound ATK log changed')
+                    allowed[str(log)] = command['log_sha256']
+                    complete.add(str(log))
+                ensure(row['upstream_reports'] == row['reports'],
+                       'all-pass ATK transcript must bind both real executions')
+        selected = {str((root / report['path']).resolve()) for report in row['reports']}
+        ensure(selected == complete, 'description must include the complete bound case report scope: ' + row['suite'])
+        for report in row['reports']:
+            path = str((root / report['path']).resolve())
+            ensure(allowed.get(path) == report['sha256'],
+                   'description case report is outside the bound task: ' + row['suite'])
+            previous = used.setdefault((kind, path), row['chip'])
+            ensure(previous == row['chip'], 'same execution report reused for A2 and A5')
 
 
 def render(root, skill=None, context=None, *, output=None, plan_override=None, plan_path=None, replace_sha256=None):
@@ -102,15 +193,6 @@ def render(root, skill=None, context=None, *, output=None, plan_override=None, p
     plan_file = Path(plan_path) if plan_path else root / 'implementation-plan.json'
     plan = plan_override if plan_override is not None else json.loads(plan_file.read_text(encoding='utf-8'))
     semantic = plan.get('delivery', {})
-    for field in ('functional_differences', 'remaining_differences'):
-        if not isinstance(semantic.get(field), str) or not semantic[field].strip():
-            raise ValueError('missing semantic delivery decision: ' + field)
-    footer = test_pr_footer(semantic)
-    material_v2 = task.get('workflow_contract', {}).get('material_schema') == 2
-    implementation = plan.get('root_cause', {}).get('conclusion') if material_v2 else (
-        semantic.get('implementation') or plan.get('root_cause', {}).get('conclusion'))
-    if not isinstance(implementation, str) or not implementation.strip():
-        raise ValueError('missing canonical root-cause conclusion')
     facts = json.loads((root / 'acceptance-facts.json').read_text(encoding='utf-8'))
     identity = {k: v for k, v in facts.items() if k != 'fingerprint'}
     if facts.get('fingerprint') != fingerprint(identity):
@@ -122,128 +204,29 @@ def render(root, skill=None, context=None, *, output=None, plan_override=None, p
     for category in facts['categories']:
         if digest(category['summary']) != category['sha256']:
             raise ValueError('acceptance category report changed')
-    sys.path.insert(0, str(skill / 'scripts'))
-    import paired_results
-    import execution_contracts
-    import delivery_protocol
-    quality = delivery_protocol.quality_view(root, task)
-    modes = execution_contracts.modes(root, task, quality['execution_modes'])
-    interface = '无'
-    if task.get('api_changed') or task['mode'] == 'new':
-        api = plan.get('api', {})
-        fields = ['after', 'pytorch', 'official_documentation', 'differences']
-        if task['mode'] == 'repair':
-            fields.append('before')
-        if any(not isinstance(api.get(key), str) or not api[key].strip() for key in fields):
-            raise ValueError('missing public API signatures/documentation/differences')
-        interface = ''
-        for key, label in [('before', '修改前'), ('after', 'MindSpore 接口'), ('pytorch', 'PyTorch 官方接口')]:
-            if key in api:
-                interface += label + '：\n\n```python\n' + api[key] + '\n```\n\n'
-        interface += '官方文档：' + api['official_documentation'] + '\n\n接口差异：' + api['differences']
-    remaining = implementation + '\n\n剩余差异：' + semantic['remaining_differences']
-    if plan.get('backward'):
-        remaining += '\n\n反向与高阶：' + _text(plan['backward'])
-    if task.get('public_mechanism_status') == 'scoped_deferred':
-        remaining += '\n\n### 公共机制延期场景\n\n部分通过；下列场景未计入通过。\n\n'
-        remaining += '| 延期 ID | 精确条件 | 影响与后续机制 |\n|---|---|---|\n'
-        for case in task['public_mechanism_cases']:
-            detail = case['impact'] + '；' + case['mechanism']
-            if case.get('classification') == 'kbk_public_mechanism_regression':
-                detail += ('；修改前通过、修改后失败；根因：' + case['root_cause'] +
-                           '；已尝试修复：' + case['repair_attempts'] + '；延期原因：' + case['reason'])
-            remaining += ('| ' + _cell(case['id']) + ' | ' + _cell(case['condition']) + ' | '
-                          + _cell(detail) + ' |\n')
-    mode_table = '| 执行模式 | 原支持情况 | 本轮验证 |\n|---|---|---|\n'
-    for mode in ('PyNative', 'KBK'):
-        row = next(x for x in quality['execution_modes']['rows'] if x['mode'] == mode)
-        previous = '不适用' if task['mode'] == 'new' else ('支持' if row['previously_supported'] else '不支持')
-        result = str(modes[mode]['checks']) + ' 项执行证据通过' if modes[mode]['required'] else '未纳入本轮，未验证'
-        if modes[mode].get('deferred_checks'):
-            result += ('；' + str(modes[mode]['deferred_checks']) +
-                       ' 项新增失败因图模式公共机制限制延期，未计入通过（' +
-                       '、'.join(modes[mode]['deferred_ids']) + '）')
-        mode_table += '| ' + mode + ' | ' + previous + ' | ' + result + ' |\n'
-    docs = '\n'.join('- ' + label + '：' + ('、'.join(task['docs'].get(key, [])) or '无变更')
-                     for key, label in [('en', '英文'), ('zh', '中文')])
-    values = ([interface, semantic['functional_differences'], remaining, mode_table, docs]
-              if task['mode'] == 'repair' else
-              [interface, semantic['functional_differences'] + '\n\n' + remaining, mode_table, docs])
-    body_changes = '\n\n'.join(title + '\n\n' + text for title, text in zip(change_sections(task['mode']), values))
-    pairs = {}
-    for chip in ('A2', 'A5'):
-        receipt = root / ('pta-pair-' + chip + '.json')
-        if receipt.exists():
-            recorded = json.loads(receipt.read_text(encoding='utf-8'))
-            if ((recorded['operator'], recorded['base'], recorded['tree'], recorded['chip']) !=
-                    (task['operator'], task['base_commit'], git(task['repo'], 'rev-parse', 'HEAD^{tree}'), chip)):
-                raise ValueError('stale paired method receipt')
-            result = paired_results.compute(task['operator'], **recorded['directories'])
-            if result != recorded['result']:
-                raise ValueError('paired raw reports changed')
-            pairs[chip] = paired_results.cell(result)
-    result_table = '| 硬件类型 | 实际芯片 | PTA 对拍 | ATK |\n|---|---|---|---|\n'
-    for chip in ('A2', 'A5'):
-        actual = context.get('chip') == chip
-        pta = pairs.get(chip, '未验证')
-        if task['mode'] == 'new' and actual:
-            pta_fact = next((c for c in facts['categories'] if c['category'] == 'pta'), None)
-            if pta_fact:
-                pta = str(pta_fact['effective_checks']) + '（' + pta_fact.get('count_unit', '旧报告未标注单位') + '）'
-        atk_fact = next((c for c in facts['categories'] if c['category'] == 'atk'), None)
-        atk = (str(atk_fact['effective_checks']) + '（'
-               + atk_fact.get('count_unit', '旧报告未标注单位') + '）') if actual and atk_fact else '未执行'
-        model = _cell(context.get('chip_model', chip) if actual else '未分配')
-        result_table += '| ' + chip + ' | ' + model + ' | ' + pta + ' | ' + atk + ' |\n'
-    counts = '| 验收类别 | 数量 | 单位 |\n|---|---:|---|\n'
-    counts += ''.join('| ' + c['category'] + ' | ' + str(c['effective_checks']) + ' | '
-                      + c.get('count_unit', '旧报告未标注单位') + ' |\n' for c in facts['categories'])
-    changed = git(task['repo'], 'diff', '--name-only', task['base_commit'] + '...HEAD').splitlines()
-    native = [p for p in changed if p.startswith('tests/') and p.endswith('.py')]
-    versions = 'MS 基线：' + task['base_commit'] + '；当前版本：' + facts['commit']
-    for name, value in context.get('sources', {}).items():
-        versions += '；' + name + ' 源码：' + str(value.get('commit', '未记录'))
-    for name, version in context.get('versions', {}).items():
-        versions += '；' + str(name) + '：' + str(version)
-    comparison = semantic.get('comparison_method') or (
-        '沿用冻结测试仓的输入、比较规则及阈值；分别核对前向、dtype、shape、已登记的反向和异常契约。未执行范围不计通过。')
-    regressions = ('\n'.join('- ' + p for p in native) or '未新增本仓测试文件。')
-    regressions += '\n\n具体结果见上表；剩余范围：' + semantic['remaining_differences']
-    test_values = [versions, comparison, result_table + '\n' + counts, regressions]
-    tests = '\n\n'.join(title + '\n\n' + value for title, value in zip(test_sections(), test_values))
+    description = semantic.get('description')
+    if not isinstance(description, dict):
+        raise ValueError('fill delivery.description using the fixed PR material schema; '
+                         'legacy prose cannot be rendered')
+    expected_route = 'thirdparty' if task.get('task_kind') == 'thirdparty' else 'native'
+    if description.get('route') != expected_route:
+        raise ValueError('PR description route differs from task kind')
+    if expected_route == 'native':
+        validate_description_sources(root, task, description, context)
     template_path = operator_config.template_file(task, 'pr_template', '.gitcode/PULL_REQUEST_TEMPLATE.zh-CN.md')
     template = git(task['repo'], 'show', task['base_commit'] + ':' + template_path)
-    template = re.sub(r'<!--.*?-->', '', template, flags=re.S)
-    headers = re.findall(r'^\*\*[^\n]+', template, re.M)
-    if len(headers) != 5:
-        raise ValueError('unrecognized repository PR template; review before rendering')
     issue = str(task['delivery'].get('issue', ''))
-    if issue and not re.fullmatch(r'[A-Za-z0-9_-]+', issue):
-        raise ValueError('invalid real Issue number')
-    # A first draft can precede Issue creation. Pre-push still requires its verified number.
-    sections = ['/kind ' + ('bug' if task['mode'] == 'repair' else 'feature'), body_changes,
-                'Fixes #' + issue, tests]
-    checklist = template.split(headers[-1], 1)[1].strip()
-    supplied = {c['category'] for c in facts['categories']}
-    required = {name for name, item in task.get('tests', {}).items()
-                if name in ('pta', 'atk', 'api', 'native') and item.get('required') is not False}
-    evidence_passed = bool(facts['categories']) and required <= supplied and all(
-        c.get('verdict') in ('passed', 'passed_with_deferred') for c in facts['categories'])
-    for label, passed in [('测试', evidence_passed), ('验证', evidence_passed),
-                          ('接口', bool(task.get('api_changed'))),
-                          ('文档', bool(task['docs']['en'] or task['docs']['zh']))]:
-        if passed:
-            checklist = re.sub(r'^- \[ \]( \*\*' + label + r'\*\*)', r'- [x]\1', checklist, flags=re.M)
-    sections.append(checklist)
-    body = '\n\n----\n\n'.join(header + '\n\n' + value for header, value in zip(headers, sections)) + '\n'
-    body += footer
+    import pr_description
+    body, description_sources = pr_description.render(description, template, issue, task['mode'],
+                                                       plan_file.resolve().parent, semantic.get('test_prs'))
     destination = Path(output) if output is not None else root / task['delivery']['pr_body']
     receipt_path = root / 'rendered-pr.json'
     if output is None and destination.exists():
         receipt = json.loads(receipt_path.read_text(encoding='utf-8')) if receipt_path.exists() else {}
         expected = receipt.get('sha256')
         old_body = re.sub(r'^Fixes #' + re.escape(issue) + r'[ \t]*$',
-                          'Fixes #' + str(receipt.get('issue', '')), destination.read_text(encoding='utf-8'), flags=re.M)
+                          'Fixes #' + str(receipt.get('issue', '')),
+                          destination.read_text(encoding='utf-8'), flags=re.M)
         issue_only = (issue != str(receipt.get('issue', ''))
                       and hashlib.sha256(old_body.encode()).hexdigest() == expected)
         if expected != digest(destination) and not issue_only:
@@ -261,5 +244,6 @@ def render(root, skill=None, context=None, *, output=None, plan_override=None, p
                             'generator_sha256': digest(__file__),
                             'template_sha256': hashlib.sha256(template.encode()).hexdigest(),
                             'facts_sha256': digest(root / 'acceptance-facts.json'),
-                            'task_material_fingerprint': fingerprint(task_material(task)), 'issue': issue})
+                            'task_material_fingerprint': fingerprint(task_material(task)), 'issue': issue,
+                            'description_schema': 1, 'description_sources': description_sources})
     return body

@@ -28,7 +28,8 @@ def make_pair(root, task, head):
                                           comparison_mode='direct', comparison_policy={}, initial_seed=None))
         event = dict(status='passed' if stage == 'after' else 'mismatch',
                      execution=dict(actual_entry='mindspore.' + op, public_api=True),
-                     comparisons=[dict(passed=stage == 'after', numerical_validation=True)])
+                     comparisons=[{'passed': stage == 'after', 'numerical_validation': True,
+                                   'dtype_check': 'passed', 'shape_check': 'passed'}])
         put(base/(source+'.jsonl'), dict(source=source, case=method, upstream_sha256='source-id',
                                         status=status, events=[event]))
     result = pair.compute(op, **ds)
@@ -66,6 +67,15 @@ class PairChecks(unittest.TestCase):
         p.write_text(p.read_text()*2)
         with self.assertRaisesRegex(ValueError, 'duplicate'):
             pair.compute('mint.fixture', **self.ds)
+
+    def test_two_missing_ms_observations_do_not_shrink_original_denominator(self):
+        for stage in ('before', 'after'):
+            path = Path(self.ds[stage]) / 'test_x.py.jsonl'
+            row = json.loads(path.read_text())
+            put(path, dict(row, status='no_target_call', events=[]))
+        result = pair.compute('mint.fixture', **self.ds)
+        self.assertEqual((result['total'], result['before'], result['after']), (1, 0, 0))
+        self.assertNotIn('no_target_call', result['excluded'])
 
     def test_different_policy_or_false_pass(self):
         root = Path(self.ds['after'])

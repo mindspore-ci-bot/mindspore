@@ -77,8 +77,8 @@ def render(args):
     materials = Path(args.materials).resolve()
     plan = json.loads(materials.read_text(encoding='utf-8'))
     require(isinstance(plan, dict), 'PR materials must be a JSON object')
-    require(isinstance(plan.get('delivery', {}).get('comparison_method'), str) and
-            plan['delivery']['comparison_method'].strip(), 'describe the actual comparison method in PR materials')
+    require(isinstance(plan.get('delivery', {}).get('description'), dict),
+            'fill delivery.description using the fixed native or thirdparty PR template')
     if not task.get('workflow_contract', {}).get('material_schema') == 2:
         # Reuse existing analysis rather than ask the developer to copy root-cause text.
         plan.setdefault('root_cause', {'conclusion': task['analysis']['root_cause_or_plan']})

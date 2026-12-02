@@ -163,14 +163,7 @@ Python 使用目标 checkout 的 `.claude/skills/ms-pylint-fix/SKILL.md`、pylin
 
    `--materials` 传当前业务材料 JSON，可复用已有材料文件，不复制整套事实表：
 
-   | 字段 | 内容来源 |
-   |---|---|
-   | api.before/after/pytorch/official_documentation/differences | 变更签名及对应官方公开接口；存量无签名变化时无需填写 api |
-   | delivery.functional_differences | 当前补齐/修复的可观察行为 |
-   | delivery.remaining_differences | 已确认的剩余差异及未验证范围 |
-   | delivery.comparison_method | 实际用例来源、同输入方式、比较项目与原阈值；不手填计数 |
-
-   原因和反向说明复用已有 analysis；按需提供 root_cause/backward，不要求重复抄写。`--context` 可引用本轮已核实的芯片型号、版本 JSON，未提供的信息不推断为已验证。
+   按 [固定材料字段](pr-materials.md) 填 `delivery.description`；原生和三方模板各自固定字段，case 计数来自 `results` 引用的原始逐例报告，不手填数量。`delivery.test_prs` 保留真实链接和已验 SHA，正文只显示链接。旧 api/delivery 长段落不再作为正文生成输入。`--context` 可继续绑定本轮环境证据；发布版本等展示值填写在固定 environment 字段，不能从源码 commit 推断发布版本。
 
    ```bash
    python "$MS_SKILL_ROOT/scripts/operator_task.py" render \
