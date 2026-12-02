@@ -336,7 +336,12 @@ def main():
         elif stage == 'develop':
             validate(plan, spec, handoff.get('source_snapshots', {}), 'develop')
             dirty = git(spec['worktree'], 'status', '--porcelain')
-            if not dirty:
+            head = git(spec['worktree'], 'rev-parse', 'HEAD')
+            base = spec['base']
+            commits = git(spec['worktree'], 'rev-list', '--count', base + '..' + head).strip()
+            # Either the agent left uncommitted work for the host to commit, or it already
+            # committed its own operator commit. Both are valid; an unchanged worktree is not.
+            if not dirty and commits == '0':
                 raise ThirdpartyError('develop finished without source or test changes',
                                       'implementation', 'scope')
             outcome = {'status': 'passed', 'mechanism_scope': 'none',

@@ -150,6 +150,21 @@ pre-push 一次收集所有质量部分的发现，包含具体修订位置。ru
 
 失败回执保留原文，`blocked` 不等于不可修复。宿主按 `failure_kind` 和实际阶段分流：
 
+### 宿主自愈重试（窄范围）
+
+`max_auto_retries`（默认 2）允许调度器直接重排**仅一种**失败：宿主自己造成、且已由 pin 修复的
+输入哈希/引擎不匹配（`configured runner/environment input changed`、`thirdparty engine is not
+pinned`、`machine configuration changed`）。放行须同时满足：
+
+- `verify_engine()` 当场通过；否则记 `auto_retry_blocked: engine still does not verify` 并保持
+  blocked——引擎仍不匹配时重排只会空转。
+- 同一 `input_identity` 已重排次数未达上限；输入变了视为新工作，预算重置。
+- 原失败原文与 `resolution.requires_explicit_recovery` 原样保留，另记 `auto_retry.count`。
+
+不进入自愈重试的：worker 意外消失（`tests/test_recovery.py::test_worker_loss_blocks_instead_of_silently_repeating`
+明确要求阻塞，原因未知不能静默重来）、算子实现错误、适配器/测试框架缺陷、真实编译失败、
+材料缺失、验收器缺陷、设备或依赖故障。这些仍需人工或主 Agent 恢复，自动重试不得替代修复或判断。
+
 | 失败边界 | 之前容易停下的位置 | 当前处理 |
 |---|---|---|
 | 算子实现错误 | agent 返回 blocked 时直接停单；develop 自身失败没有修复循环 | develop/check/build/test/review 的 failed、blocked 统一进入原会话 develop，受 max_repairs 限制 |

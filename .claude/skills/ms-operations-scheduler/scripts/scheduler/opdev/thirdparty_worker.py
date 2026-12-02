@@ -73,9 +73,46 @@ def source_state(worktree):
     """Bind pre-existing diagnostic edits, including untracked Python helpers."""
     from opdev.worker import untracked
     names = set(git(worktree, 'diff', '--name-only', '-z', 'HEAD').split('\0')) | untracked(worktree)
-    return {'status': git(worktree, 'status', '--porcelain', '--untracked-files=all'),
+    # Drop framework dumps from the status text too: ATK rewrites them during the stage,
+    # so including them would flag every test stage as a source change.
+    status = '\n'.join(line for line in git(worktree, 'status', '--porcelain', '--untracked-files=all').splitlines()
+                       if not framework_artifact(line[3:].split(' -> ')[-1]))
+    return {'status': status,
             'files': {name: digest(Path(worktree) / name) for name in sorted(names)
-                      if name and (Path(worktree) / name).is_file()}}
+                      if name and (Path(worktree) / name).is_file()
+                      and not framework_artifact(name)}}
+
+
+def framework_artifact(name):
+    """Device/test-framework dumps that any test stage may create or rewrite.
+
+    These are written by ATK and the Ascend runtime during the stage itself (data-dump
+    kernels, exception_info traces). They are not operator source, so they must not be
+    reported as source changes in a read-only stage.
+    """
+    return (name.startswith('extra-info/data-dump/') or '/extra-info/data-dump/' in name or
+            Path(name).name.startswith('exception_info.') or
+            Path(name).suffix in ('.o',))
+
+
+def legal_develop_head(spec, worktree, head):
+    """True when head is a single operator commit descended from the task base.
+
+    Reuses the same rule the host uses when it commits develop work, so an agent that
+    committed its own work cannot diverge from the host's notion of a valid operator commit.
+    """
+    try:
+        from opdev import thirdparty
+        if thirdparty.is_thirdparty(spec):
+            thirdparty.single_commit(spec, worktree, spec['base'], head)
+            return True
+        commits = git(worktree, 'rev-list', '--reverse', spec['base'] + '..' + head).splitlines()
+        policy = spec.get('commit_policy')
+        if policy:
+            return len(commits) == policy.get('expected_count') and commits[:-1] == policy.get('prefix')
+        return len(commits) == 1
+    except (ThirdpartyError, ValueError, OSError, subprocess.CalledProcessError):
+        return False
 
 
 def stop_timed_out_session(request):
@@ -187,7 +224,13 @@ def execute(request):
     plan_file = root / 'thirdparty-plan.json'
     plan_before = digest(plan_file) if plan_file.is_file() else None
     if task.get('commit_sha') and before != task['commit_sha']:
-        raise ThirdpartyError('worktree differs from the task commit', 'implementation', 'source')
+        # A develop retry may legitimately start from a worktree whose agent already committed
+        # its single operator commit ahead of the recorded one. Accept that only for develop,
+        # only when the new HEAD is a legal single commit on the task base; the scheduler records
+        # the new commit and bumps the revision when this attempt passes, which invalidates any
+        # artifact bound to the old commit. Every other stage must stay pinned.
+        if not (stage == 'develop' and legal_develop_head(spec, worktree, before)):
+            raise ThirdpartyError('worktree differs from the task commit', 'implementation', 'source')
     build_repo = str(worktree)
     if stage == 'build' and request.get('build_slot'):
         build_repo = request['build_slot']

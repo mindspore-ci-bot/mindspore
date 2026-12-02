@@ -223,6 +223,9 @@ def run(config, task, spec, request):
               'adapter': str(Path(artifact) / overlay['adapter_path']),
               'mindspore_path': str(Path(artifact) / overlay['mindspore_path']),
               'extension': str((Path(artifact) / overlay['extension_file']).resolve()),
+              # Plan argv may reference the task chip (e.g. --thirdparty-chip); it must be the
+              # spec's real chip, never a literal placeholder left for the child process.
+              'chip': spec.get('chip') or config.get('default_chip'),
               'bridge': bridge}
     categories, reports = [], []
     for item in plan['test']['categories']:

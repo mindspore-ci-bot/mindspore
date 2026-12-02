@@ -18,6 +18,21 @@ from opdev.util import alive, boot_id, group_alive, lock, proc_identity, resourc
 
 _NPU_CACHE = {'time': 0.0, 'value': {}}
 
+# Failures the host itself caused and can resolve without touching source, plan or evidence.
+# Only 'environment' qualifies, and even then the summary must name a host-owned cause below;
+# a bare environment failure still needs a human/primary decision.
+AUTO_RETRY_KINDS = frozenset({'build_config'})
+
+# Summaries that name a host-side pin/configuration mismatch the host itself created and that
+# pinning already resolved. A worker that merely disappeared is NOT here: an unexplained death
+# must stay explicitly blocked so it is investigated rather than silently repeated
+# (see tests/test_recovery.py::test_worker_loss_blocks_instead_of_silently_repeating).
+AUTO_RETRY_SUMMARIES = (
+    'configured runner/environment input changed',
+    'thirdparty engine is not pinned',
+    'machine configuration changed',
+)
+
 
 def npu_free_memory(cache_seconds=10):
     """Return {npu_id: free_hbm_mb} from npu-smi, caching briefly.
@@ -122,6 +137,55 @@ class Scheduler:
                 # Never assume a stale PID means its descendants stopped. Locks remain checked on retry.
                 self.complete(attempt, {'status': 'blocked', 'failure_kind': 'environment',
                     'summary': 'Worker interrupted without completion. Inspect log/processes, then resume explicitly.'})
+
+    def automatic_retry(self, task, stage, detail, attempt):
+        """Requeue only failures the host caused and can resolve without changing evidence.
+
+        Deliberately narrow: an auto-retry must never stand in for an operator fix or for a
+        judgement call. The input identity is compared so a retry only repeats the *same* work;
+        if any input changed, the queue keeps the explicit recovery requirement.
+        """
+        limit = self.config.get('max_auto_retries', 2)
+        if limit <= 0:
+            return None
+        kind = detail.get('failure_kind')
+        summary = str(detail.get('summary') or '').lower()
+        # Only summaries that name a host-owned cause qualify. This keeps genuine environment
+        # problems (dead device, missing dependency, provider outage) explicitly blocked.
+        if not any(s in summary for s in AUTO_RETRY_SUMMARIES):
+            return None
+        if kind not in AUTO_RETRY_KINDS and kind != 'build_config':
+            return None
+        if detail.get('retry_exhausted'):
+            return None
+        # A pin/hash mismatch means the running engine may still disagree with the recorded
+        # inputs. Re-queue only when the engine now verifies, otherwise an auto-retry would just
+        # spin on the same mismatch.
+        try:
+            from opdev.thirdparty_worker import verify_engine
+            verify_engine(self.config)
+        except Exception:  # noqa: BLE001 - any verification failure means "do not auto-retry"
+            detail['auto_retry_blocked'] = 'engine still does not verify'
+            return None
+        identity = detail.get('input_identity')
+        # Count previous auto-retries for this task at this stage and revision.
+        rows = self.db.execute(
+            "SELECT result FROM attempts WHERE task_id=? AND stage=? AND revision=? AND id!=?",
+            (task['id'], stage, task['revision'], attempt['id'])).fetchall()
+        count = 0
+        for (raw,) in rows:
+            try:
+                prior = json.loads(raw or '{}')
+            except ValueError:
+                continue
+            if (prior.get('failure_kind') == kind and
+                    prior.get('input_identity') == identity):
+                count += 1
+        if count >= limit:
+            detail['auto_retry_exhausted'] = {'failure_kind': kind, 'count': count}
+            return None
+        detail['auto_retry_count'] = count + 1
+        return {'stage': stage, 'status': 'queued'}
 
     def complete(self, attempt, result):
         task = dict(self.db.execute('SELECT * FROM tasks WHERE id=?', (attempt['task_id'],)).fetchone())
@@ -246,6 +310,15 @@ class Scheduler:
             elif kind == 'review_material' and stage in ('analyze', 'review', 'deliver'):
                 detail['retry_exhausted'] = True
             detail['resolution'] = blocking_resolution(task, detail)
+            # Host-self-healing retries: only for failures that the host itself caused and can
+            # resolve without any source, plan or evidence change. Anything that needs an
+            # operator fix (implementation), an adapter fix (test_adapter/framework) or human
+            # judgement stays explicitly blocked, as before. Each retry is bounded and recorded,
+            # so a repeatedly-self-healing queue still surfaces instead of looping silently.
+            auto = self.automatic_retry(task, stage, detail, attempt)
+            if auto:
+                values.update(**auto)
+                detail['auto_retry'] = {'stage': auto['stage'], 'count': detail['auto_retry_count']}
             values['last_error'] = json.dumps(detail, ensure_ascii=False)
         values['updated'] = time.time()
         with self.db:

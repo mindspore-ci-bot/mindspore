@@ -253,11 +253,25 @@ def run(config, task, spec, request):
                               'build_config', 'build_source')
     env = build_environment(config, values)
     argv = format_argv(build['argv'], values)
+    # Declared execution inputs are the files the build invokes. Two kinds are produced by the
+    # build itself and can only be verified after it runs: anything inside the bridge output
+    # directory, and the SDK probe report (written by sdk_probe after the bridge build).
+    # Everything else must already be present before execution starts.
+    bridge_root = Path(values['bridge'])
+    probe_report = None
+    if build.get('sdk_probe'):
+        probe_report = Path(format_argv([build['sdk_probe']['report'], ], values)[0])
+    deferred_inputs = []
     for name in build.get('execution_inputs', []):
-        values['bridge'] = values['bridge']
-        if not Path(format_argv([name], values)[0]).exists():
-            raise ThirdpartyError('declared build execution input is missing: ' + name,
-                                  'build_config', 'build_input')
+        path = Path(format_argv([name], values)[0])
+        if probe_report is not None and path == probe_report:
+            deferred_inputs.append((name, path))
+        elif not path.is_relative_to(bridge_root):
+            if not path.exists():
+                raise ThirdpartyError('declared build execution input is missing: ' + name,
+                                      'build_config', 'build_input')
+        else:
+            deferred_inputs.append((name, path))
     started = __import__('time').time_ns()
     with (directory / 'build.log').open('wb') as log:
         completed = subprocess.run(argv, cwd=build.get('cwd', '{attempt}') and
@@ -268,11 +282,30 @@ def run(config, task, spec, request):
         raise ThirdpartyError('SDK bridge build failed with exit ' + str(completed.returncode),
                               'build_config', 'bridge_build')
     output = Path(format_argv([build['bridge_output']['path']], values)[0])
-    if not output.is_file() or output.stat().st_mtime_ns < started:
-        raise ThirdpartyError('bridge build produced no fresh extension at ' + str(output),
+    if not output.is_file():
+        raise ThirdpartyError('bridge build produced no extension at ' + str(output),
                               'build_config', 'bridge_output')
+    if output.stat().st_mtime_ns < started:
+        # An incremental rebuild legitimately prints 'ninja: no work to do' and re-copies an
+        # unchanged object. That is only acceptable when the log proves the target was already
+        # up to date AND the extension is newer than every declared source input, so a modified
+        # source can never ride along with a stale object.
+        log_text = (directory / 'build.log').read_text(errors='ignore') if (directory / 'build.log').is_file() else ''
+        if 'no work to do' not in log_text:
+            raise ThirdpartyError('bridge build produced no fresh extension at ' + str(output),
+                                  'build_config', 'bridge_output')
+        sources = [Path(ref['path']) for ref in build.get('inputs', [])
+                   if Path(ref['path']).is_file()
+                   and Path(ref['path']).suffix in ('.cpp', '.cc', '.c', '.h', '.hpp')]
+        if sources and output.stat().st_mtime_ns < max(path.stat().st_mtime_ns for path in sources):
+            raise ThirdpartyError('cached extension is older than a declared source file: ' + str(output),
+                                  'build_config', 'bridge_output')
     cache = verify_cache(values, env)
     core = sdk_probe(build, values, directory)
+    for name, path in deferred_inputs:
+        if not path.exists():
+            raise ThirdpartyError('build declared execution input that the build never produced: ' + name,
+                                  'build_config', 'build_input')
     if execution_fingerprint(plan, 'build') != fingerprint:
         raise ThirdpartyError('build inputs changed during compilation', 'build_config', 'build_input')
     if Path(core['path']).resolve().is_relative_to(Path(config['state']) / 'artifacts'):
