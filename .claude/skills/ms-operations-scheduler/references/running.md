@@ -27,6 +27,8 @@ worker 的原始 JSONL、最终 JSON 和会话 ID 都落盘。Codex 使用精确
 
 每个槽位固定使用 `workspace/slots/<n>/worktree`，完成的算子分支仍保留在 Git 中；下一个算子在同一 checkout 切到自己的分支。`build/` 保留增量编译缓存，`cache/ccache` 保留编译器缓存，不能把旧产物当作新源码的有效验收；每个算子仍按 skill 记录实际构建与加载来源。
 
+机器配置提供的稳定编译器、Python 和构建环境沿用原配置。自行准备且被构建缓存持续引用的编译器启动器、工具及构建环境放在本槽位的 `cache/tools/`，不得绑定单个算子的 TMPDIR、records 或状态。每次正式配置构建前，worker 核对缓存中的编译器启动器、解释器和工具路径；旧任务的临时路径失效时，按目标仓已有配置流程更新为稳定路径，保留有效对象及 ccache。运行包、测试依赖和测试虚拟环境仍放任务 TMPDIR，交付后删除；持久构建工具属于可复用槽位缓存。
+
 worker 的 `TMPDIR` 为槽位 `tmp/<task-id>`。临时测试 worktree、虚拟环境、解包副本放在其中；测试原始报告、构建日志和 reviewer 报告放在 `state/tasks/<id>/records`。正式 PR 核验通过后，宿主注销临时 Git worktree、删除 TMPDIR，清理源码 checkout 内除 `build/` 之外的未跟踪/忽略文件，并删除 build 内的 core dump。清理不会触碰记录目录和编译器缓存。
 
 `cleanup.json` 记录删除范围、保留目录及估算释放字节。清理失败保留槽位并重试，已经成功的发布不重复执行。历史 task.json 指向复用的 checkout，复查历史源码时用交付回执中的 commit 或已保留的算子分支，不能把槽位当前 HEAD 误当历史产物。

@@ -45,7 +45,9 @@ def prompt(cfg, row, directory, device):
 槽位目录：{Path(row['worktree']).parent}
 证据目录：{directory.parent.parent / 'records'} （代码 worktree 外；唯一业务记录保存在这里）
 源码 checkout 和 build/ 是固定编译槽，跨算子复用；ccache 使用槽位 cache/ccache。
-临时包、解包副本、测试仓 worktree、虚拟环境全部放在 TMPDIR 中。不要在槽位其他位置遗留任务目录。
+临时运行包、解包副本、测试仓 worktree、测试虚拟环境放在 TMPDIR 中。不要在槽位其他位置遗留任务目录。
+机器配置提供的稳定编译器、Python 和构建环境沿用原配置。自行准备且会被 build/ 持续引用的编译器启动器、工具和构建环境放在槽位 cache/tools 中，路径保持稳定，工具内容不能绑定某个算子的 TMPDIR、records 或状态。
+正式配置构建前核对复用缓存中的编译器启动器、解释器及工具路径。发现旧任务临时目录引用时，按仓库现有配置流程更新为稳定路径，保留有效编译对象和 ccache，不以清空整个槽位替代修复。
 原始测试报告、构建日志、独立复核报告和发布证据全部保存在上述 records 中，不能仅留在源码/临时目录。
 完成后的执行器会清理 TMPDIR 和 checkout 中除 build/ 外的未跟踪/忽略文件，并删除 build 中的 core dump。
 有需要继续使用的原始证据或产物先归档至 records；不要让清理删除仍需补验的材料。
