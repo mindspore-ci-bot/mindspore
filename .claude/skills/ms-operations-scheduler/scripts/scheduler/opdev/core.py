@@ -107,6 +107,9 @@ def initialize(config_path, state):
     if any(not re.fullmatch(r'\d+', str(d)) for d in devices):
         raise ValueError('devices must contain physical device numbers')
     cfg['devices'] = list(map(str, devices))
+    cfg.setdefault('devices_idle_only', True)
+    if type(cfg['devices_idle_only']) is not bool:
+        raise ValueError('devices_idle_only must be a boolean')
     cfg['device_lock_dir'] = absolute(cfg.get('device_lock_dir', '~/.cache/opdev-device-locks'), config_path.parent)
     if 'verify_command' in cfg and (not isinstance(cfg['verify_command'], list) or not cfg['verify_command']
                                   or not all(isinstance(x, str) for x in cfg['verify_command'])):
@@ -200,7 +203,7 @@ def submit(state, path):
 
 def tasks(state):
     with database(state) as db:
-        return [dict(r) for r in db.execute('SELECT * FROM tasks ORDER BY created,id')]
+        return [dict(r) for r in db.execute('SELECT * FROM tasks ORDER BY rowid')]
 
 
 def update(state, task_id, **values):
@@ -228,7 +231,7 @@ def claim(state, cfg, slot):
         owned = db.execute('SELECT * FROM tasks WHERE slot=?', (slot,)).fetchone()
         if owned:
             return dict(owned) if owned['status'] == 'running' else None
-        row = db.execute("SELECT * FROM tasks WHERE status='queued' ORDER BY created,id LIMIT 1").fetchone()
+        row = db.execute("SELECT * FROM tasks WHERE status='queued' ORDER BY rowid LIMIT 1").fetchone()
         if row is None:
             return None
         worktree = str(Path(cfg['workspace']) / 'slots' / str(slot) / 'worktree')

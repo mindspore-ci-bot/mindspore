@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -51,6 +52,21 @@ def supervisor(state):
     return 0
 
 
+def device_idle(cfg, number):
+    """Wait for foreign jobs too; an unknown/incomplete probe is never free."""
+    if not cfg.get('devices_idle_only', True):
+        return True
+    try:
+        result = subprocess.run(['npu-smi', 'info'], env=core.environment(cfg),
+                                capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if result.returncode or 'Process id' not in result.stdout:
+        return False
+    idle = re.findall(r'No running processes found in NPU (\d+)\s', result.stdout)
+    return str(number) in idle
+
+
 def device(state, argv):
     cfg = core.config(state)
     if argv and argv[0] == '--':
@@ -60,6 +76,7 @@ def device(state, argv):
     if not cfg['devices']:
         raise ValueError('no devices allocated in this machine configuration')
     directory = Path(cfg.get('device_lock_dir', '~/.cache/opdev-device-locks')).expanduser()
+    last_notice = 0
     # One shared lock namespace per host/user, independent of queue or slot.
     while True:
         for number in cfg['devices']:
@@ -67,11 +84,16 @@ def device(state, argv):
             if fd is None:
                 continue
             try:
+                if not device_idle(cfg, number):
+                    continue
                 env = core.environment(cfg)
                 env.update(ASCEND_RT_VISIBLE_DEVICES=number, OPDEV_POOL_DEVICE=number)
                 return subprocess.call(argv, env=env, pass_fds=(fd,))
             finally:
                 os.close(fd)
+        if time.monotonic() - last_notice > 60:
+            print('Waiting for an idle allocated NPU: ' + ','.join(cfg['devices']), file=sys.stderr, flush=True)
+            last_notice = time.monotonic()
         time.sleep(cfg['poll_seconds'])
 
 

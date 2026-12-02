@@ -12,6 +12,7 @@ from unittest import mock
 import yaml
 
 from opdev import agent, core
+from opdev.cli import device_idle
 from opdev.worker import finish, prepare, verify
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,7 +48,8 @@ raise SystemExit(0 if r['ready'] else 1)
         self.settings = {'version': 1, 'slots': 1, 'workspace': str(self.root / 'workspace'),
                          'operator_skill': str(skill), 'python': sys.executable,
                          'poll_seconds': .04, 'retry_seconds': .04, 'max_no_progress_turns': 3,
-                         'devices': ['0'], 'device_lock_dir': str(self.root / 'device-locks'),
+                         'devices': ['0'], 'devices_idle_only': False,
+                         'device_lock_dir': str(self.root / 'device-locks'),
                          'agent': {'kind': 'codex', 'executable': str(fake)},
                          'environment': {'FIXTURE_ROOT': str(self.root), 'FIXTURE_BASE': self.base}}
         self.supervisors = []
@@ -273,6 +275,13 @@ raise SystemExit(0 if r['ready'] else 1)
             core.submit(self.state, file)
         self.assertEqual([r['id'] for r in core.tasks(self.state)], ['same'])
 
+    def test_submission_order_is_preserved_within_one_batch(self):
+        self.init(slots=2)
+        self.submit('z_first', 'a_second')
+        self.assertEqual(core.claim(self.state, self.cfg, 0)['id'], 'z_first')
+        self.assertEqual(core.claim(self.state, self.cfg, 1)['id'], 'a_second')
+        self.assertEqual([r['id'] for r in core.tasks(self.state)], ['z_first', 'a_second'])
+
     def test_reject_old_state_without_modification(self):
         self.state.mkdir()
         (self.state / 'queue.sqlite3').write_text('old queue')
@@ -373,6 +382,19 @@ r=json.loads(p.read_text()); r['end']=time.time(); p.write_text(json.dumps(r))
                                 cwd=self.root, env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn('no devices allocated', result.stderr)
+
+    def test_device_probe_requires_explicit_idle_result(self):
+        cfg = {'devices_idle_only': True}
+        response = subprocess.CompletedProcess([], 0, '| Process id |\n| No running processes found in NPU 7 |\n')
+        with mock.patch('opdev.cli.subprocess.run', return_value=response):
+            self.assertTrue(device_idle(cfg, '7'))
+            self.assertFalse(device_idle(cfg, '0'))
+        for response in (subprocess.CompletedProcess([], 0, 'incomplete output'),
+                         subprocess.CompletedProcess([], 1, 'Process id\nNo running processes found in NPU 7 ')):
+            with mock.patch('opdev.cli.subprocess.run', return_value=response):
+                self.assertFalse(device_idle(cfg, '7'))
+        with mock.patch('opdev.cli.subprocess.run', side_effect=subprocess.TimeoutExpired('npu-smi', 15)):
+            self.assertFalse(device_idle(cfg, '7'))
 
     def test_session_id_mismatch_never_rebinds_task(self):
         self.init()

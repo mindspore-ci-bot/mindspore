@@ -19,7 +19,7 @@ worker 的原始 JSONL、最终 JSON 和会话 ID 都落盘。Codex 使用精确
   --task /path/to/records/task.json --kind pta -- /path/to/python actual_test.py
 ```
 
-有卡时运行并设置 `ASCEND_RT_VISIBLE_DEVICES`，程序内使用逻辑索引 0；没空闲卡就等待，退出后释放。该锁不协调未使用这个入口的其他程序，配置中只登记已经分配给该任务池的设备。多队列使用相同 `device_lock_dir`；默认同一用户的 `~/.cache/opdev-device-locks`。设备命令在调用者的 worker 进程组内，故监管器重启不会释放正在使用的槽位。
+有卡时运行并设置 `ASCEND_RT_VISIBLE_DEVICES`，程序内使用逻辑索引 0；没空闲卡就等待，退出后释放。默认还用 `npu-smi info` 核实所选卡没有其他进程，探测失败也继续等待，不能把失败当成空闲。已由外部系统独占分配的卡可配置 `devices_idle_only: false`；离线假设备测试使用此项。该锁不协调未使用这个入口的其他程序，配置中只登记已经分配给该任务池的设备。多队列使用相同 `device_lock_dir`；默认同一用户的 `~/.cache/opdev-device-locks`。设备命令在调用者的 worker 进程组内，故监管器重启不会释放正在使用的槽位。
 
 ## 完成一个算子后的清理与复用
 
