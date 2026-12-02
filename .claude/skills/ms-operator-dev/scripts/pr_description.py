@@ -372,7 +372,7 @@ def render(data, repository_template, issue, mode='new', root=None, test_prs=Non
         variables.update(test_sources=fields(data['test_sources'], TEST_SOURCES),
                          cpu_diagnostic=text(data['cpu_diagnostic']))
     asset = ROOT / 'assets' / ('pr-' + route + '.md')
-    body = Template(asset.read_text(encoding='utf-8')).substitute(variables)
+    body = Template(asset.read_text(encoding='utf-8')).substitute(variables).rstrip() + '\n'
     validate_body(body, route, mode)
     for name in (Path(__file__), ROOT / 'scripts/method_results.py', asset):
         bindings[str(name)] = hashlib.sha256(name.read_bytes()).hexdigest()

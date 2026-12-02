@@ -209,6 +209,14 @@ class FixedDescription(unittest.TestCase):
         for marker in ('对拍测试仓 PR', '| PyNative |', '| KBK', '| 一阶反向 |', '| 高阶反向 |', '性能验证'):
             self.assertNotIn(marker, body)
 
+    def test_generated_body_already_matches_publication_normalization(self):
+        """The real publication sanitizer must not rewrite either template."""
+        from gitcode_delivery_pr import sanitize_pr_body
+        for route in ('native', 'thirdparty'):
+            data = fixture(self.root, route)
+            body, _ = self.render(data)
+            self.assertEqual(sanitize_pr_body(body, '12'), body)
+
     def test_rendered_body_has_no_unregistered_section(self):
         """Verify rendered body has no unregistered section."""
         body, _ = self.render()
