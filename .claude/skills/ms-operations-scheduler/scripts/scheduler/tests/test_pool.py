@@ -386,6 +386,34 @@ r=json.loads(p.read_text()); r['end']=time.time(); p.write_text(json.dumps(r))
         with self.assertRaisesRegex(ValueError, 'operator'):
             verify(self.cfg, row, directory, {'task_record': str(path)}, turn, [])
 
+    def test_waiting_device_command_picks_up_newly_allocated_device(self):
+        self.init()
+        fd = core.lock(Path(self.cfg['device_lock_dir']) / '0.lock')
+        self.assertIsNotNone(fd)
+        output = self.root / 'selected-device.txt'
+        code = "import os,pathlib;pathlib.Path(os.environ['DEVICE_TEST_OUTPUT']).write_text(os.environ['OPDEV_POOL_DEVICE'])"
+        env = {**os.environ, 'PYTHONPATH': str(ROOT), 'DEVICE_TEST_OUTPUT': str(output)}
+        notice = self.root / 'device-wait.log'
+        with notice.open('w') as log:
+            child = subprocess.Popen([sys.executable, '-m', 'opdev', 'device', '--state', str(self.state),
+                                      '--', sys.executable, '-c', code], cwd=ROOT, env=env,
+                                     stdout=subprocess.DEVNULL, stderr=log)
+        self.extra_children.append(child)
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and 'Waiting for an idle allocated NPU: 0' not in notice.read_text():
+                time.sleep(.02)
+            self.assertIn('Waiting for an idle allocated NPU: 0', notice.read_text())
+            self.assertIsNone(child.poll())
+            self.assertFalse(output.exists())
+            cfg = core.config(self.state)
+            cfg['devices'] = ['0', '1']
+            core.save(self.state / 'config.json', cfg)
+            self.assertEqual(child.wait(timeout=5), 0)
+            self.assertEqual(output.read_text(), '1')
+        finally:
+            os.close(fd)
+
     def test_delivery_identity_cannot_complete_another_task(self):
         self.init()
         self.submit('identity')

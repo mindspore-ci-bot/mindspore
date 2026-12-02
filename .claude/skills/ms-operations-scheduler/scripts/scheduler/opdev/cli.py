@@ -79,6 +79,9 @@ def device(state, argv):
     last_notice = 0
     # One shared lock namespace per host/user, independent of queue or slot.
     while True:
+        # A host may allocate newly idle cards while this command is queued.
+        # Reload before acquiring; an already running command keeps its lock.
+        cfg = core.config(state)
         for number in cfg['devices']:
             fd = core.lock(directory / (number + '.lock'))
             if fd is None:
