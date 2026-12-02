@@ -94,7 +94,25 @@ def cleanup(row, directory):
           'preserved': [str(directory), str(build), str(worktree.parent / 'cache')]})
 
 
+def require_idle_task(row, directory):
+    """A tool may call setsid(); its task identity survives the process group."""
+    expected = {b'OPDEV_POOL_TASK=' + row['id'].encode(),
+                b'OPDEV_POOL_RECORDS=' + str(directory / 'records').encode()}
+    active = []
+    for proc in Path('/proc').iterdir():
+        if not proc.name.isdigit() or int(proc.name) == os.getpid():
+            continue
+        try:
+            if expected.issubset(set((proc / 'environ').read_bytes().split(b'\0'))):
+                active.append(proc.name)
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+    if active:
+        raise ValueError('Task tools still running; delivery/cleanup held for PIDs: ' + ','.join(active))
+
+
 def finish(state, row, directory):
+    require_idle_task(row, directory)
     delivery = json.loads(row['delivery'])
     if git(row['worktree'], 'rev-parse', 'HEAD') != delivery['commit']:
         raise ValueError('source changed after verified delivery; cleanup is held')
@@ -118,6 +136,7 @@ def fingerprint(row, directory):
 
 def verify(cfg, row, directory, result, turn, lock_fds):
     """Use the operator skill's existing delivery gate; do not reimplement it."""
+    require_idle_task(row, directory)
     record_path = Path(result.get('task_record', '')).resolve()
     if not record_path.is_relative_to(directory / 'records'):
         raise ValueError('task_record must be inside this task records directory')
@@ -128,7 +147,12 @@ def verify(cfg, row, directory, result, turn, lock_fds):
     for field, expected in (('operator', spec['operator']), ('repo', row['worktree']),
                             ('base_commit', spec['base']), ('target_repo', spec['target_repo']),
                             ('target_branch', spec['target_branch'])):
-        if record.get(field) != expected:
+        accepted = {expected}
+        if field == 'operator' and expected.startswith('torch.'):
+            # Native task records may omit only the upstream namespace. Keep
+            # the complete function/method path to avoid matching another API.
+            accepted.add(expected.removeprefix('torch.'))
+        if record.get(field) not in accepted:
             raise ValueError('delivery record differs from assigned task: ' + field)
     head = git(row['worktree'], 'rev-parse', 'HEAD')
     if 'verify_command' in cfg:
@@ -197,6 +221,26 @@ def consume(state, cfg, row, directory, turn, lock_fds):
                 raise ValueError('invalid result status')
         except (ValueError, OSError):
             result = {'status': 'continue', 'summary': 'Previous turn did not leave a valid result; read its log and continue.'}
+    # Provider errors are external waits, not failed implementation repairs.
+    exit_path = turn / 'exit.json'
+    if result['status'] == 'continue' and exit_path.exists() and read(exit_path).get('code'):
+        log = turn / 'agent.jsonl'
+        provider_error = ''
+        if log.exists():
+            with log.open(errors='replace') as stream:
+                for line in stream:
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if event.get('type') in ('error', 'turn.failed'):
+                        message = str(event.get('message') or event.get('error', {}).get('message', ''))
+                        if any(marker in message.lower() for marker in
+                               ('usage limit', 'rate limit', 'insufficient_quota')):
+                            provider_error = message[:1000]
+        if provider_error:
+            result = {'status': 'wait', 'summary': 'Provider capacity wait: ' + provider_error,
+                      'retry_after': 600}
     message = str(result.get('summary', ''))[:4000]
     if result['status'] == 'done':
         try:
@@ -265,6 +309,8 @@ def worker(state, slot):
             if group_alive(identity, exclude=os.getpid()):
                 time.sleep(cfg['poll_seconds'])
                 continue
+            # Pick up updated user authorization/model policy between turns.
+            cfg = config(state)
             row = claim(state, cfg, slot)
             if row is None or row['next_run'] > time.time():
                 time.sleep(cfg['poll_seconds'])

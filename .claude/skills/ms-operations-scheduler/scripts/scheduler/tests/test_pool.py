@@ -13,7 +13,7 @@ import yaml
 
 from opdev import agent, core
 from opdev.cli import device_idle
-from opdev.worker import finish, prepare, verify
+from opdev.worker import consume, finish, prepare, require_idle_task, verify
 
 ROOT = Path(__file__).resolve().parents[1]
 FAKE = Path(__file__).with_name('fake_agent.py')
@@ -309,6 +309,40 @@ raise SystemExit(0 if r['ready'] else 1)
             self.assertEqual(cmd[cmd.index('--model') + 1], 'gpt-6.1-sol')
             self.assertIn('model_reasoning_effort="high"', cmd)
 
+    def test_detached_task_tool_prevents_delivery_cleanup(self):
+        records = self.root / 'task/records'
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],
+                                 env={**os.environ, 'OPDEV_POOL_TASK': 'task',
+                                      'OPDEV_POOL_RECORDS': str(records)}, start_new_session=True)
+        self.extra_children.append(child)
+        time.sleep(.05)
+        with self.assertRaisesRegex(ValueError, 'still running'):
+            require_idle_task({'id': 'task'}, records.parent)
+        child.terminate()
+        child.wait(timeout=5)
+        require_idle_task({'id': 'task'}, records.parent)
+
+    def test_provider_limit_preserves_repair_budget_and_task_ownership(self):
+        self.init()
+        self.submit('quota')
+        row = core.claim(self.state, self.cfg, 0)
+        directory = prepare(self.state, row)
+        row.update(session='session-quota', stalled=2, fingerprint='unchanged')
+        core.update(self.state, row['id'], session=row['session'], stalled=2)
+        turn = directory / 'turns/1'
+        turn.mkdir(parents=True)
+        core.save(turn / 'exit.json', {'code': 1})
+        (turn / 'agent.jsonl').write_text(json.dumps({'type': 'turn.failed',
+                    'error': {'message': "You've hit your usage limit."}}) + '\n')
+        with mock.patch('opdev.worker.fingerprint', return_value='unchanged'):
+            consume(self.state, self.cfg, row, directory, turn, [])
+        updated = core.tasks(self.state)[0]
+        self.assertEqual(updated['status'], 'running')
+        self.assertEqual(updated['stalled'], 2)
+        self.assertEqual(updated['slot'], 0)
+        self.assertIn('Provider capacity wait', updated['message'])
+        self.assertGreater(updated['next_run'], time.time() + 590)
+
     def test_device_commands_serialize_and_release(self):
         self.init(slots=3)
         script = self.root / 'device.py'
@@ -328,6 +362,29 @@ r=json.loads(p.read_text()); r['end']=time.time(); p.write_text(json.dumps(r))
         intervals = sorted([core.read(self.root / ('device' + str(i) + '.json')) for i in range(2)], key=lambda r: r['start'])
         self.assertLessEqual(intervals[0]['end'], intervals[1]['start'])
         self.assertEqual([r['device'] for r in intervals], ['0', '0'])
+
+    def test_native_task_operator_may_omit_torch_namespace_only(self):
+        self.init()
+        self.submit('alias')
+        row = core.claim(self.state, self.cfg, 0)
+        directory = prepare(self.state, row)
+        spec = json.loads(row['spec'])
+        spec['operator'] = 'torch.Tensor.unflatten'
+        row['spec'] = json.dumps(spec)
+        path = directory / 'records/task.json'
+        record = {'operator': 'Tensor.unflatten', 'repo': row['worktree'],
+                  'base_commit': spec['base'], 'target_repo': spec['target_repo'],
+                  'target_branch': spec['target_branch'], 'workflow_contract': {'delivery_gate': 1},
+                  'tests': {}, 'delivery': {'pr': 12345}, 'ready': True}
+        core.save(path, record)
+        turn = directory / 'turns/1'
+        turn.mkdir(parents=True)
+        url = verify(self.cfg, row, directory, {'task_record': str(path)}, turn, [])
+        self.assertTrue(url.endswith('/pull/12345'))
+        record['operator'] = 'Tensor.flatten'
+        core.save(path, record)
+        with self.assertRaisesRegex(ValueError, 'operator'):
+            verify(self.cfg, row, directory, {'task_record': str(path)}, turn, [])
 
     def test_delivery_identity_cannot_complete_another_task(self):
         self.init()

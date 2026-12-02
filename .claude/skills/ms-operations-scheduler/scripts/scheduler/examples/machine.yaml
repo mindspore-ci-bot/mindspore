@@ -8,6 +8,7 @@ agent:
   executable: codex
   sandbox: danger-full-access
   # model: your-model
+  # reasoning_effort: high
   # profile: your-codex-profile
 # Only physical devices already allocated to this pool. Fewer than slots is OK.
 devices: []

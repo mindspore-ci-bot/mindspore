@@ -1,6 +1,6 @@
 # 配置与运行
 
-复制 `scripts/scheduler/examples/machine.yaml`，修改本机路径、槽位数、模型及已分配设备。配置在 `init` 时保存到新 state；不随 worker 重启悄悄改变。不要把凭据字面量放入 YAML，使用 `environment: {KEY: {from_env: SOURCE_KEY}}`。初始化不会调用模型、设备或远端发布接口。
+复制 `scripts/scheduler/examples/machine.yaml`，修改本机路径、槽位数、模型及已分配设备。配置在 `init` 时保存到新 state；运行时不重读输入 YAML。`state/config.json` 的模型与用户授权会在回合之间重读；源码/工具版本、槽位、路径和设备分配应保持稳定，变更前先确认相关工具已退出。不要把凭据字面量放入 YAML，使用 `environment: {KEY: {from_env: SOURCE_KEY}}`。初始化不会调用模型、设备或远端发布接口。
 
 ## 一个任务的生命周期
 
@@ -19,7 +19,7 @@ worker 的原始 JSONL、最终 JSON 和会话 ID 都落盘。Codex 使用精确
   --task /path/to/records/task.json --kind pta -- /path/to/python actual_test.py
 ```
 
-有卡时运行并设置 `ASCEND_RT_VISIBLE_DEVICES`，程序内使用逻辑索引 0；没空闲卡就等待，退出后释放。默认还用 `npu-smi info` 核实所选卡没有其他进程，探测失败也继续等待，不能把失败当成空闲。已由外部系统独占分配的卡可配置 `devices_idle_only: false`；离线假设备测试使用此项。该锁不协调未使用这个入口的其他程序，配置中只登记已经分配给该任务池的设备。多队列使用相同 `device_lock_dir`；默认同一用户的 `~/.cache/opdev-device-locks`。设备命令在调用者的 worker 进程组内，故监管器重启不会释放正在使用的槽位。
+有卡时运行并设置 `ASCEND_RT_VISIBLE_DEVICES`，程序内使用逻辑索引 0；没空闲卡就等待，退出后释放。默认还用 `npu-smi info` 核实所选卡没有其他进程，探测失败也继续等待，不能把失败当成空闲。已由外部系统独占分配的卡可配置 `devices_idle_only: false`；离线假设备测试使用此项。该锁不协调未使用这个入口的其他程序，配置中只登记已经分配给该任务池的设备。多队列使用相同 `device_lock_dir`；默认同一用户的 `~/.cache/opdev-device-locks`。设备锁由实际设备命令继承，故监管器重启不会释放正在使用的设备。部分工具会另起进程组，交付与清理前还会按本任务的环境标识检查后台进程。
 
 ## 完成一个算子后的清理与复用
 
@@ -41,9 +41,9 @@ worker 的 `TMPDIR` 为槽位 `tmp/<task-id>`。临时测试 worktree、虚拟�
 
 执行器把结果文件路径和 schema 告知 worker。结果只有 `status`、`summary`、`task_record`、`reason`、`evidence`、`retry_after`。`task_record` 指向任务 `records` 中唯一的业务记录；调度器不要求另一套阶段事实表。
 
-`continue` 自动续接；`wait` 按延迟自动续接，最多每小时检查一次；`blocked` 仅接受带真实文件证据的 `credentials/user_decision/core_mechanism`；`done` 触发交付核验。临时网络或 PR 核验失败交回原会话，并提示实际日志。远端发布结果不确定时先查询，不能重复创建 PR。
+`continue` 自动续接；`wait` 按延迟自动续接，最多每小时检查一次；`blocked` 仅接受带真实文件证据的 `credentials/user_decision/core_mechanism`；`done` 触发交付核验。CLI 明确返回 usage limit、rate limit 或 insufficient_quota 时，保留槽位和原会话，延迟 10 分钟重试，不计作实现无进展。临时网络或 PR 核验失败交回原会话，并提示实际日志。远端发布结果不确定时先查询，不能重复创建 PR。
 
-默认原生交付核验复用完整 `ms-operator-dev/scripts/operator_task.py check --stage delivered`。输入身份必须对应本算子、worktree、固定基线及目标仓/分支；必须开启独立复核/正文生成门禁，且真实 PR 为正式 open 状态。已有 PR 任务填写 `existing_pr` 与已拉取的 `start`，只能交付该 PR。
+默认原生交付核验复用完整 `ms-operator-dev/scripts/operator_task.py check --stage delivered`。输入身份必须对应本算子、worktree、固定基线及目标仓/分支；原生记录仅允许省略接口开头的 `torch.` 命名空间，其余完整路径必须相同；必须开启独立复核/正文生成门禁，且真实 PR 为正式 open 状态。已有 PR 任务填写 `existing_pr` 与已拉取的 `start`，只能交付该 PR。
 
 三方等其他协议在当前算子 skill 中没有原生自动门禁，必须由机器配置明确给出可信 `verify_command` argv，不能冒称默认检查器支持。占位参数仅支持整参数 `{python}`、`{operator_skill}`、`{task_record}`、`{worktree}`。该命令应只读核验对应路线的验收、独立复核、最终源码和远端正式 PR，失败返回非零；禁止用 `true`、文件存在或模型声明替代核验。业务记录仍需提供 operator/repo/base_commit/target_repo/target_branch/delivery.pr 的身份字段。此扩展不会自动扩大原任务的发布授权。
 
@@ -57,3 +57,21 @@ python3 -m unittest discover -s tests -v
 测试使用临时 Git 仓、假 CLI 和假交付检查器，覆盖并发、续接、暂停、崩溃恢复、残留进程、设备锁及拒绝假完成。不调用真实模型、不占 NPU、不发布 PR，不能视为 Ascend 实测。
 
 Codex 可通过 `agent.model` 与 `agent.reasoning_effort` 固定启动和续接的模型及推理档位。`context.agent_model_policy` 传达用户对独立 reviewer 与嵌套子 agent 的相同约束，worker 必须遵守。
+
+## 换机器部署
+
+运行条件为 Linux（`/proc`、`flock`、进程组）、Python 3.10+、Git、PyYAML，以及目标机已配置认证的 Codex 或 OpenCode CLI。需要设备时另外提供匹配的 Ascend 驱动/CANN 与 `npu-smi`。这些是外部依赖，不随 skill 打包，也不假定它们安装在某个用户目录、Conda 环境或 CANN 版本中。
+
+把完整 skill 目录和配套 `ms-operator-dev` 复制到目标机，按示例重新填写目标机路径。两种入口均可使用：
+
+```bash
+# 原目录入口：解释器须已安装 PyYAML。
+OPDEV_PYTHON=/path/to/python3 /path/to/ms-operations-scheduler/scripts/scheduler/bin/opdev --help
+
+# 安装为独立命令，随后可从任何工作目录调用。
+python3 -m venv /path/to/opdev-venv
+/path/to/opdev-venv/bin/python -m pip install /path/to/ms-operations-scheduler/scripts/scheduler
+/path/to/opdev-venv/bin/opdev --help
+```
+
+配置只引用目标机的源码仓、算子 skill、测试仓和运行环境。凭据保留在目标机的客户端配置或环境变量中；不要复制开发机的 `config.json`、认证、state、日志、worktree 或编译缓存作为安装包。新机器使用空 state 初始化，检查 `--help`、提交输入与配置后再启动 worker。`init` 与 `submit` 不调用模型或设备；仅迁移安装包不意味着旧机器运行中的会话或二进制可以直接在新机器恢复。
