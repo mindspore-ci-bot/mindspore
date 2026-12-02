@@ -99,6 +99,8 @@ def initialize(config_path, state):
     agent.setdefault('sandbox', 'danger-full-access')
     if agent['sandbox'] not in ('read-only', 'workspace-write', 'danger-full-access'):
         raise ValueError('invalid agent.sandbox')
+    if agent.get('reasoning_effort') not in (None, 'minimal', 'low', 'medium', 'high', 'xhigh'):
+        raise ValueError('invalid agent.reasoning_effort')
     if not isinstance(cfg.get('environment', {}), dict):
         raise ValueError('environment must map names to strings or {from_env: NAME}')
     devices = cfg.setdefault('devices', [])

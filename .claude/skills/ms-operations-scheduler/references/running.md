@@ -55,3 +55,5 @@ python3 -m unittest discover -s tests -v
 ```
 
 测试使用临时 Git 仓、假 CLI 和假交付检查器，覆盖并发、续接、暂停、崩溃恢复、残留进程、设备锁及拒绝假完成。不调用真实模型、不占 NPU、不发布 PR，不能视为 Ascend 实测。
+
+Codex 可通过 `agent.model` 与 `agent.reasoning_effort` 固定启动和续接的模型及推理档位。`context.agent_model_policy` 传达用户对独立 reviewer 与嵌套子 agent 的相同约束，worker 必须遵守。

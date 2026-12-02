@@ -46,6 +46,7 @@ def prompt(cfg, row, directory, device):
 原始测试报告、构建日志、独立复核报告和发布证据全部保存在上述 records 中，不能仅留在源码/临时目录。
 完成后的执行器会清理 TMPDIR 和 checkout 中除 build/ 外的未跟踪/忽略文件，并删除 build 中的 core dump。
 有需要继续使用的原始证据或产物先归档至 records；不要让清理删除仍需补验的材料。
+模型约束：{json.dumps(cfg.get('context', {}).get('agent_model_policy', {}), ensure_ascii=False)}。如规定模型/推理档位，所有独立 reviewer、恢复的子 agent 和嵌套子 agent 都必须显式遵守，不能提升档位。
 机器输入（路径、芯片、构建参数、测试资产、已授权例外）：{json.dumps(cfg.get('context', {}), ensure_ascii=False)}
 设备池：{cfg['devices']}。所有 NPU 命令，包括基线/探针，都用以下前缀启动：
 {device_command} <完整命令 argv>
@@ -108,6 +109,8 @@ def command(cfg, row, directory, context):
                'sandbox_mode=' + json.dumps(settings['sandbox'])]
         if settings.get('profile'):
             cmd += ['--profile', settings['profile']]
+        if settings.get('reasoning_effort'):
+            cmd += ['-c', 'model_reasoning_effort=' + json.dumps(settings['reasoning_effort'])]
         cmd += ['exec']
         if row.get('session'):
             cmd += ['resume']

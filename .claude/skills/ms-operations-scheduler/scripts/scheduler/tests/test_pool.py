@@ -301,6 +301,14 @@ raise SystemExit(0 if r['ready'] else 1)
         self.assertEqual(cmd[-2:], ['session-exact', '-'])
         self.assertNotIn('--last', cmd)
 
+    def test_codex_model_and_effort_are_explicit_on_start_and_resume(self):
+        self.init()
+        self.cfg['agent'].update(model='gpt-6.1-sol', reasoning_effort='high')
+        for row in ({}, {'session': 'session-exact'}):
+            cmd = agent.command(self.cfg, row, self.root, 'context')
+            self.assertEqual(cmd[cmd.index('--model') + 1], 'gpt-6.1-sol')
+            self.assertIn('model_reasoning_effort="high"', cmd)
+
     def test_device_commands_serialize_and_release(self):
         self.init(slots=3)
         script = self.root / 'device.py'
