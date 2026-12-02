@@ -480,6 +480,108 @@ r=json.loads(p.read_text()); r['end']=time.time(); p.write_text(json.dumps(r))
                 with self.assertRaisesRegex(ValueError, 'operator'):
                     verify(self.cfg, row, directory, {'task_record': str(path)}, turn, [])
 
+    def source_binding_fixture(self):
+        self.init()
+        self.submit('embedding')
+        row = core.claim(self.state, self.cfg, 0)
+        directory = prepare(self.state, row)
+        path = directory / 'records/task.json'
+        spec = json.loads(row['spec'])
+        record = {'source_operator': 'torch.embedding', 'operator': 'mint.nn.functional.embedding',
+                  'repo': row['worktree'], 'base_commit': spec['base'],
+                  'target_repo': spec['target_repo'], 'target_branch': spec['target_branch'],
+                  'workflow_contract': {'delivery_gate': 1}, 'tests': {},
+                  'delivery': {'pr': 12345}, 'ready': True}
+        turn = directory / 'turns/1'
+        turn.mkdir(parents=True)
+        return row, directory, path, record, turn
+
+    def test_explicit_source_binding_preserves_target_for_native_gate(self):
+        row, directory, path, record, turn = self.source_binding_fixture()
+        checker = Path(self.cfg['operator_skill']) / 'scripts/operator_task.py'
+        checker.write_text('''import json, pathlib, sys
+p = pathlib.Path(sys.argv[sys.argv.index('--task') + 1])
+r = json.loads(p.read_text())
+(p.parent / 'check-delivered.json').write_text(json.dumps({
+    'automated_checks_passed': r['ready'], 'operator': r['operator'], 'stage': sys.argv[-1]}))
+raise SystemExit(0 if r['ready'] else 1)
+''')
+        core.save(path, record)
+        url = verify(self.cfg, row, directory, {'task_record': str(path)}, turn, [])
+        self.assertTrue(url.endswith('/pull/12345'))
+        checked = core.read(path.parent / 'check-delivered.json')
+        self.assertEqual(checked['operator'], 'mint.nn.functional.embedding')
+        self.assertEqual(checked['stage'], 'delivered')
+
+    def test_different_target_without_explicit_source_stays_rejected(self):
+        row, directory, path, record, turn = self.source_binding_fixture()
+        record.pop('source_operator')
+        core.save(path, record)
+        with self.assertRaisesRegex(ValueError, 'operator'):
+            verify(self.cfg, row, directory, {'task_record': str(path)}, turn, [])
+
+    def test_explicit_source_must_match_exactly_even_for_legacy_target(self):
+        row, directory, path, record, turn = self.source_binding_fixture()
+        record['operator'] = 'mint.embedding'
+        for source in ('torch.nn.functional.embedding', 'embedding', 'mint.embedding',
+                       '', ' ', None, False, 123, [], {}):
+            with self.subTest(source=source):
+                record['source_operator'] = source
+                core.save(path, record)
+                with self.assertRaisesRegex(ValueError, 'source_operator'):
+                    verify(self.cfg, row, directory, {'task_record': str(path)}, turn, [])
+
+    def test_explicit_binding_requires_nonempty_string_target(self):
+        row, directory, path, record, turn = self.source_binding_fixture()
+        for target in ('', ' ', None, False, 123, [], {}):
+            with self.subTest(target=target):
+                record['operator'] = target
+                core.save(path, record)
+                with self.assertRaises(ValueError):
+                    verify(self.cfg, row, directory, {'task_record': str(path)}, turn, [])
+        record.pop('operator')
+        core.save(path, record)
+        with self.assertRaises(ValueError):
+            verify(self.cfg, row, directory, {'task_record': str(path)}, turn, [])
+
+    def test_explicit_binding_does_not_override_other_task_identity(self):
+        row, directory, path, record, turn = self.source_binding_fixture()
+        for field in ('repo', 'base_commit', 'target_repo', 'target_branch'):
+            with self.subTest(field=field):
+                changed = dict(record, **{field: 'wrong'})
+                core.save(path, changed)
+                with self.assertRaisesRegex(ValueError, field):
+                    verify(self.cfg, row, directory, {'task_record': str(path)}, turn, [])
+
+    def test_explicit_binding_keeps_review_and_report_path_gates(self):
+        row, directory, path, record, turn = self.source_binding_fixture()
+        for contract in (None, {}, {'delivery_gate': 0}):
+            with self.subTest(contract=contract):
+                record['workflow_contract'] = contract
+                core.save(path, record)
+                with self.assertRaisesRegex(ValueError, 'independent review'):
+                    verify(self.cfg, row, directory, {'task_record': str(path)}, turn, [])
+        record['workflow_contract'] = {'delivery_gate': 1}
+        record['tests'] = {'api': {'result_report': {'path': str(self.root / 'outside.json')}}}
+        core.save(path, record)
+        with self.assertRaisesRegex(ValueError, 'raw acceptance reports'):
+            verify(self.cfg, row, directory, {'task_record': str(path)}, turn, [])
+
+    def test_explicit_binding_does_not_make_failed_native_gate_pass(self):
+        row, directory, path, record, turn = self.source_binding_fixture()
+        record['ready'] = False
+        core.save(path, record)
+        with self.assertRaisesRegex(ValueError, 'delivery verification failed'):
+            verify(self.cfg, row, directory, {'task_record': str(path)}, turn, [])
+        self.assertFalse(core.read(path.parent / 'check-delivered.json')['automated_checks_passed'])
+
+    def test_explicit_binding_keeps_head_stability_check(self):
+        row, directory, path, record, turn = self.source_binding_fixture()
+        core.save(path, record)
+        with mock.patch('opdev.worker.git', side_effect=[self.base, 'changed-head']):
+            with self.assertRaisesRegex(ValueError, 'HEAD changed'):
+                verify(self.cfg, row, directory, {'task_record': str(path)}, turn, [])
+
     def test_delivery_identity_cannot_complete_another_task(self):
         self.init()
         self.submit('identity')

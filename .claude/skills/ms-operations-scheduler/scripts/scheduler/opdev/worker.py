@@ -147,6 +147,14 @@ def verify(cfg, row, directory, result, turn, lock_fds):
     for field, expected in (('operator', spec['operator']), ('repo', row['worktree']),
                             ('base_commit', spec['base']), ('target_repo', spec['target_repo']),
                             ('target_branch', spec['target_branch'])):
+        if field == 'operator' and 'source_operator' in record:
+            source = record['source_operator']
+            target = record.get('operator')
+            if not isinstance(source, str) or source != expected:
+                raise ValueError('delivery record differs from assigned task: source_operator')
+            if not isinstance(target, str) or not target.strip():
+                raise ValueError('delivery record needs a nonempty target operator')
+            continue
         accepted = {expected}
         if field == 'operator' and expected.startswith('torch.'):
             # Native task records may omit only the upstream namespace. Keep
