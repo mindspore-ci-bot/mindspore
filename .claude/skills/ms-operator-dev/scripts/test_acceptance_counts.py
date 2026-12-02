@@ -120,5 +120,112 @@ class AcceptanceCounts(unittest.TestCase):
             quality.validate_acceptance(self.root, self.task, self.spec)
 
 
+class ContractAcceptanceCounts(unittest.TestCase):
+    """Factory metadata accepts complete API results without inventing deferments."""
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.baseline = {'case': 'Case.empty', 'status': 'passed'}
+        self.row = {'case': 'Case.empty', 'status': 'metadata_only', 'events': [{
+            'status': 'metadata_only', 'execution': {
+                'public_api': True, 'actual_entry': 'mindspore.mint.empty_strided'},
+            'comparisons': [{'passed': True, 'dtype_check': 'passed',
+                             'shape_check': 'passed', 'numerical_validation': False,
+                             'validation_limit': 'uninitialized_output'}]}]}
+        self.task = {'operator': 'mint.empty_strided',
+                     'public_mechanism_status': 'existing_sufficient', 'public_mechanism_cases': [],
+                     'tests': {'pta': {'effective_checks': 1},
+                               'api': {'verdict': 'passed', 'effective_checks': 2}}}
+        self.spec = {'status': 'reviewed', 'kind': 'contract', 'exceptions': []}
+
+    def ref(self, name, text):
+        path = self.root / name
+        path.write_text(text)
+        return {'path': name, 'sha256': quality.sha(path)}
+
+    def check(self):
+        self.spec['contract_baseline'] = self.ref('baseline.jsonl', json.dumps(self.baseline) + '\n')
+        self.spec['raw_reports'] = [self.ref('metadata.jsonl', json.dumps(self.row) + '\n')]
+        return quality.validate_acceptance(self.root, self.task, self.spec)
+
+    def deferred(self):
+        condition = {'device': 'CPU', 'dtype': 'float32'}
+        self.task.update(public_mechanism_status='scoped_deferred',
+                         public_mechanism_cases=[{'id': 'cpu', 'condition': condition}])
+        self.task['tests']['api'].update(verdict='passed_with_deferred', effective_checks=1)
+        self.spec.update(whole_suite_passed=False,
+                         api_deferred=[{'id': 'cpu', 'case': 'cpu', 'condition': condition,
+                                        'error_signature': 'unsupported CPU'}],
+                         api_junit=self.ref('api.xml', '<testsuite><testcase name="core"/>'
+                             '<testcase name="cpu"><failure message="unsupported CPU"/>'
+                             '</testcase></testsuite>'),
+                         api_unaffected_junit=self.ref('unaffected.xml',
+                             '<testsuite><testcase name="core"/></testsuite>'))
+
+    def test_complete_api_pass_accepts_metadata_without_deferments(self):
+        for explicit_empty in (False, True):
+            with self.subTest(explicit_empty=explicit_empty):
+                if explicit_empty:
+                    self.spec['api_deferred'] = []
+                result = self.check()
+                self.assertEqual((result['methods'], result['metadata_checks'],
+                                  result['numerical_checks'], result['deferred_ids']), (1, 1, 0, []))
+                self.assertFalse(result['whole_suite_passed'])
+
+    def test_incomplete_api_result_is_rejected(self):
+        for verdict, checks in [('failed', 2), ('pending', 2), ('passed_with_deferred', 2),
+                                ('passed', 0), ('passed', -1), ('passed', True),
+                                ('passed', 1.5), ('passed', '2')]:
+            with self.subTest(verdict=verdict, checks=checks):
+                self.task['tests']['api'].update(verdict=verdict, effective_checks=checks)
+                with self.assertRaises(ValueError):
+                    self.check()
+
+    def test_planned_public_case_cannot_disappear_without_api_failure(self):
+        self.task['public_mechanism_cases'] = [{'id': 'cpu'}]
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_metadata_still_requires_baseline_public_entry_and_exact_count(self):
+        original = copy.deepcopy(self.row)
+        changes = [({'public_api': False}, None),
+                   ({'actual_entry': 'mindspore.ops.empty'}, None),
+                   ({}, {'passed': False}), ({}, {'dtype_check': 'failed'}),
+                   ({}, {'shape_check': 'failed'}), ({}, {'numerical_validation': True}),
+                   ({}, {'validation_limit': 'accuracy'})]
+        for execution, comparison in changes:
+            with self.subTest(execution=execution, comparison=comparison):
+                self.row = copy.deepcopy(original)
+                event = self.row['events'][0]
+                event['execution'].update(execution)
+                event['comparisons'][0].update(comparison or {})
+                with self.assertRaises(ValueError):
+                    self.check()
+        self.row = original
+        self.baseline['status'] = 'failed'
+        with self.assertRaisesRegex(ValueError, 'passing original PTA baseline'):
+            self.check()
+        self.baseline['status'] = 'passed'
+        self.task['tests']['pta']['effective_checks'] = 2
+        with self.assertRaisesRegex(ValueError, 'metadata check count differs'):
+            self.check()
+
+    def test_scoped_api_failure_still_requires_matching_raw_evidence(self):
+        self.deferred()
+        result = self.check()
+        self.assertEqual((result['deferred_ids'], result['api_passed_cases'],
+                          result['api_failed_cases']), (['cpu'], 1, 1))
+        self.spec['api_deferred'][0]['error_signature'] = 'different failure'
+        with self.assertRaisesRegex(ValueError, 'signature changed'):
+            self.check()
+
+    def test_declared_api_deferment_still_requires_scoped_plan(self):
+        self.deferred()
+        self.task['public_mechanism_status'] = 'existing_sufficient'
+        with self.assertRaisesRegex(ValueError, 'reviewed scoped decision'):
+            self.check()
+
+
 if __name__ == '__main__':
     unittest.main()

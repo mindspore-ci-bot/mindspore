@@ -230,7 +230,14 @@ def validate_contract_acceptance(root, task, spec):
                     metadata += 1
     require(methods and metadata == task['tests']['pta']['effective_checks'],
             'PTA metadata check count differs from raw target evidence')
-    api = validate_api_deferments(root, task, spec)
+    if spec.get('api_deferred'):
+        api = validate_api_deferments(root, task, spec)
+    else:
+        api_result = task['tests'].get('api', {})
+        checks = api_result.get('effective_checks')
+        require(api_result.get('verdict') == 'passed' and type(checks) is int and checks > 0,
+                'complete contract API acceptance must pass with effective checks')
+        api = {'deferred_ids': []}
     require(set(api['deferred_ids']) == {item['id'] for item in task.get('public_mechanism_cases', [])},
             'planned public-mechanism deferments lack API failures')
     return {'methods': methods, 'metadata_checks': metadata, 'numerical_checks': 0,
