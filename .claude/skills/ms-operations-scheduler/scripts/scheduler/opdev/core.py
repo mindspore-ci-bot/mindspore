@@ -253,7 +253,9 @@ def resume(state, task_id):
 
 def environment(cfg):
     # Avoid accidentally selecting the old stage handoff protocol in nested agents.
-    env = {k: v for k, v in os.environ.items() if not k.startswith('OPDEV_')}
+    task_identity = {'OPDEV_POOL_TASK', 'OPDEV_POOL_RECORDS'}
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith('OPDEV_') or k in task_identity}
     for key, value in cfg.get('environment', {}).items():
         if isinstance(value, dict):
             name = value.get('from_env')

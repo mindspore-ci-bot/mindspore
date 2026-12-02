@@ -414,6 +414,39 @@ r=json.loads(p.read_text()); r['end']=time.time(); p.write_text(json.dumps(r))
         finally:
             os.close(fd)
 
+    def test_orphan_device_command_keeps_task_identity_for_cleanup_guard(self):
+        self.init()
+        directory = self.root / 'task'
+        ready = self.root / 'device-child.json'
+        script = self.root / 'device-child.py'
+        script.write_text("import os,time,json,pathlib\nos.setsid()\n"
+                          "pathlib.Path(os.environ['DEVICE_READY']).write_text(json.dumps({'pid':os.getpid()}))\n"
+                          "time.sleep(30)\n")
+        env = {**os.environ, 'PYTHONPATH': str(ROOT), 'DEVICE_READY': str(ready),
+               'OPDEV_POOL_TASK': 'task', 'OPDEV_POOL_RECORDS': str(directory / 'records')}
+        parent = subprocess.Popen([sys.executable, '-m', 'opdev', 'device', '--state', str(self.state),
+                                   '--', sys.executable, str(script)], cwd=ROOT, env=env,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.extra_children.append(parent)
+        detached = None
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not ready.exists():
+                time.sleep(.02)
+            self.assertTrue(ready.exists())
+            detached = json.loads(ready.read_text())['pid']
+            parent.terminate()
+            parent.wait(timeout=5)
+            self.assertIsNotNone(core.process(detached))
+            with self.assertRaisesRegex(ValueError, 'still running'):
+                require_idle_task({'id': 'task'}, directory)
+        finally:
+            if detached is not None:
+                try:
+                    os.kill(detached, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+
     def test_delivery_identity_cannot_complete_another_task(self):
         self.init()
         self.submit('identity')
