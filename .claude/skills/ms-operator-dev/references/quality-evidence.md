@@ -15,7 +15,7 @@
 | `chip_coverage` | 按 [芯片分支覆盖](chip-coverage.md) 分开记录实现/验证芯片，固定 PTA 共用/A5 路由及 MS 对应状态；首次编译前不能遗留 planned。 |
 | `support_matrix` | `status: reviewed`；`rows` 每行含 chip、dtype、forward/backward（supported/unsupported/not_in_scope）、validation（runtime/source_only/not_run）、sources 和 branches（对应 chip_coverage 的分支 id）；目标芯片和相关分支不能缺行。实测行另有 tests，非实测行说明 reason。对照 PTA/CANN/MS 的能力后标测试覆盖，不根据已有用例推断所有能力。 |
 | `output_memory` | reviewed 时记录 inference、allocation、write_type、size_update、copy_size 及 evidence；不适用须说明原因。类型/索引位宽/动态 shape 的改动必须检查整个描述链。 |
-| `acceptance` | reviewed；kind 为 numerical 或 contract；raw_reports 引用原始 methods JSONL；whole_suite_passed 按原始状态填写。例外按方法逐项绑定条件、范围依据和错误签名，不能把适配阻塞纳入“通过”。 |
+| `acceptance` | reviewed；kind 为 numerical、contract 或显式启用的 mixed_contract；raw_reports 引用原始 methods JSONL；whole_suite_passed 按原始状态填写。例外按方法逐项绑定条件、范围依据和错误签名，不能把适配阻塞纳入“通过”。 |
 | `documentation` | 新增/接口变更必须 reviewed；skill 引用实际 ms-document 文件；english/chinese 覆盖任务列出的真实源文件。checks 中 source_format、dtype_support、bilingual、examples 分别 passed 并引用证据；build 独立记录 passed 或带原因的 not_run。无接口/文档变化才可有依据地 not_applicable。 |
 | `logs` | reviewed；files 列出需要审阅的嵌套执行日志，工具还检查各验收命令的日志。旧格式按行核验；新 schema=2 由宿主生成所有 ERROR/Traceback 的原始位置及摘要，agent 按根因组填一次状态、reason、impact 和 evidence。 |
 | `retrospective` | complete；events 包含 observed、category、action、verification、evidence。user_summary 写给用户看，涵盖失败、规则缺口/执行违反、已修正和未闭环项；最终回复必须给出。 |
@@ -69,3 +69,16 @@ pre-push 一次收集各质量部分的问题，报告包含稳定 code、sectio
 ## 固定 PR 正文的 case 来源
 
 完整逐阶段数值与异常契约继续按本文保存，正文按 [固定模板](pr-template.md) 只显示 case 通过率及失败原因。原生 PTA 的完整原始 JSONL 和 manifest 引用冻结在 `quality.acceptance.original_reports`，完整映射报告沿用 raw_reports；正文不得另选上游状态或只选通过文件。ATK 使用逐例 canonical rows 时，上游来源冻结在 original_atk_reports；无逐例报告的完整全通过原日志可作为双端执行证据。API 原始 rows 和外层 JUnit 通过 verification 关联、去重，不能把外层核心复跑当新场景。字段见 [材料协议](pr-materials.md)。这些字段只引用原始文件，不手抄计数，也不改写旧报告。
+
+
+## 优化器混合契约
+
+优化器原测同时包含构造器元数据、源 assertRaises 异常契约和真实 step 时，使用
+`kind: mixed_contract`、`count_unit: passed_methods`、`target_public_only: true`。
+原始状态保留 passed/metadata_only，不把构造器包装成数值通过。
+构造器事件须记录 optimizer 公开入口、constructor 阶段、真实递归 contract_checks；
+负例须保留源断言标识、预期类型、实际异常继承链、消息和同入口 constructor 拒绝记录。
+step 的 comparisons 明确标记 `optimizer_stage: before_step/after_step`，只有 after_step
+参数和状态输出进入数值统计。Tensor 学习率等构造超参数只计契约；CPU reference 与
+NPU reference 仍按原始 reference_device 分开披露。缺调用、缺比较、错误阶段、未分类失败
+继续阻断，混合契约不提供延期或跳过必验范围的豁免。

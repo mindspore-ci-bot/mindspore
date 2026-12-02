@@ -409,10 +409,62 @@ def source_assertion(event, contract, negative, operator):
                                re.search(pattern, str(negative.get('error', ''))) is not None)
 
 
+def optimizer_metadata(event, operator):
+    """Validate observed constructor metadata without calling it numerical precision."""
+    execution = event.get('execution') or {}
+    forward = event.get('forward') or {}
+    require(event.get('phase') == 'constructor' and execution.get('phase') == 'constructor' and
+            execution.get('entry_kind') == 'optimizer' and execution.get('public_api') is True and
+            execution.get('actual_entry') == 'mindspore.' + operator and forward.get('passed') is True and
+            forward.get('numerical_validation') is False and
+            forward.get('validation_limit') == 'optimizer_constructor_contract',
+            'unverified optimizer constructor metadata')
+    checks = event.get('contract_checks')
+    require(isinstance(checks, list) and checks, 'constructor lacks recorded contract comparisons')
+    def checked(item):
+        require(isinstance(item, dict) and item.get('passed') is True, 'failed constructor contract comparison')
+        if 'children' in item:
+            require(isinstance(item['children'], list), 'invalid constructor comparison tree')
+            return sum(checked(child) for child in item['children'])
+        elif item.get('kind') != 'scalar':
+            require(item.get('dtype_check') == 'passed' and item.get('shape_check') == 'passed',
+                    'constructor tensor metadata mismatch')
+        return 1
+    require(sum(checked(item) for item in checks + event.get('comparisons', [])) > 0,
+            'constructor comparison tree has no checked leaves')
+
+
+def constructor_exception(event, operator):
+    """Require the real source assertion and native constructor rejection evidence."""
+    execution = event.get('execution') or {}
+    negative = event.get('negative_check') or {}
+    contract = event.get('exception_contract') or {}
+    expected = contract.get('expected_types')
+    mro = negative.get('exception_mro')
+    pattern = contract.get('pattern')
+    forward = event.get('forward') or {}
+    errors = [event.get('pta_error'), negative.get('error')]
+    valid_messages = (all(isinstance(error, str) and error for error in errors) and
+                      (pattern is None or (isinstance(pattern, str) and
+                       all(re.search(pattern, error) is not None for error in errors))))
+    return (event.get('phase') == 'constructor' and execution.get('phase') == 'constructor' and
+            execution.get('entry_kind') == 'optimizer' and event.get('exception_source') == 'source_assertion' and
+            negative.get('phase') == 'constructor' and negative.get('execution') == execution and
+            execution.get('actual_entry') == 'mindspore.' + operator and execution.get('public_api') is True and
+            isinstance(expected, list) and bool(expected) and all(isinstance(name, str) and name for name in expected) and
+            isinstance(mro, list) and bool(mro) and all(isinstance(name, str) and name for name in mro) and
+            bool(set(expected).intersection(mro)) and valid_messages and forward.get('passed') is True and
+            forward.get('numerical_validation') is False and
+            forward.get('validation_limit') == 'source_constructor_exception')
+
+
 def validate_acceptance(root, task, spec):
     require(spec.get('status') == 'reviewed', 'acceptance scope not reviewed')
     if spec.get('kind') == 'contract':
         return validate_contract_acceptance(root, task, spec)
+    if spec.get('kind') == 'mixed_contract':
+        require(spec.get('count_unit') == 'passed_methods' and spec.get('target_public_only') is True,
+                'mixed contracts require passed_methods and exact public target checks')
     scoped = {item['id']: item for item in task.get('public_mechanism_cases', [])}
     api = validate_api_deferments(root, task, spec) if spec.get('api_deferred') else {}
     native = validate_native_deferments(root, task, spec) if spec.get('native_deferred') else {}
@@ -426,6 +478,31 @@ def validate_acceptance(root, task, spec):
             require(ident not in rows, 'duplicate method evidence: ' + repr(ident))
             rows[ident] = row
     require(rows, 'no observed methods')
+    originals = {}
+    original_scope = set()
+    if spec.get('kind') == 'mixed_contract':
+        for reference in spec.get('original_reports', []):
+            require(reference.get('format') == 'jsonl' and reference.get('manifest'),
+                    'mixed contracts need frozen original JSONL and manifest')
+            manifest = json.loads(artifact(root, reference['manifest']).read_text())
+            original_rows = [json.loads(line) for line in artifact(root, reference).read_text().splitlines()]
+            sources = {original.get('source', '') for original in original_rows}
+            for job in manifest['jobs']:
+                if job['file'] in sources:
+                    original_scope.update((job['file'], case.removeprefix('__main__.'))
+                                          for case in job['runtime_methods'])
+            for original in original_rows:
+                case = original['case'].removeprefix('__main__.')
+                ident = (original.get('source', ''), case)
+                require(ident not in originals, 'duplicate original mixed contract method')
+                jobs = [job for job in manifest['jobs'] if job['file'] == ident[0]]
+                require(len(jobs) == 1 and case in jobs[0]['runtime_methods'],
+                        'mixed original method differs from manifest')
+                require(ident in rows and rows[ident].get('upstream_sha256') == jobs[0]['upstream_sha256'],
+                        'mixed original/mapped source changed')
+                originals[ident] = original
+        require(originals and originals.keys() == rows.keys() == original_scope,
+                'mixed original/mapped method scope differs from complete manifest')
     exceptions = spec.get('exceptions', [])
     by_case = {}
     for item in exceptions:
@@ -437,6 +514,7 @@ def validate_acceptance(root, task, spec):
         require(ident not in by_case, 'duplicate exception method: ' + repr(ident))
         by_case[ident] = item
     numerical = 0
+    optimizer_output_by_reference = {}
     expected_exception_checks = 0
     excluded_out = 0
     empty_metadata = supplemental_numeric = supplemental_metadata = 0
@@ -450,13 +528,20 @@ def validate_acceptance(root, task, spec):
 
     for ident, row in rows.items():
         name = ident[1]
-        if row['status'] == 'passed':
+        if row['status'] == 'passed' or (row['status'] == 'metadata_only' and spec.get('kind') == 'mixed_contract'):
             require(ident not in by_case, 'passing method incorrectly listed as exception')
             require(row.get('events'), 'passing method has no observed API event: ' + name)
+            if spec.get('kind') == 'mixed_contract':
+                require(row.get('source_status') == 'passed' and originals[ident]['status'] == 'passed',
+                        'mixed contract lacks passing original source method: ' + name)
+            if row['status'] == 'metadata_only':
+                require(all(event.get('status') == 'metadata_only' and is_target(event)
+                            for event in row['events']), 'metadata method contains other event kinds')
             method_checks = method_metadata = 0
             method_passes += 1
             observed_calls = 0
             expected_raises = 0
+            constructor_contracts = 0
             for event in row.get('events', []):
                 if event.get('status') == 'excluded_out':
                     require(authorized_out(event), 'invalid out exclusion in passing method: ' + name)
@@ -468,23 +553,55 @@ def validate_acceptance(root, task, spec):
                 if event.get('status') == 'both_raised':
                     contract = event.get('exception_contract') or {}
                     negative = event.get('negative_check') or {}
+                    constructor = spec.get('kind') == 'mixed_contract' and constructor_exception(event, task['operator'])
                     require(source_assertion(event, contract, negative, task['operator']) and
-                            event.get('phase') == 'isolated_exception_check' and
+                            (event.get('phase') == 'isolated_exception_check' or constructor) and
                             bool(event.get('pta_error')) and
                             negative.get('status') == 'rejected' and bool(negative.get('error')) and
-                            negative.get('phase') == 'forward' and
+                            negative.get('phase') == ('constructor' if constructor else 'forward') and
                             all(contract.get(key) is True for key in
                                 ('type_matches', 'message_matches', 'phase_matches')) and
                             event.get('difference') is None and not event.get('comparisons'),
                             'unverified expected exception in passing method: ' + name)
                     expected_raises += 1
                     continue
+                if event.get('status') == 'metadata_only':
+                    require(spec.get('kind') == 'mixed_contract', 'optimizer metadata requires mixed_contract opt-in')
+                    optimizer_metadata(event, task['operator'])
+                    constructor_contracts += 1
+                    continue
                 require(event.get('status') == 'passed', 'hidden failure in passing method: ' + name)
-                values, metadata = comparison_counts(event)
+                comparison_event = event
+                if spec.get('kind') == 'mixed_contract':
+                    execution = event.get('execution') or {}
+                    require(execution.get('entry_kind') == 'optimizer' and event.get('phase') == 'step' and
+                            execution.get('phase') == 'step', 'unexpected optimizer numerical phase')
+                    checks = event.get('comparisons', [])
+                    devices = event.get('reference_devices')
+                    require(isinstance(devices, list) and devices and
+                            all(isinstance(device, str) and device for device in devices),
+                            'optimizer step lacks reference devices')
+                    require(checks and all(isinstance(check.get('reference_device'), str) and
+                            check['reference_device'] in devices for check in checks),
+                            'optimizer comparison reference device missing or changed')
+                    require(checks and all(check.get('optimizer_stage') in ('before_step', 'after_step') and
+                            check.get('passed') is True and check.get('dtype_check') == 'passed' and
+                            check.get('shape_check') == 'passed' for check in checks),
+                            'optimizer comparisons need verified before/after-step roles')
+                    comparison_event = dict(event, comparisons=[check for check in checks
+                                            if check['optimizer_stage'] == 'after_step'])
+                    require(comparison_event['comparisons'], 'optimizer step lacks output comparisons')
+                values, metadata = comparison_counts(comparison_event)
+                if spec.get('kind') == 'mixed_contract':
+                    for check in comparison_event.get('comparisons', []):
+                        if check.get('numerical_validation') is True:
+                            device = check['reference_device']
+                            optimizer_output_by_reference[device] = optimizer_output_by_reference.get(device, 0) + 1
                 method_checks += values
                 method_metadata += metadata
-            if spec.get('kind') == 'numerical':
-                require(method_checks + method_metadata > 0 or (expected_raises > 0 and expected_raises == observed_calls),
+            if spec.get('kind') in ('numerical', 'mixed_contract'):
+                require(method_checks + method_metadata > 0 or (expected_raises + constructor_contracts > 0 and
+                        expected_raises + constructor_contracts == observed_calls),
                         'method has no effective numerical comparison or verified exception: ' + name)
             numerical += method_checks
             empty_metadata += method_metadata
@@ -623,9 +740,10 @@ def validate_acceptance(root, task, spec):
                 'whole-call coverage claim differs from raw events')
         if excluded_out:
             require(spec.get('scope_note'), 'out exclusions need a scope note')
-    whole = all(row['status'] == 'passed' for row in rows.values()) and not api.get('deferred_ids') and not native.get('deferred_ids')
+    whole = all(row['status'] == 'passed' or (row['status'] == 'metadata_only' and
+                spec.get('kind') == 'mixed_contract') for row in rows.values()) and not api.get('deferred_ids') and not native.get('deferred_ids')
     require(spec.get('whole_suite_passed') is whole, 'whole-suite claim differs from raw results')
-    if spec.get('kind') == 'numerical':
+    if spec.get('kind') in ('numerical', 'mixed_contract'):
         unit = spec.get('count_unit', 'legacy_numeric_checks')
         require(unit in ('legacy_numeric_checks', 'numeric_checks', 'target_checks', 'passed_methods'), 'unknown acceptance count unit')
         reported = numerical + (expected_exception_checks if spec.get('count_expected_exceptions') else 0)
@@ -635,7 +753,8 @@ def validate_acceptance(root, task, spec):
             reported += empty_metadata
         elif unit == 'passed_methods':
             reported = method_passes
-        require(numerical + empty_metadata > 0 and reported == task['tests']['pta']['effective_checks'],
+        require((numerical + empty_metadata > 0 or (spec.get('kind') == 'mixed_contract' and method_passes > 0))
+                and reported == task['tests']['pta']['effective_checks'],
                 'effective comparison/exception count differs from raw target evidence')
         if 'expected_exception_checks' in spec:
             require(spec['expected_exception_checks'] == expected_exception_checks,
@@ -643,6 +762,7 @@ def validate_acceptance(root, task, spec):
     else:
         require(spec.get('kind') == 'contract', 'unknown acceptance kind')
     return {'methods': len(rows), 'numerical_checks': numerical,
+            'optimizer_output_checks_by_reference': optimizer_output_by_reference,
             'empty_metadata_checks': empty_metadata, 'passed_methods': method_passes,
             'supplemental_numerical_checks': supplemental_numeric,
             'supplemental_empty_metadata_checks': supplemental_metadata,
