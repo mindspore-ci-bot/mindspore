@@ -447,6 +447,39 @@ r=json.loads(p.read_text()); r['end']=time.time(); p.write_text(json.dumps(r))
                 except ProcessLookupError:
                     pass
 
+    def test_native_mint_namespace_preserves_complete_api_identity(self):
+        self.init()
+        self.submit('mint-names')
+        row = core.claim(self.state, self.cfg, 0)
+        directory = prepare(self.state, row)
+        spec = json.loads(row['spec'])
+        path = directory / 'records/task.json'
+        record = {'repo': row['worktree'], 'base_commit': spec['base'],
+                  'target_repo': spec['target_repo'], 'target_branch': spec['target_branch'],
+                  'workflow_contract': {'delivery_gate': 1}, 'tests': {},
+                  'delivery': {'pr': 12345}, 'ready': True}
+        turn = directory / 'turns/1'
+        turn.mkdir(parents=True)
+        for suffix in ('_fused_adamw_', 'empty_strided', 'optim.SparseAdam'):
+            with self.subTest(api=suffix):
+                spec['operator'] = 'torch.' + suffix
+                row['spec'] = json.dumps(spec)
+                record['operator'] = 'mint.' + suffix
+                core.save(path, record)
+                self.assertTrue(verify(self.cfg, row, directory, {'task_record': str(path)}, turn, [])
+                                .endswith('/pull/12345'))
+        for assigned, wrong in [('torch.empty_strided', 'mint.empty_permuted'),
+                                ('torch._fused_adamw_', 'mint._fused_adam_'),
+                                ('torch.embedding', 'mint.nn.functional.embedding'),
+                                ('torch.Tensor.unflatten', 'mint.Tensor.unflatten')]:
+            with self.subTest(assigned=assigned, wrong=wrong):
+                spec['operator'] = assigned
+                row['spec'] = json.dumps(spec)
+                record['operator'] = wrong
+                core.save(path, record)
+                with self.assertRaisesRegex(ValueError, 'operator'):
+                    verify(self.cfg, row, directory, {'task_record': str(path)}, turn, [])
+
     def test_delivery_identity_cannot_complete_another_task(self):
         self.init()
         self.submit('identity')

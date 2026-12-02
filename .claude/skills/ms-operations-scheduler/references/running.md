@@ -45,7 +45,7 @@ worker 的 `TMPDIR` 为槽位 `tmp/<task-id>`。临时测试 worktree、虚拟�
 
 `continue` 自动续接；`wait` 按延迟自动续接，最多每小时检查一次；`blocked` 仅接受带真实文件证据的 `credentials/user_decision/core_mechanism`；`done` 触发交付核验。CLI 明确返回 usage limit、rate limit 或 insufficient_quota 时，保留槽位和原会话，延迟 10 分钟重试，不计作实现无进展。临时网络或 PR 核验失败交回原会话，并提示实际日志。远端发布结果不确定时先查询，不能重复创建 PR。
 
-默认原生交付核验复用完整 `ms-operator-dev/scripts/operator_task.py check --stage delivered`。输入身份必须对应本算子、worktree、固定基线及目标仓/分支；原生记录仅允许省略接口开头的 `torch.` 命名空间，其余完整路径必须相同；必须开启独立复核/正文生成门禁，且真实 PR 为正式 open 状态。已有 PR 任务填写 `existing_pr` 与已拉取的 `start`，只能交付该 PR。
+默认原生交付核验复用完整 `ms-operator-dev/scripts/operator_task.py check --stage delivered`。输入身份必须对应本算子、worktree、固定基线及目标仓/分支；原生记录允许 Tensor 方法省略开头的 `torch.`，普通 ATen 则允许对应的 `mint.` 命名空间；其余完整接口路径必须相同，不通过末尾同名匹配不同层级的接口；必须开启独立复核/正文生成门禁，且真实 PR 为正式 open 状态。已有 PR 任务填写 `existing_pr` 与已拉取的 `start`，只能交付该 PR。
 
 三方等其他协议在当前算子 skill 中没有原生自动门禁，必须由机器配置明确给出可信 `verify_command` argv，不能冒称默认检查器支持。占位参数仅支持整参数 `{python}`、`{operator_skill}`、`{task_record}`、`{worktree}`。该命令应只读核验对应路线的验收、独立复核、最终源码和远端正式 PR，失败返回非零；禁止用 `true`、文件存在或模型声明替代核验。业务记录仍需提供 operator/repo/base_commit/target_repo/target_branch/delivery.pr 的身份字段。此扩展不会自动扩大原任务的发布授权。
 

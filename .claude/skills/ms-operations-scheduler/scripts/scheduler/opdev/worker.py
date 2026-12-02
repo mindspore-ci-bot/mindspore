@@ -151,7 +151,10 @@ def verify(cfg, row, directory, result, turn, lock_fds):
         if field == 'operator' and expected.startswith('torch.'):
             # Native task records may omit only the upstream namespace. Keep
             # the complete function/method path to avoid matching another API.
-            accepted.add(expected.removeprefix('torch.'))
+            suffix = expected.removeprefix('torch.')
+            accepted.add(suffix)
+            if not suffix.startswith('Tensor.'):
+                accepted.add('mint.' + suffix)
         if record.get(field) not in accepted:
             raise ValueError('delivery record differs from assigned task: ' + field)
     head = git(row['worktree'], 'rev-parse', 'HEAD')
