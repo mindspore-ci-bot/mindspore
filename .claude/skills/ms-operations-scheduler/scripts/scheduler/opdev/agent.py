@@ -8,7 +8,7 @@ import shlex
 import subprocess
 import time
 
-from .core import environment, read, save, update
+from .core import environment, save, update
 
 SCHEMA = {
     'type': 'object', 'additionalProperties': False,
@@ -76,7 +76,8 @@ def prompt(cfg, row, directory, device):
 def session_from_event(event, kind):
     if not isinstance(event, dict):
         return None
-    value = (event.get('thread_id') if event.get('type') == 'thread.started' else None) if kind == 'codex' else event.get('sessionID')
+    value = ((event.get('thread_id') if event.get('type') == 'thread.started' else None)
+             if kind == 'codex' else event.get('sessionID'))
     if value is not None and (not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_-]{8,160}', value)):
         raise ValueError('invalid session id emitted by CLI')
     return value
@@ -92,9 +93,10 @@ def remember(state, row, directory, session):
 
 
 def recover_session(state, row, directory):
+    """Recover the original session identity from persisted CLI events."""
     log = directory / 'agent.jsonl'
     if log.exists():
-        with log.open(errors='replace') as stream:
+        with log.open(errors='replace', encoding='utf-8') as stream:
             for line in stream:
                 try:
                     event = json.loads(line)
@@ -106,6 +108,7 @@ def recover_session(state, row, directory):
 
 
 def command(cfg, row, directory, context):
+    """Build the configured CLI argv for a new or resumed session."""
     settings = cfg['agent']
     binary, kind = settings['executable'], settings['kind']
     if kind == 'codex':
@@ -137,9 +140,10 @@ def command(cfg, row, directory, context):
 
 
 def run(state, cfg, row, directory, device, lock_fds):
+    """Run one CLI turn and persist its events and exit status."""
     row['kind'] = cfg['agent']['kind']
     context = prompt(cfg, row, directory, device)
-    (directory / 'prompt.txt').write_text(context)
+    (directory / 'prompt.txt').write_text(context, encoding='utf-8')
     save(directory / 'schema.json', SCHEMA)
     env = environment(cfg)
     slot = Path(row['worktree']).parent
@@ -156,7 +160,7 @@ def run(state, cfg, row, directory, device, lock_fds):
     if row['kind'] == 'opencode' and row.get('session'):
         # Some CLI releases create unknown IDs. Verify before resuming.
         checked = subprocess.run([cfg['agent']['executable'], 'export', row['session'], '--sanitize'],
-                                 cwd=row['worktree'], env=env, capture_output=True, text=True, timeout=30)
+                                 cwd=row['worktree'], env=env, capture_output=True, text=True, timeout=30, check=False)
         try:
             record = json.loads(checked.stdout)
             actual = record.get('id') or record.get('info', {}).get('id')
@@ -168,7 +172,10 @@ def run(state, cfg, row, directory, device, lock_fds):
     # This process and all tools stay in the worker's process group. A dead
     # supervisor cannot free this slot while the CLI/build remains alive.
     with (directory / 'prompt.txt').open('rb') as source, (directory / 'agent.jsonl').open('ab') as log:
-        child = subprocess.Popen(cmd, cwd=row['worktree'], stdin=source if row['kind'] == 'codex' else subprocess.DEVNULL,
+        # The explicit wait/terminate/kill paths below own this child and its bounded shutdown.
+        # pylint: disable-next=consider-using-with
+        child = subprocess.Popen(cmd, cwd=row['worktree'],
+                                 stdin=source if row['kind'] == 'codex' else subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, pass_fds=tuple(lock_fds))
         save(directory / 'process.json', {'pid': child.pid, 'started': time.time(), 'kind': row['kind']})
         buffer = b''

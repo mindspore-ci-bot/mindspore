@@ -14,6 +14,7 @@ from .worker import paths, worker
 
 
 def supervisor(state):
+    """Monitor worker ownership and start only unoccupied slots."""
     cfg = core.config(state)
     fd = core.lock(Path(state) / 'supervisor.lock')
     if fd is None:
@@ -40,6 +41,8 @@ def supervisor(state):
                 os.close(probe)
                 info.mkdir(parents=True, exist_ok=True)
                 with (info / 'worker.log').open('ab') as log:
+                    # Workers intentionally outlive the supervisor; a context manager would wait here.
+                    # pylint: disable-next=consider-using-with
                     child = subprocess.Popen([sys.executable, '-m', 'opdev', '_worker', '--state', str(state),
                                               '--slot', str(slot)], stdin=subprocess.DEVNULL,
                                              stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -58,7 +61,7 @@ def device_idle(cfg, number):
         return True
     try:
         result = subprocess.run(['npu-smi', 'info'], env=core.environment(cfg),
-                                capture_output=True, text=True, timeout=15)
+                                capture_output=True, text=True, timeout=15, check=False)
     except (OSError, subprocess.SubprocessError):
         return False
     if result.returncode or 'Process id' not in result.stdout:
@@ -68,6 +71,7 @@ def device_idle(cfg, number):
 
 
 def device(state, argv):
+    """Run one device command while holding an allocated device lock."""
     cfg = core.config(state)
     if argv and argv[0] == '--':
         argv = argv[1:]
@@ -101,6 +105,7 @@ def device(state, argv):
 
 
 def status(state):
+    """Report pool tasks, process liveness and quiet-task attention."""
     cfg = core.config(state)
     rows = core.tasks(state)
     for row in rows:

@@ -18,15 +18,16 @@ FORMAT = 'opdev-task-pool-v1'
 
 
 def read(path):
-    return json.loads(Path(path).read_text())
+    return json.loads(Path(path).read_text(encoding='utf-8'))
 
 
 def save(path, value):
+    """Atomically persist a task-pool JSON record."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix='.' + path.name, dir=path.parent)
     try:
-        with os.fdopen(fd, 'w') as stream:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
             json.dump(value, stream, ensure_ascii=False, indent=2)
             stream.write('\n')
             stream.flush()
@@ -51,7 +52,7 @@ def lock(path):
 
 def git(repo, *args):
     result = subprocess.run(['git', '-C', str(repo), *args], capture_output=True,
-                            text=True, timeout=120, env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'})
+                            text=True, timeout=120, env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'}, check=False)
     if result.returncode:
         raise ValueError('git ' + ' '.join(args[:2]) + ': ' + result.stderr[-1500:])
     return result.stdout.strip()
@@ -63,10 +64,13 @@ def absolute(value, base):
 
 
 def initialize(config_path, state):
+    """Validate a machine configuration and initialize an empty task pool."""
     config_path, state = Path(config_path).resolve(), Path(state).resolve()
-    cfg = yaml.safe_load(config_path.read_text())
+    cfg = yaml.safe_load(config_path.read_text(encoding='utf-8'))
     if not isinstance(cfg, dict) or cfg.get('version') != 1:
         raise ValueError('expected task-pool machine version: 1; old stage configurations are not compatible')
+    # Preserve exact YAML scalar types; bool is an int subclass.
+    # pylint: disable-next=unidiomatic-typecheck
     if type(cfg.get('slots')) is not int or cfg['slots'] < 1:
         raise ValueError('slots must be a positive integer')
     for key in ('workspace', 'operator_skill'):
@@ -82,6 +86,8 @@ def initialize(config_path, state):
     for key in ('poll_seconds', 'retry_seconds', 'max_no_progress_turns', 'attention_seconds', 'verify_timeout'):
         if not isinstance(cfg[key], (int, float)) or isinstance(cfg[key], bool) or cfg[key] <= 0:
             raise ValueError(key + ' must be positive')
+    # Preserve exact YAML scalar types; bool is an int subclass.
+    # pylint: disable-next=unidiomatic-typecheck
     if type(cfg['max_no_progress_turns']) is not int:
         raise ValueError('max_no_progress_turns must be an integer')
     agent = cfg.setdefault('agent', {})
@@ -110,6 +116,8 @@ def initialize(config_path, state):
         raise ValueError('devices must contain physical device numbers')
     cfg['devices'] = list(map(str, devices))
     cfg.setdefault('devices_idle_only', True)
+    # Preserve exact YAML scalar types; bool is an int subclass.
+    # pylint: disable-next=unidiomatic-typecheck
     if type(cfg['devices_idle_only']) is not bool:
         raise ValueError('devices_idle_only must be a boolean')
     cfg['device_lock_dir'] = absolute(cfg.get('device_lock_dir', '~/.cache/opdev-device-locks'), config_path.parent)
@@ -156,9 +164,10 @@ def database(state):
 
 
 def submit(state, path):
+    """Validate and atomically enqueue the requested task batch."""
     config(state)
     path = Path(path).resolve()
-    items = yaml.safe_load(path.read_text())
+    items = yaml.safe_load(path.read_text(encoding='utf-8'))
     if not isinstance(items, list) or not items:
         raise ValueError('tasks YAML must be a nonempty list')
     prepared = []
@@ -226,6 +235,7 @@ def set_pause(state, value):
 
 
 def claim(state, cfg, slot):
+    """Keep the owned task or claim the next queued task for this slot."""
     with database(state) as db:
         db.execute('BEGIN IMMEDIATE')
         if db.execute('SELECT paused FROM control WHERE id=1').fetchone()[0]:
@@ -253,6 +263,7 @@ def resume(state, task_id):
 
 def environment(cfg):
     # Avoid accidentally selecting the old stage handoff protocol in nested agents.
+    """Build a worker environment while retaining its task identity."""
     task_identity = {'OPDEV_POOL_TASK', 'OPDEV_POOL_RECORDS'}
     env = {k: v for k, v in os.environ.items()
            if not k.startswith('OPDEV_') or k in task_identity}
@@ -271,17 +282,18 @@ def environment(cfg):
 
 def process(pid):
     try:
-        fields = Path('/proc/' + str(pid) + '/stat').read_text().rsplit(')', 1)[1].split()
+        fields = Path('/proc/' + str(pid) + '/stat').read_text(encoding='utf-8').rsplit(')', 1)[1].split()
         return {'pid': int(pid), 'state': fields[0], 'pgid': int(fields[2]), 'start': fields[19]}
     except (OSError, ValueError, IndexError):
         return None
 
 
 def boot():
-    return Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    return Path('/proc/sys/kernel/random/boot_id').read_text(encoding='utf-8').strip()
 
 
 def group_alive(record, exclude=None):
+    """Check the recorded process group without confusing reused PIDs."""
     if not record or record.get('boot') != boot():
         return False
     leader = process(record['pid'])

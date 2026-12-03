@@ -13,6 +13,7 @@ from .core import (boot, claim, config, database, digest, environment, git, grou
 
 
 def prepare(state, row):
+    """Bind a task to its fixed slot checkout and evidence directory."""
     spec = json.loads(row['spec'])
     directory = Path(state) / 'tasks' / row['id']
     directory.mkdir(parents=True, exist_ok=True)
@@ -71,7 +72,7 @@ def cleanup(row, directory):
     before = size(worktree) + size(scratch)
     if scratch.exists():
         # Unregister temporary test worktrees before removing the task scratch.
-        for parent, dirs, files in os.walk(scratch, topdown=False, followlinks=False):
+        for parent, _, files in os.walk(scratch, topdown=False, followlinks=False):
             if '.git' in files:
                 git(parent, 'worktree', 'remove', '--force', parent)
         shutil.rmtree(scratch)
@@ -134,6 +135,152 @@ def fingerprint(row, directory):
     return digest(value)
 
 
+def require_reusable_build_tools(cfg, row):
+    """Check retained CMake tool references before delivery disables agent repair."""
+    worktree = Path(row['worktree'])
+    scratch = worktree.parent / 'tmp'
+    slots = Path(cfg['workspace']) / 'slots'
+    tool_field = re.compile(
+        r'(?:CMAKE_[A-Za-z0-9_]+_COMPILER(?:_(?:LAUNCHER|AR|RANLIB))?'
+        r'|CMAKE_MAKE_PROGRAM|(?:_?Python[23]?|PYTHON)_EXECUTABLE)')
+    tracked = None
+
+    def cleanup_problem(path, is_directory=False):
+        nonlocal tracked
+        # Check both the written path and its final target: either a temporary
+        # symlink or a stable symlink into a temporary directory is unsafe.
+        for candidate in (Path(os.path.abspath(path)), path.resolve()):
+            if candidate.is_relative_to(scratch) or candidate.is_relative_to(scratch.resolve()):
+                return 'references slot tmp (removed after delivery)'
+            for root in (slots, slots.resolve()):
+                if candidate.is_relative_to(root):
+                    parts = candidate.relative_to(root).parts
+                    if len(parts) >= 2 and parts[1] == 'tmp':
+                        return 'references slot tmp (removed after delivery)'
+            for root in (worktree, worktree.resolve()):
+                if not candidate.is_relative_to(root):
+                    continue
+                relative = candidate.relative_to(root)
+                if relative.parts and relative.parts[0] == 'build':
+                    continue
+                if tracked is None:
+                    # -z avoids Git's display quoting; --stage keeps leading
+                    # filename whitespace intact in the shared git() helper.
+                    tracked = {Path(item.split('\t', 1)[1]) for item in
+                               git(worktree, 'ls-files', '--stage', '-z').split('\0') if item}
+                # A tracked directory entry can be a submodule or symlink;
+                # git clean does not erase that tracked path's contents.
+                retained = any(part in tracked for part in (relative, *relative.parents))
+                if is_directory:
+                    retained = retained or relative == Path('.') or any(
+                        item.is_relative_to(relative) for item in tracked)
+                if not retained:
+                    kind = 'working directory' if is_directory else 'tool'
+                    return f'untracked/ignored checkout {kind} will be removed by delivery cleanup'
+        return ''
+
+    def references(value, cwd):
+        # A launcher is a CMake list (not a shell command). Keep escaped
+        # semicolons inside an element, including executable names with spaces.
+        args = re.split(r'(?<!\\);', value)
+        args = [arg.replace(r'\;', ';') for arg in args]
+        if not args or not args[0]:
+            return []
+        result = [(args[0], search_path, cwd, False, False)]
+        program_path = search_path
+        known_path = False
+        # Common launcher wrappers still reference a real program after their
+        # environment assignments. Options/ordinary arguments are not tools.
+        if Path(args[0]).name == 'cmake' and args[1:3] == ['-E', 'env']:
+            args = args[3:]
+        elif Path(args[0]).name == 'env':
+            args = args[1:]
+        else:
+            return result
+        while args:
+            option = args[0]
+            if option.startswith('--chdir=') or (option in ('-C', '--chdir') and len(args) > 1):
+                target = option.partition('=')[2] if '=' in option else args[1]
+                result.append((target, program_path, cwd, True, known_path))
+                cwd = Path(target) if Path(target).is_absolute() else cwd / target
+                args = args[1:] if '=' in option else args[2:]
+                continue
+            if option.startswith('PATH='):
+                program_path = option.partition('=')[2]
+                known_path = True
+            elif option in ('-i', '--ignore-environment', '--unset=PATH'):
+                program_path = os.defpath
+                known_path = True
+            elif option in ('-u', '--unset') and args[1:2] == ['PATH']:
+                program_path = os.defpath
+                known_path = True
+            if (re.match(r'[A-Za-z_][A-Za-z0-9_]*=', option) or option in
+                    ('--', '-i', '--ignore-environment', '-0', '--null', '-v', '--debug') or
+                    option.startswith(('--unset=', '--argv0=', '--modify='))):
+                args = args[1:]
+            elif option in ('-u', '--unset', '-a', '--argv0', '--modify') and len(args) > 1:
+                args = args[2:]
+            else:
+                break
+        if args and not args[0].startswith('-'):
+            result.append((args[0], program_path, cwd, False, known_path))
+        return result
+
+    def reference_path(program, program_path, cwd, is_directory, known_path):
+        """Resolve one reference without assuming the scheduler has the worker PATH."""
+        path = Path(program)
+        if path.is_absolute():
+            return path
+        if is_directory or '/' in program:
+            return cwd / path
+        # Relative PATH entries belong to the wrapper's cwd, never the scheduler cwd.
+        lookup = os.pathsep.join(str(Path(part) if Path(part).is_absolute() else cwd / part)
+                                 for part in program_path.split(os.pathsep))
+        found = shutil.which(program, path=lookup)
+        if found:
+            return Path(found)
+        # Workers may source env.sh themselves. A program absent from an
+        # inherited scheduler PATH is not proof of a broken build configuration.
+        if not known_path:
+            return None
+        # An explicit wrapper PATH cannot be repaired by sourcing another
+        # environment. Retain concrete doomed references even after deletion.
+        for folder in lookup.split(os.pathsep):
+            candidate = Path(folder) / program
+            try:
+                doomed = cleanup_problem(candidate)
+            except RuntimeError:
+                doomed = True
+            if doomed:
+                return candidate
+        return None
+
+    search_path = environment(cfg).get('PATH', os.defpath)
+    for cache in sorted((worktree / 'build').rglob('CMakeCache.txt')):
+        for line in cache.read_text(errors='replace', encoding='utf-8').splitlines():
+            entry = re.fullmatch(r'([^#/:=][^:=]*):[^=]+=(.*)', line)
+            if not entry or not tool_field.fullmatch(entry[1]) or not entry[2]:
+                continue
+            field, value = entry.groups()
+            for program, program_path, cwd, is_directory, known_path in references(value, cache.parent):
+                explicit = Path(program).is_absolute()
+                path = reference_path(program, program_path, cwd, is_directory, known_path)
+                if path is None:
+                    continue
+                try:
+                    problem = cleanup_problem(path, is_directory)
+                    if not problem and explicit and not (path.is_dir() if is_directory else path.is_file()):
+                        problem = ('absolute working directory is missing' if is_directory
+                                   else 'absolute tool is missing')
+                except RuntimeError:
+                    problem = 'tool symlink cannot be resolved'
+                if problem:
+                    raise ValueError(f'Reusable build tool check failed: {cache}: {field}={value}: '
+                                     f'{problem}: {path}. Repair the tool reference using the repository\'s '
+                                     'normal build configuration and stable slot cache/tools; retain build objects '
+                                     'and ccache, then return done again.')
+
+
 def verify(cfg, row, directory, result, turn, lock_fds):
     """Use the operator skill's existing delivery gate; do not reimplement it."""
     require_idle_task(row, directory)
@@ -186,6 +333,8 @@ def verify(cfg, row, directory, result, turn, lock_fds):
         cmd = [cfg['python'], str(Path(cfg['operator_skill']) / 'scripts/operator_task.py'),
                'check', '--task', str(record_path), '--stage', 'delivered']
     with (turn / 'verify.log').open('wb') as output:
+        # The explicit wait/terminate/kill paths below own this child and its bounded shutdown.
+        # pylint: disable-next=consider-using-with
         child = subprocess.Popen(cmd, cwd=row['worktree'], env=environment(cfg),
                                  stdout=output, stderr=subprocess.STDOUT, pass_fds=tuple(lock_fds))
         try:
@@ -215,30 +364,34 @@ def verify(cfg, row, directory, result, turn, lock_fds):
     url = 'https://gitcode.com/' + spec['target_repo'] + '/pull/' + number
     if spec.get('existing_pr') and spec['existing_pr'].rstrip('/') != url:
         raise ValueError('delivery created/updated a different PR than assigned')
+    require_reusable_build_tools(cfg, row)
     save(directory / 'delivery.json', {'pr_url': url, 'commit': head, 'verified_at': time.time(),
                                       'task_record': str(record_path), 'log': str(turn / 'verify.log')})
     return url
 
 
 def consume(state, cfg, row, directory, turn, lock_fds):
+    """Validate one turn result and continue, block or finish its task."""
     row['kind'] = cfg['agent']['kind']
     agent.recover_session(state, row, turn)
     if not row.get('session'):
-        result = {'status': 'continue', 'summary': 'CLI did not establish a session; inspect ' + str(turn / 'agent.jsonl')}
+        result = {'status': 'continue',
+                  'summary': 'CLI did not establish a session; inspect ' + str(turn / 'agent.jsonl')}
     else:
         try:
             result = read(turn / 'result.json')
             if not isinstance(result, dict) or result.get('status') not in ('continue', 'wait', 'blocked', 'done'):
                 raise ValueError('invalid result status')
         except (ValueError, OSError):
-            result = {'status': 'continue', 'summary': 'Previous turn did not leave a valid result; read its log and continue.'}
+            result = {'status': 'continue',
+                      'summary': 'Previous turn did not leave a valid result; read its log and continue.'}
     # Provider errors are external waits, not failed implementation repairs.
     exit_path = turn / 'exit.json'
     if result['status'] == 'continue' and exit_path.exists() and read(exit_path).get('code'):
         log = turn / 'agent.jsonl'
         provider_error = ''
         if log.exists():
-            with log.open(errors='replace') as stream:
+            with log.open(errors='replace', encoding='utf-8') as stream:
                 for line in stream:
                     try:
                         event = json.loads(line)
@@ -272,7 +425,8 @@ def consume(state, cfg, row, directory, turn, lock_fds):
             # Keep the slot assigned. An external obstacle is not delivery.
             update(state, row['id'], status='blocked', pending=None, message=message)
             return
-        message += '\nOrdinary failures remain yours to diagnose and repair; only evidenced external blockers stop a task.'
+        message += ('\nOrdinary failures remain yours to diagnose and repair; '
+                    'only evidenced external blockers stop a task.')
     current = fingerprint(row, directory)
     stalled = row['stalled'] + 1 if current == row['fingerprint'] else 0
     delay = cfg['retry_seconds']
@@ -294,6 +448,7 @@ def paths(state, cfg, slot):
 
 
 def worker(state, slot):
+    """Own one slot and resume its tasks until verified delivery."""
     state = Path(state).resolve()
     cfg = config(state)
     info, slot_dir = paths(state, cfg, slot)
