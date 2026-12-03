@@ -14,7 +14,7 @@
 
 执行链为 source_runtime 读取原文件，bootstrap 注入观察，case 对实际输入运行 PTA 与 MS，adapter 映射到 MS 原生调用及 backward。以当前实现核实这条链，特别记录适配器是否绕过公开 API、删除参数或转换 dtype；这些行为不能证明原公开接口已经对齐。
 
-新增接口使用现有 `operators discover/register/validate` 工具扫描候选、生成/核对声明及绑定；候选不等于完整覆盖。通常只增加算子专属配置和必要用例；公共观察机制本身有缺陷时，可按 [测试框架修复规则](test-repositories.md#测试框架自身问题的修复) 在测试仓修复并随测试 PR 交付。原输入、数据循环和断言继续来自测试正文。缺少测试资产应明确记录，不能登记空范围后算通过。
+新增接口使用现有 `operators discover/register/validate` 工具扫描候选、生成/核对声明及绑定；候选不等于完整覆盖。通常只增加算子专属配置和必要用例；公共观察机制本身有缺陷时，可按 [测试框架修复规则](test-repositories.md#测试框架自身问题的修复) 在测试仓修复并按会话已确认的方式交付。原输入、数据循环和断言继续来自测试正文。缺少测试资产应明确记录，不能登记空范围后算通过。
 
 缺少算子 YAML 不等于上游没有测试。先查固定 PTA/op-plugin 的原始用例，有用例但未登记时补齐接口 YAML、registry 和必要的算子专属绑定，经校验、实际收集及对拍后，按 [测试仓 PR 交付](test-repositories.md#两个测试仓的变更以-pr-交付) 在对应测试仓创建 PR，将链接放到 MS 算子 PR 正文末尾，已验版本保留在测试 PR 和内部记录。只有核查原始测试后确无对应资产，才按下文说明缺例。
 
@@ -22,39 +22,17 @@
 
 普通 `torch`/ATen 和 `torch_npu` 算子以 **PTA 对拍框架、MindsporeOpTest 测试仓** 为两个测试基准；后者对应配置中的 `atk_root`，不是 ATK 运行时包。建档时分别确认该算子的测试资产、执行入口和本轮要求；本参考给出的是已经存在的 PTA 映射流程。MindsporeOpTest 的入口按固定仓库实际说明执行，不能推测它已集成进此框架。
 
-普通 torch/torch_npu 算子缺少 MindsporeOpTest 的对应 YAML/JSON 时，先按下节补齐并运行，不能只登记“无用例”就结束。核查其他来源确无原始用例，或补齐后仍因 ATK 源资产/适配缺口无法执行时，在 PR 描述明确写出仓库/版本、算子、补齐情况、阻塞及未覆盖范围，并说明实际执行的其他测试；不得将“无用例”写成通过或双仓验收完成。缺少本机 checkout、依赖未安装、导入/收集失败或尚未执行不能归为“测试仓无用例”，应分别报告和处理。已有用例继续执行，公开 API 检查与 MS 自有回归仍须完成；不为填补报告数字另建公共测试框架。
+普通 torch/torch_npu 算子缺少 MindsporeOpTest 的对应 YAML/JSON 时，先按下节补齐并运行，不能只登记“无用例”就结束。核查其他来源确无原始用例，或按上述流程补齐后仍因必需运行依赖/适配缺口无法执行时，在 PR 描述明确写出仓库/版本、算子、补齐情况、阻塞及未覆盖范围，并说明实际执行的其他测试；不得将“无用例”写成通过或双仓验收完成。缺少本机 checkout、依赖未安装、导入/收集失败或尚未执行不能归为“测试仓无用例”，应分别报告和处理。已有用例继续执行，公开 API 检查与 MS 自有回归仍须完成；不为填补报告数字另建公共测试框架。
 
 原生开发记录通过 [阶段检查工具](task-checks.md) 的 `run` 包装现有构建/测试命令；已有 PR 纯验证按 [验证记录协议](execution-protocols.md#已有-pr-验证的记录) 选取可用执行记录方式。均须保留源码 tree、退出码和日志摘要；测试结果的有效比较数和覆盖结论仍须据原始报告填写，不凭退出 0 推断。
 
 ## ATK 单算子资产缺失时补齐
 
-适用于普通 `torch`/ATen → mint 和 `torch_npu` → mint.npu。`atk_test_root` 取已确认配置的 `test_repositories.atk_root`；手写规则以该仓 README 的“手写算子 YAML 与生成 JSON”及实际 `tools/gen.py`、`tools/run.py --help` 为准，不在 skill 中复制整份字段规范。
+具体编写、相对映射、生成、真实产物验收和交付统一按 [MindsporeOpTest 开发与验收](mindspore-optest.md)。对拍 YAML 放在 `configs/mint`，手写 ATK 输入设计放在 `assets/atk_addon/<完整 API>.yaml`，由现有 `gen.py` 生成 JSON，再用对应 MS 算子 PR 的实际构建产物执行完整双端前反向。新增资产不能用单条手写设计 JSON 替代 ATK YAML，也不能把紧凑 shape 抽样或 CPU 检查当作完整 Ascend 验收。
 
-1. **先核对现有资产。** 按完整公开接口、别名和元信息查找 YAML/JSON，不只按文件名判断。已有有效 JSON 就复用；只有 YAML 就生成 JSON；两者都没有时，在 `configs/addon/<算子名>.yaml` 手写本算子配置；算子名沿用已有资产的命名层级，将 `.` 替换为 `_`，例如 `nn.functional.conv3d` 对应 `nn_functional_conv3d.yaml`。已有但过期的配置按目标契约修正，保留原有必验范围。
-2. **核对来源并手写配置。** 固定 ATK 版本和源资产，核实 `inputs / tensor_input / method_inputs` 后，填写 `interface`、`params`、双端调用和 `compare`。参数顺序、模板占位及必要的显式改名须与真实输入对应。`fixed_case` 在 `interface` 下；随机元信息比较由 `compare.random: true` 开启。不靠新增占位符凭空扩充属性取值，不通过 shape/dtype 过滤、关反向或放宽容差绕过产品失败。
-3. **按 shape 模式生成并复核。** 使用下方真实入口；保留 YAML、ATK 来源 revision、生成器版本/摘要、命令和 JSON 摘要。确认输出非空、case ID 唯一、映射正确，复核抽样/去重/超大输入剔除的实际范围。shape 子集不代表全部 shape、属性、边界或数值分布；未覆盖的本轮必验场景继续按原资产补充，不能缩减已有范围。
-4. **用 run.py 双端对拍。** 核实本轮 MS 加载产物、真实 torch/torch_npu 和空闲设备；执行完整生成文件，不用 `--limit` 或临时 `--no-backward` 代替必需验收。分别记录前向数值、有效梯度、异常一致、元信息检查、skip、失败和未验证项；零 case、无可比梯度或退出码零均不能直接称为数值通过。
-5. **保留测试资产并创建测试 PR。** 手写 YAML 与复核后的 JSON 留在 MindsporeOpTest，按其 README 纳入范围、锁定摘要与来源记录；在该仓创建或更新本算子测试 PR，将链接放到 MS 算子 PR 正文末尾，已验 SHA 留在测试 PR 和内部记录，按 [两仓交付规则](test-repositories.md#两个测试仓的变更以-pr-交付) 关联本次 MS 实现版本。缺 ATK 设计资产、依赖/插件失败、模板错绑、out 清洗冲突或运行器入口不足时保留具体失败并按公共边界处理，不能伪称该算子无用例；确认是测试仓生成器、执行器或比较器自身问题时，直接按 [测试框架修复规则](test-repositories.md#测试框架自身问题的修复) 修复并随测试 PR 交付，不在算子或配置中规避。缺外部资产/环境则仍如实处理，不能伪造来源或结果。PTA 原始对拍、直接公开 API 和 MS 回归继续独立验收。
+MindsporeOpTest 是测试仓，ATK Python 包/插件是运行依赖，外部 `third_party/ATK_CIDA` 只是设计来源之一；本地 ATK YAML 可独立于该目录使用，不把缺 CIDA 直接判为阻塞。输入范围和关联约束以已核实的 CANN 文档、公开 API 契约及 PTA 原测为依据。手写目录已说明资产性质，依据写测试 PR 正文，不再要求 provenance 文件、assets.lock.json 或 check_assets.py。
 
-示例变量由本次任务赋值：`test_python` 为已核实的解释器，`operator_config_name` 为沿用已有算子名、将 `.` 替换为 `_` 后的配置文件名主体（例如 `nn_functional_conv3d`），`idle_device` 为已分配的空闲设备。先激活对应 Python/CANN 和本任务 MS 产物；ATK Python 包及 PyYAML 按测试仓 README 准备。
-
-```bash
-cd "$atk_test_root"
-mkdir -p configs/addon cases/generated results
-"$test_python" tools/gen.py \
-  --config "configs/addon/${operator_config_name}.yaml" \
-  --mode shape --seed 1234 \
-  --out "cases/generated/${operator_config_name}.shape.json" -v
-
-# 先按 README 核对 JSON 非空、ID、调用和实际覆盖，再执行。
-"$test_python" tools/run.py \
-  --cases "cases/generated/${operator_config_name}.shape.json" \
-  --device npu --device-id "$idle_device" -v \
-  --failout "results/${operator_config_name}.shape.failures.json" \
-  > "results/${operator_config_name}.shape.log" 2>&1
-```
-
-MindsporeOpTest 是测试仓；`third_party/ATK_CIDA` 是生成器当前要求的源资产目录，ATK wheel 是运行时依赖，三者不能混同。`interface.module` 只是元信息，不会自动导入或绑定 `torch_npu`；torch_npu 模板须核实执行器实际可解析且符合目标契约的 PTA 入口，不能把未绑定名称造成的错误当作对拍结果。
+同类型双端算子异常记为异常行为测试成功，不计数值通过；不同类型或单端异常按 PTA 契约修 MS 产品行为。正式交付分别记录数值、有效梯度、异常一致、元信息、skip、失败及未验证项，不能直接用总 PASS 或退出码零宣布精度通过。测试仓自身错误按 [框架修复规则](test-repositories.md#测试框架自身问题的修复) 修复，不靠修改样本或阈值绕过。
 
 ## 验收步骤
 
@@ -67,7 +45,7 @@ MindsporeOpTest 是测试仓；`third_party/ATK_CIDA` 是生成器当前要求�
 3. 按 [构建与产物](build.md) 在任务指定的构建 checkout 使用精确 commit，按仓库现有流程增量生成、编译、安装或加载，记录命令、退出码及产物。核对 python 路径、mindspore.__file__、实际加载的扩展/产物及目标修改已生效；只看版本字符串不够。
 4. 先重跑原失败方法或可用的最小范围，再跑完整的该算子映射范围。适配层可能绕过公开 mint API，因此另外直接调用公开接口，按 PyTorch 目标契约验证位置参数、关键字参数、默认值、None、可变参数和相关重载。对旧写法记录变更后的行为；已说明且符合目标契约的旧写法失效不作为验收失败，不要求为其恢复旧入口。
 5. PTA/ATK 对照验收使用原始输入范围、实际 Tensor dtype/shape/stride、dout、原始断言及其阈值。MS 自有存量测试的契约更新按下节单独处理，不混同为篡改上游基准。不能修改种子、删样本、把输出 cast 成相同 dtype、裁剪结果、用 PTA 结果替代 MS、以补零掩盖 None 梯度。禁止将这些补偿从适配层移入产品代码后算作通过；必要转换必须满足实现对齐要求中的 PTA 依据。
-6. 新增算子复用现有测试机制，补该算子的声明性绑定/范围及必要调用映射。确认测试仓通用解析、输入重建、反向观察、执行器或比较器自身有问题时，可直接在对应测试仓修复，随测试 PR 交付并复验影响范围；不因涉及共享测试代码而停止或再次询问，不通过规避换取通过。产品公共机制仍按原边界处理。
+6. 新增算子复用现有测试机制，补该算子的声明性绑定/范围及必要调用映射。确认测试仓通用解析、输入重建、反向观察、执行器或比较器自身有问题时，可直接在对应测试仓修复，按测试框架修复规则及会话授权交付并复验影响范围；不因涉及共享测试代码而停止或再次询问，不通过规避换取通过。产品公共机制仍按原边界处理。
 
 存量和新增 API 均须按 [API 对齐与 device 审查](new-api-contract.md) 核对每个非豁免参数的实际调用行为。涉及 `device=` 时，验收输出真实设备、默认/显式设备分支和目标范围内的 Meta/pinned 行为，不能由适配层删除 device 后的数值通过代替。`empty` 一类未初始化输出比较 shape/dtype/device 等契约，不比较未初始化数值；缺少硬件或未执行的设备分支明确记为未验证。
 
