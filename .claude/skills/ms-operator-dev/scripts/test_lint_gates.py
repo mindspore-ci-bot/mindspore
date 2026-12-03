@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 import tempfile
+from contextlib import ExitStack
 import unittest
 from unittest.mock import patch
 
@@ -10,10 +11,11 @@ import operator_task as tasktool
 
 
 class AdditionalLint(unittest.TestCase):
+    """Offline AdditionalLint contract checks."""
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.temp = ExitStack()
+        self.addCleanup(self.temp.close)
+        self.root = Path(self.temp.enter_context(tempfile.TemporaryDirectory()))
         self.repo = self.root / 'repo'
         self.repo.mkdir()
         self.task = {'repo': str(self.repo), 'base_commit': 'a' * 40}
@@ -28,8 +30,11 @@ class AdditionalLint(unittest.TestCase):
         path.write_text(text)
 
     def command(self, path, argv, repo):
+        """Return fake tool output for the lint contract checks."""
+        del path, repo
         if '--version' in argv or argv[-1] == 'version':
-            name = 'cppcheck' if argv[0] == 'cppcheck' else 'cpplint' if 'cpplint' in argv else 'cmakelint' if '-c' in argv else 'markdownlint'
+            name = ('cppcheck' if argv[0] == 'cppcheck' else 'cpplint' if 'cpplint' in argv
+                    else 'cmakelint' if '-c' in argv else 'markdownlint')
             rc, output = 0, gates.TOOL_VERSIONS[name]
         elif argv[0] == 'cppcheck':
             rc, output = self.outputs.get('cppcheck', (0, '<?xml version="1.0"?><results><errors/></results>'))
@@ -72,6 +77,7 @@ class AdditionalLint(unittest.TestCase):
 
     def test_missing_tool_fails(self):
         def missing(path, argv, repo):
+            del path, repo
             return {'argv': argv, 'log': 'executable unavailable', 'exit_code': 127}
         result = self.run_checks(['op.cc'], command=missing)
         for name in ('cpplint', 'cppcheck'):

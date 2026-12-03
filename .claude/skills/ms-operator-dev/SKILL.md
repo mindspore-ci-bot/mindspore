@@ -1,6 +1,6 @@
 ---
 name: ms-operator-dev
-description: "开发、修复或验证已有 PR 中的 MindSpore Ascend PyNative 算子；原生默认同分支完成 A2/A5 实现，支持跨芯片补验。普通 ATen 对齐 mint，torch_npu 接入 mint.npu，独立三方库接入 MSAdapter。核实上游契约、构建产物和有效测试，按授权范围交付；不授权无关公共机制或测试框架重构。"
+description: "开发、修复或验证 MindSpore Ascend PyNative 算子，以及明确授权的公共特性；支持 A2/A5 同分支实现和跨芯片补验。普通 ATen 对齐 mint，torch_npu 接入 mint.npu，独立三方库接入 MSAdapter；公共机制独立 PR，核实源码、产物和有效测试，不授权无关重构。"
 ---
 
 # MindSpore 算子开发
@@ -16,6 +16,8 @@ description: "开发、修复或验证已有 PR 中的 MindSpore Ascend PyNative
 用户给定已有 PR 时，先读 PR 描述、变更和验证记录，按 [已有 PR 跨芯片验证](references/existing-pr-validation.md) 判断是否为换机器补验。例如 A2 开发完成后到 A5 验证，或 A5 开发完成后到 A2 验证：核实 PR 精确版本、本机目标设备及用例范围后，直接进入构建和验收，不重新启动新增开发或预先修改算子。发现失败先归因，确认算子缺陷后转入对应修复流程。普通代码审查、继续实现或范围不明的 PR 不自动归入补验。
 
 ## 再选接入路线
+
+用户指定公共特性，或算子开发中已明确授权修复公共机制时，采用 [公共特性线路](references/public-feature-workflow.md)：公共代码独立 PR，按目标仓官方模板说明背景、问题、受影响用例、方案和测试；以相关 PyNative 回归和随 PR 提交的新增用例看护场景，图模式单列参考。构建和测试工具按其真实对象验收，不虚构算子或 PTA/ATK 通过数。该线路不授予未获得的公共改造权限，也不替代单算子完整验收。
 
 按业务公开接口的归属选择原生或三方路线；新增、修复、已有 PR 验证是路线内的任务类型，底层使用 ACLNN 不决定公开命名空间。
 

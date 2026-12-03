@@ -10,7 +10,7 @@ def enabled(task):
 
 
 def implementation(root, task):
-    plan = json.loads((Path(root) / 'implementation-plan.json').read_text())
+    plan = json.loads((Path(root) / 'implementation-plan.json').read_text(encoding="utf-8"))
     if plan.get('operator', task['operator']) != task['operator']:
         raise ValueError('implementation plan belongs to another operator')
     return plan
@@ -27,6 +27,7 @@ def analysis(root, task):
 
 
 def quality_view(root, task):
+    """Select the quality fields used by delivery checks."""
     quality = dict(task['quality'])
     if not enabled(task):
         return quality
@@ -41,6 +42,7 @@ def quality_view(root, task):
 
 
 def finding(check, detail, section=None):
+    """Construct a concrete finding with its required next action."""
     kind, stage = 'review_material', 'review'
     text = str(detail)
     if check in ('clean tracked source', 'scope matches diff', 'commit convention'):
@@ -50,16 +52,18 @@ def finding(check, detail, section=None):
     elif check == 'remote delivery':
         kind, stage = 'delivery', 'deliver'
     elif any(marker in text for marker in ('built/loaded artifact hashes differ',
-              'MindSpore module outside', 'runtime library', 'source tree differs',
-              'loaded another artifact')):
+                                           'MindSpore module outside', 'runtime library', 'source tree differs',
+                                           'loaded another artifact')):
         kind, stage = 'runtime_origin', 'test'
     elif any(marker in text for marker in ('failed comparison', 'hidden failure',
-              'mode case not passed', 'new/changed unclassified error', 'unclassified log group')):
+                                           'mode case not passed', 'new/changed unclassified error',
+                                           'unclassified log group')):
         kind, stage = 'unclassified', 'triage'
     code = re.sub('[^A-Z0-9]+', '_', (check + ('_' + section if section else '')).upper()).strip('_')
     return {'check': check, 'code': code, 'detail': text, 'section': section,
             'failure_kind': kind, 'repair_stage': stage,
-            'preserve': ['build', 'test'] if kind == 'review_material' else ['build'] if stage in ('test', 'triage') else []}
+            'preserve': (['build', 'test'] if kind == 'review_material' else
+                         ['build'] if stage in ('test', 'triage') else [])}
 
 
 def log_groups(files, operator, contexts=None):
@@ -68,7 +72,7 @@ def log_groups(files, operator, contexts=None):
     contexts = contexts or {}
     error = re.compile(r'\[ERROR\]|^Traceback \(most recent call last\):')
     for path in sorted(map(Path, files)):
-        lines = path.read_text(errors='replace').splitlines()
+        lines = path.read_text(errors='replace', encoding="utf-8").splitlines()
         for index, line in enumerate(lines):
             if not error.search(line):
                 continue

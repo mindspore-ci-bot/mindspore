@@ -3,16 +3,18 @@ import copy
 import hashlib
 from pathlib import Path
 import tempfile
+from contextlib import ExitStack
 import unittest
 
 import quality_contracts as q
 
 
 class ChipCoverage(unittest.TestCase):
+    """Offline ChipCoverage contract checks."""
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.tmp = ExitStack()
+        self.addCleanup(self.tmp.close)
+        self.root = Path(self.tmp.enter_context(tempfile.TemporaryDirectory()))
         self.refs = {}
         for name in ('scope.md', 'pta.cpp', 'ms.cpp', 'test.json', 'approval.md'):
             file = self.root / name
@@ -154,6 +156,7 @@ class ChipCoverage(unittest.TestCase):
             self.check()
 
     def test_declared_partial_public_dependency_not_counted_as_supported(self):
+        """Test declared partial public dependency not counted as supported."""
         branch = self.coverage['branches'][0]
         branch.update(implementation='blocked', public_case='rng', reason='Shared RNG mode absent')
         with self.assertRaisesRegex(ValueError, 'concrete declared public mechanism'):

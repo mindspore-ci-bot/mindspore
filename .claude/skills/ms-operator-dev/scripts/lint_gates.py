@@ -38,11 +38,12 @@ def scopes(files):
 
 def settings_hash(task):
     settings = {key: task.get(key) for key in ('lint_tools', 'lint_versions', 'repository_options',
-                                              'skill_locations', 'python')}
+                                               'skill_locations', 'python')}
     return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
 
 
 def validate(details, files, commands=(), task=None):
+    """Check the complete lint scope, versions and original execution receipts."""
     if details.get('lint_gate_version') != VERSION or details.get('lint_policy_sha256') != policy_hash():
         raise ValueError('lint coverage policy missing or changed; rerun final lint')
     if task is not None and details.get('lint_settings_sha256') != settings_hash(task):
@@ -151,9 +152,10 @@ def ascend_platform_findings(repo, base, filename, tree, changed):
 
 
 def test_findings(repo, base, files):
+    """Find missing test design labels and invalid new Ascend platform marks."""
     findings = []
     for filename in files:
-        text = (Path(repo) / filename).read_text()
+        text = (Path(repo) / filename).read_text(encoding="utf-8")
         changed = added_lines(repo, base, filename)
         if filename.endswith('.py'):
             tree = ast.parse(text, filename=filename)
@@ -171,7 +173,8 @@ def test_findings(repo, base, files):
             matches = list(re.finditer(r'\b(?:TEST|TEST_F|TEST_P|TYPED_TEST)\s*\([^)]*\)\s*\{', text))
             for index, match in enumerate(matches):
                 line = text.count('\n', 0, match.start()) + 1
-                end = text.count('\n', 0, matches[index + 1].start()) if index + 1 < len(matches) else len(text.splitlines())
+                end = text.count('\n', 0, matches[index + 1].start()) if index + \
+                    1 < len(matches) else len(text.splitlines())
                 if not any(line <= number <= end for number in changed):
                     continue
                 previous = text[:match.start()].splitlines()
@@ -241,6 +244,7 @@ def verify_version(task, name, text):
 
 
 def run(path, task, files, python, command, read_log, parse_filters, filter_messages):
+    """Execute applicable repository checks and retain their unfiltered results."""
     repo = Path(task['repo'])
     commands, checks, configs = [], {}, []
     defaults = tool_commands(python)
@@ -271,14 +275,19 @@ def run(path, task, files, python, command, read_log, parse_filters, filter_mess
                 for line in text.splitlines():
                     match = re.match(r'(.+?):(\d+):\s*(.*?)\s+\[([^\]]+)\] \[\d+\]$', line)
                     if match:
-                        findings.append({'path': match[1], 'line': int(match[2]), 'message': match[3], 'symbol': match[4]})
+                        findings.append({'path': match[1], 'line': int(match[2]),
+                                        'message': match[3], 'symbol': match[4]})
                 config = operator_config.repo_file(task, 'cpplint_filters')
                 configs.append(config)
-                active, filtered = filter_messages(findings, check_filters((repo / config).read_text(), parse_filters), repo, set())
+                active, filtered = filter_messages(findings, check_filters(
+                    (repo / config).read_text(encoding="utf-8"), parse_filters), repo, set())
                 row.update(findings=active, filtered=filtered)
-                row['status'] = 'passed' if not active and (item['exit_code'] == 0 or (item['exit_code'] == 1 and findings)) else 'failed'
+                row['status'] = 'passed' if not active and (
+                    item['exit_code'] == 0 or (
+                        item['exit_code'] == 1 and findings)) else 'failed'
             elif name == 'cppcheck':
-                item = command(path, argv + ['--force', '--enable=style', '--xml', '--xml-version=2', '--inline-suppr', *selected], repo)
+                item = command(path, argv + ['--force', '--enable=style', '--xml',
+                               '--xml-version=2', '--inline-suppr', *selected], repo)
                 commands.append(item)
                 text = read_log(item)
                 xml = text[text.index('<?xml'):text.rindex('</results>') + len('</results>')]
@@ -291,17 +300,20 @@ def run(path, task, files, python, command, read_log, parse_filters, filter_mess
                                          'message': error.get('msg'), 'symbol': error.get('id')})
                 config = operator_config.repo_file(task, 'cppcheck_filters')
                 configs.append(config)
-                active, filtered = filter_messages(findings, check_filters((repo / config).read_text(), parse_filters), repo, set())
+                active, filtered = filter_messages(findings, check_filters(
+                    (repo / config).read_text(encoding="utf-8"), parse_filters), repo, set())
                 row.update(findings=active, filtered=filtered)
                 row['status'] = 'passed' if item['exit_code'] == 0 and not active else 'failed'
             elif name == 'cmakelint':
-                item = command(path, argv + ['--filter=' + CMAKE_FILTER, '--spaces=2', '--linelength=120', '--quiet', *selected], repo)
+                item = command(path, argv + ['--filter=' + CMAKE_FILTER, '--spaces=2',
+                               '--linelength=120', '--quiet', *selected], repo)
                 commands.append(item)
                 row['status'] = 'passed' if item['exit_code'] == 0 else 'failed'
             else:
                 config = operator_config.repo_file(task, 'markdown_rules')
                 configs.append(config)
-                item = command(path, argv + markdown_args((repo / config).read_text()) + ['scan', *selected], repo)
+                item = command(path, argv + markdown_args((repo / config).read_text(encoding="utf-8")) + \
+                               ['scan', *selected], repo)
                 commands.append(item)
                 row['engine'] = 'pymarkdown; local MD rule translation, not the CI Ruby engine'
                 row['status'] = 'passed' if item['exit_code'] == 0 else 'failed'

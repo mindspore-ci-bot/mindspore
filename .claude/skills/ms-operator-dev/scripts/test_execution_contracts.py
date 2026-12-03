@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import tempfile
+from contextlib import ExitStack
 import unittest
 from unittest.mock import patch
 
@@ -10,10 +11,11 @@ import execution_contracts as contracts
 from runtime_artifacts import capture
 
 class ExecutionContracts(unittest.TestCase):
+    """Offline ExecutionContracts contract checks."""
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.tmp = ExitStack()
+        self.addCleanup(self.tmp.close)
+        self.root = Path(self.tmp.enter_context(tempfile.TemporaryDirectory()))
         self.proof = self.write('proof.txt', 'new infer branch')
         self.report = self.write('direct.json', json.dumps({'rows': [
             {'mode': mode, 'input': {'dtype': 'float16'}, 'status': 'passed', 'comparisons': [1]}
@@ -28,10 +30,12 @@ class ExecutionContracts(unittest.TestCase):
     def modes(self):
         return {'status': 'reviewed', 'rows': [
             {'mode': mode, 'previously_supported': True, 'basis': [self.ref(self.proof)],
-             'requirements': [{'id': 'fp16', 'covers': ['regression', 'changed_behavior'], 'report': self.ref(self.report),
+             'requirements': [{'id': 'fp16', 'covers': ['regression', 'changed_behavior'],
+                               'report': self.ref(self.report),
                                'selector': {'kind': 'rows', 'input': {'dtype': 'float16'}}}]}
             for mode in ('PyNative', 'KBK')]}
     def test_existing_mode_cannot_be_dropped_or_replaced_by_pynative(self):
+        """Test existing mode cannot be dropped or replaced by pynative."""
         spec = self.modes()
         self.assertEqual(contracts.modes(self.root, {'mode': 'repair'}, spec)['KBK']['checks'], 1)
         spec['rows'][1]['requirements'] = []
@@ -150,9 +154,11 @@ class ExecutionContracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unmodified task base'):
             contracts.modes(self.root, task, spec)
     def test_skipped_junit_is_not_mode_validation(self):
-        p = self.write('native.xml', '<testsuite><testcase name="case[0]" classname="C"><skipped/></testcase></testsuite>')
+        p = self.write('native.xml', '<testsuite><testcase name="case[0]" classname="C">'
+                                    '<skipped/></testcase></testsuite>')
         spec = self.modes()
-        spec['rows'][1]['requirements'][0].update(report=self.ref(p), selector={'kind': 'junit', 'name': 'case[0]', 'classname': 'C'})
+        spec['rows'][1]['requirements'][0].update(
+            report=self.ref(p), selector={'kind': 'junit', 'name': 'case[0]', 'classname': 'C'})
         with self.assertRaisesRegex(ValueError, 'not passed'):
             contracts.modes(self.root, {'mode': 'repair'}, spec)
     def build(self):
@@ -161,8 +167,10 @@ class ExecutionContracts(unittest.TestCase):
         return {'status': 'reviewed', 'source_tree': 'tree1', 'inputs': [self.ref(self.proof)],
                 'generation': 'required', 'generated': [self.ref(self.proof)], 'artifacts': [self.ref(self.proof)],
                 'runtime_reports': [self.ref(runtime)], 'probes': [{'file': self.ref(self.proof),
-                    'contains': ['new infer'], 'absent': ['old guard'], 'reason': 'Changed branch must reach merged source'}]}
+                    'contains': ['new infer'], 'absent': ['old guard'],
+                    'reason': 'Changed branch must reach merged source'}]}
     def test_stale_generated_source_fails_even_with_matching_hash(self):
+        """Test stale generated source fails even with matching hash."""
         spec = self.build()
         contracts.build(self.root, spec)
         self.proof.write_text('old guard')
@@ -180,11 +188,12 @@ class ExecutionContracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'hashes differ'):
             contracts.build(self.root, spec)
     def test_source_tree_must_match_original_build(self):
-        spec = self.build();spec['source_tree'] = 'wrong'
+        spec = self.build()
+        spec['source_tree'] = 'wrong'
         with self.assertRaisesRegex(ValueError, 'source tree'):
             contracts.build(self.root, spec)
     def test_hash_reuse_and_change_invalidation(self):
-        evidence_io._cache.clear()
+        vars(evidence_io)['_cache'].clear()
         with patch.object(Path, 'open', autospec=True, side_effect=Path.open) as opened:
             first = evidence_io.digest(self.proof)
             evidence_io.digest(self.proof)

@@ -26,6 +26,7 @@ def unique(rows, key):
 
 
 def compute(operator, original, before, after):
+    """Compute accepted method counts from the original paired reports."""
     original, before, after = map(Path, (original, before, after))
     ensure(before.resolve() != after.resolve(), 'before and after must be distinct runs')
     hashes = {}
@@ -86,7 +87,7 @@ def compute(operator, original, before, after):
             outcomes = []
             for r in (a, b):
                 ensure(r['status'] not in ('process_failure', 'needs_fresh_process', 'upstream_failure',
-                                          'upstream_skip'), 'unreliable mapped execution: ' + method)
+                                           'upstream_skip'), 'unreliable mapped execution: ' + method)
                 ensure(r['status'] in ('passed', 'parity_failure', 'metadata_only', 'no_target_call',
                                        'excluded_out', 'excluded_unmapped'), 'unknown mapped status: ' + r['status'])
                 outcomes.append(target_pass(r, 'mindspore.' + operator))
@@ -94,7 +95,8 @@ def compute(operator, original, before, after):
     total = len(methods)
     ensure(total, 'no comparable methods')
     return {'before': sum(m[2] for m in methods), 'after': sum(m[3] for m in methods),
-            'total': total, 'excluded': dict(counts), 'methods': methods, 'excluded_methods': exclusions, 'sha256': hashes}
+            'total': total, 'excluded': dict(counts), 'methods': methods,
+            'excluded_methods': exclusions, 'sha256': hashes}
 
 
 def cell(result):
@@ -102,6 +104,7 @@ def cell(result):
 
 
 def verify(root, task, body, tree):
+    """Verify paired report identities and declared acceptance counts."""
     fixed = '### 3. 本 PR 后仍存在的行为差异' in body
     section = body.split('### 3. 验证硬件与结果\n', 1)[-1].split('### 4. 新增用例与存量回归', 1)[0]
     if fixed:
@@ -119,7 +122,7 @@ def verify(root, task, body, tree):
             ensure(re.fullmatch(r'(未验证|未执行|未要求|不适用)(?:（[^）]+）)?', value),
                    'missing paired PTA evidence for ' + chip)
             continue
-        d = json.loads(receipt.read_text())
+        d = json.loads(receipt.read_text(encoding="utf-8"))
         ensure((d['operator'], d['chip'], d['base'], d['tree']) ==
                (task['operator'], chip, task['base_commit'], tree), 'stale paired PTA receipt')
         result = compute(task['operator'], **d['directories'])
@@ -159,7 +162,8 @@ def verify(root, task, body, tree):
 
 
 def main():
-    from operator_task import git, load_task, save
+    # The standalone CLI adapter is loaded only when this command is invoked.
+    from operator_task import git, load_task, save  # pylint: disable=cyclic-import
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('task', 'original', 'before', 'after'):
         parser.add_argument('--' + arg, type=Path, required=True)
@@ -169,9 +173,10 @@ def main():
     directories = {k: str(getattr(args, k).resolve()) for k in ('original', 'before', 'after')}
     result = compute(task['operator'], **directories)
     save(path.parent / f'pta-pair-{args.chip}.json',
-         dict(operator=task['operator'], base=task['base_commit'], head=git(task['repo'], 'rev-parse', 'HEAD'),
-              tree=git(task['repo'], 'rev-parse', 'HEAD^{tree}'),
-              chip=args.chip, directories=directories, result=result))
+         {'operator': task['operator'], 'base': task['base_commit'],
+          'head': git(task['repo'], 'rev-parse', 'HEAD'),
+          'tree': git(task['repo'], 'rev-parse', 'HEAD^{tree}'),
+          'chip': args.chip, 'directories': directories, 'result': result})
     print(cell(result))
 
 

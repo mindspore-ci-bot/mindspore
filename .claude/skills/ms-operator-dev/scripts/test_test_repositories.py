@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from contextlib import ExitStack
 import unittest
 from unittest.mock import patch
 
@@ -12,10 +13,11 @@ import test_repositories as config
 
 
 class RepositoryConfigTests(unittest.TestCase):
+    """Offline RepositoryConfigTests contract checks."""
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.temp = ExitStack()
+        self.addCleanup(self.temp.close)
+        self.root = Path(self.temp.enter_context(tempfile.TemporaryDirectory()))
         self.file = self.root / 'config/test-repositories.json'
         self.pta = self.root / 'pta'
         self.atk = self.root / 'atk'

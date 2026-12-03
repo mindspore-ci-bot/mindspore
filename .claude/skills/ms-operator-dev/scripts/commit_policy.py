@@ -5,6 +5,7 @@ from evidence_io import digest
 
 
 def verify(root, task, git):
+    """Validate the exact allowed commit history and its recorded approval."""
     commits = git(task['repo'], 'rev-list', '--reverse', task['base_commit'] + '..HEAD').splitlines()
     policy = task.get('workflow_contract', {}).get('commit_policy')
     if not policy:
@@ -17,7 +18,7 @@ def verify(root, task, git):
         path = Path(root) / path
     if not path.is_file() or digest(path) != approval.get('sha256'):
         raise ValueError('commit exception lacks unchanged primary approval')
-    record = json.loads(path.read_text())
+    record = json.loads(path.read_text(encoding="utf-8"))
     expected = {k: policy.get(k) for k in ('expected_count','prefix')}
     if (record.get('operator') != task['operator'] or record.get('base_commit') != task['base_commit']
             or record.get('policy') != expected or record.get('reviewer') != 'primary_agent'

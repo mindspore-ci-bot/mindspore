@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Local evidence and delivery checks for a single operator. Publication uses explicit gates and live remote readback."""
 import argparse
-import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import shlex
@@ -18,6 +16,8 @@ import paired_results
 import delivery_protocol
 import lint_gates
 import operator_config
+
+from evidence_io import digest
 
 VERSION = 1
 CXX = lint_gates.CXX
@@ -36,26 +36,26 @@ def require(condition, message):
         raise CheckError(message)
 
 
-from evidence_io import digest
-
 
 def save(path, value):
     path = Path(path)
     temp = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
-    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
+    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding="utf-8")
     temp.replace(path)
 
 
 def git(repo, *args):
-    result = subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True)
+    result = subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True, check=False)
     require(result.returncode == 0, 'git failed: ' + ' '.join(args[:2]))
     return result.stdout.rstrip('\n')
 
 
 def load_task(path):
     path = Path(path).resolve()
-    task = json.loads(path.read_text())
+    task = json.loads(path.read_text(encoding="utf-8"))
     require(task.get('schema_version') == VERSION, 'unsupported task schema')
+    require(task.get('kind') != 'public_feature',
+            'public feature records require the explicit operator_task.py public entry')
     return path, task
 
 
@@ -81,6 +81,7 @@ def nonempty(value):
 
 
 def init(args):
+    """Initialize an operator task and freeze its machine configuration."""
     settings, source = operator_config.load(getattr(args, 'config', None))
     repo = str(Path(args.repo).resolve())
     require(Path(git(repo, 'rev-parse', '--show-toplevel')).resolve() == Path(repo),
@@ -107,7 +108,8 @@ def init(args):
                       'effective_checks': 0, 'summary': ''}
                   for k in KINDS if k != 'native' or args.mode == 'repair'},
         'delivery': {'issue': '', 'pr': '', 'pr_body': 'pr.md', 'issue_body': 'issue.md'},
-        'untracked_baseline': [name for name in git(repo, 'ls-files', '--others', '--exclude-standard', '-z').split('\0') if name],
+        'untracked_baseline': [name for name in
+                               git(repo, 'ls-files', '--others', '--exclude-standard', '-z').split('\0') if name],
         'current_stage': 'analysis', 'blocker': '', 'next_action': '填写调用链、范围与测试计划',
         'quality': quality_contracts.blank(),
     }
@@ -118,6 +120,7 @@ def init(args):
 
 
 def receipt(path, task, kind, before, after, commands, details=None, cwd=None):
+    """Save command evidence together with source states and input hashes."""
     runs = path.parent / 'runs'
     runs.mkdir(exist_ok=True)
     result = {'schema_version': VERSION, 'kind': kind, 'operator': task['operator'],
@@ -131,6 +134,7 @@ def receipt(path, task, kind, before, after, commands, details=None, cwd=None):
 
 
 def command(path, argv, cwd):
+    """Execute argv and preserve its original log, exit code and input hashes."""
     require(bool(argv), 'empty command')
     logs = path.parent / 'runs'
     logs.mkdir(exist_ok=True)
@@ -141,7 +145,7 @@ def command(path, argv, cwd):
     # Explicit argv, never eval a task file or execute shell text from evidence.
     with log.open('wb') as stream:
         try:
-            result = subprocess.run(argv, cwd=cwd, stdout=stream, stderr=subprocess.STDOUT)
+            result = subprocess.run(argv, cwd=cwd, stdout=stream, stderr=subprocess.STDOUT, check=False)
             rc = result.returncode
         except OSError as exc:
             stream.write((type(exc).__name__ + ': executable unavailable\n').encode())
@@ -152,6 +156,7 @@ def command(path, argv, cwd):
 
 
 def run(args):
+    """Run the requested build or test with source identity checks."""
     path, task = load_task(args.task)
     before = snapshot(task['repo'])
     require(not before['tracked_dirty'], 'commit task changes before collecting evidence')
@@ -172,6 +177,7 @@ def run(args):
 
 
 def parse_filters(text):
+    """Parse the repository path and message filter table."""
     entries = []
     for line in text.splitlines():
         try:
@@ -189,6 +195,7 @@ def parse_filters(text):
 
 
 def pylint_findings(messages, filters, repo, excluded):
+    """Separate active Pylint findings from explicitly configured exclusions."""
     active, filtered = [], []
     for message in messages:
         require(isinstance(message, dict) and 'symbol' in message and 'path' in message,
@@ -214,12 +221,20 @@ def pylint_findings(messages, filters, repo, excluded):
 
 def lint(args):
     path, task = load_task(args.task)
+    return lint_record(path, task, args)
+
+
+def lint_record(path, task, args, commit_verifier=None):
+    """Run the same repository lint checks for an explicitly selected route."""
     repo = task['repo']
     before = snapshot(repo)
     require(not before['tracked_dirty'], 'commit changes before lint')
     # Every changed C/C++/Python file is checked below, including an approved prefix.
     from commit_policy import verify as verify_commit_policy
-    verify_commit_policy(path.parent, task, git)
+    if commit_verifier is None:
+        verify_commit_policy(path.parent, task, git)
+    else:
+        commit_verifier()
     changed = files_changed(task)
     existing = [p for p in changed if (Path(repo) / p).is_file()]
     python_command = args.python or task.get('python') or sys.executable
@@ -228,14 +243,15 @@ def lint(args):
     commands, details = [], {'cpp_files': cpp, 'python_files': python, 'active_pylint': [], 'filtered_pylint': []}
     extra, extra_commands, config_paths = lint_gates.run(
         path, task, existing, python_command, command,
-        lambda item: task_file(path, item['log']).read_text(), parse_filters, pylint_findings)
+        lambda item: task_file(path, item['log']).read_text(encoding="utf-8"), parse_filters, pylint_findings)
     details.update(extra)
     commands.extend(extra_commands)
     if cpp:
         config_paths += ['scripts/format_source_code.sh', '.clang-format']
         formatter = task.get('lint_tools', {}).get('clang_format', ['clang-format'])
         commands.append(command(path, formatter + ['--version'], repo))
-        lint_gates.verify_version(task, 'clang_format', task_file(path, commands[-1]['log']).read_text())
+        lint_gates.verify_version(task, 'clang_format', task_file(
+            path, commands[-1]['log']).read_text(encoding="utf-8"))
         # The repository -l script runs clang-format -i and dirties a committed worktree.
         # Compare formatter output without modifying sources, including files that script omits.
         for file in cpp:
@@ -256,15 +272,20 @@ def lint(args):
         if task.get('repository_options', {}).get('pylint_policy'):
             config_paths.append(operator_config.repo_file(task, 'pylint_policy'))
         # Keep the rule table separate: an optional policy is not a path filter.
-        filters = parse_filters((Path(repo) / operator_config.repo_file(task, 'pylint_filters')).read_text())
+        filters = parse_filters(
+            (Path(repo) /
+             operator_config.repo_file(
+                task,
+                'pylint_filters')).read_text(
+                encoding="utf-8"))
         pylint_command = task.get('lint_tools', {}).get('pylint', [python_command, '-m', 'pylint'])
         commands.append(command(path, pylint_command + ['--version'], repo))
-        lint_gates.verify_version(task, 'pylint', task_file(path, commands[-1]['log']).read_text())
+        lint_gates.verify_version(task, 'pylint', task_file(path, commands[-1]['log']).read_text(encoding="utf-8"))
         item = command(path, pylint_command + ['--rcfile=' + operator_config.repo_file(task, 'pylintrc'),
-                                              '--persistent=n', '--output-format=json', *python], repo)
+                                               '--persistent=n', '--output-format=json', *python], repo)
         commands.append(item)
         try:
-            messages = json.loads(task_file(path, item['log']).read_text())
+            messages = json.loads(task_file(path, item['log']).read_text(encoding="utf-8"))
             require(isinstance(messages, list), 'pylint output must be a message list')
             active, filtered = pylint_findings(messages, filters, repo, excluded)
             details.update(active_pylint=active, filtered_pylint=filtered)
@@ -278,7 +299,8 @@ def lint(args):
     after = snapshot(repo)
     details['passed'] = (not after['tracked_dirty'] and before['tree'] == after['tree']
                          and not details.get('unformatted_cpp')
-                         and all(row['status'] in ('passed', 'not_applicable') for row in details['local_checks'].values())
+                         and all(row['status'] in ('passed', 'not_applicable')
+                                 for row in details['local_checks'].values())
                          and details.get('pylint_effective_pass', True)
                          and all(c['exit_code'] == 0 for c in commands
                                  if '--output-format=json' not in c['argv'] and c['log'] not in accepted_logs))
@@ -289,10 +311,11 @@ def lint(args):
 def latest_receipt(path, kind):
     candidates = sorted((path.parent / 'runs').glob('*-' + kind + '.json'))
     require(bool(candidates), 'missing execution receipt: ' + kind)
-    return json.loads(candidates[-1].read_text())
+    return json.loads(candidates[-1].read_text(encoding="utf-8"))
 
 
 def validate_receipt(path, task, kind, current):
+    """Check source, inputs, coverage and results in a saved execution receipt."""
     record = latest_receipt(path, kind)
     require(record['operator'] == task['operator'] and record['repo'] == task['repo']
             and record['base_commit'] == task['base_commit'], 'receipt belongs to a different task: ' + kind)
@@ -333,6 +356,7 @@ def validate_receipt(path, task, kind, current):
 
 
 def reuse(args):
+    """Record justified reuse of unchanged successful execution evidence."""
     path, task = load_task(args.task)
     require(args.kind != 'lint', 'final lint must be rerun')
     current = snapshot(task['repo'])
@@ -356,6 +380,7 @@ def read_base(task, path):
 
 def template_sections(body, headers):
     # Only count real standalone headings, not copied comments or code examples.
+    """Read the section headers from a repository template."""
     body = re.sub(r'<!--.*?-->', '', body, flags=re.S)
     body = re.sub(r'```.*?```', '', body, flags=re.S)
     lines = body.splitlines()
@@ -374,6 +399,7 @@ def template_sections(body, headers):
 
 
 def validate_pr_body(task, body):
+    """Validate PR contents against the official template and task evidence."""
     template = read_base(task, operator_config.template_file(task, 'pr_template', PR_TEMPLATE))
     headers = re.findall(r'^\*\*[^\n]+', re.sub(r'<!--.*?-->', '', template, flags=re.S), re.M)
     require(bool(headers), 'unrecognized PR template')
@@ -461,6 +487,7 @@ def validate_pr_body(task, body):
 
 
 def validate_public_mechanisms(root, task):
+    """Check scoped public limitations and their concrete affected cases."""
     status = task.get('public_mechanism_status')
     cases = task.get('public_mechanism_cases', [])
     if status == 'existing_sufficient':
@@ -494,6 +521,7 @@ def validate_issue_body(task, issue):
 
 
 def check(args):
+    """Run the requested operator delivery stage checks."""
     path, task = load_task(args.task)
     errors, checked, quality_result = [], [], {}
     def test(name, fn):
@@ -502,7 +530,14 @@ def check(args):
             checked.append(name)
         except (CheckError, KeyError, OSError, ValueError, TypeError) as exc:
             errors.append(delivery_protocol.finding(name, exc))
-    test('task identity', lambda: require(nonempty(task['operator']) and task['mode'] in ('repair', 'new'), 'invalid task'))
+    test(
+        'task identity',
+        lambda: require(
+            nonempty(
+                task['operator']) and task['mode'] in (
+                'repair',
+                'new'),
+                 'invalid task'))
     def check_analysis():
         record = delivery_protocol.analysis(path.parent, task)
         present = bool if delivery_protocol.enabled(task) else nonempty
@@ -510,8 +545,9 @@ def check(args):
                     'api_mapping', 'backward', 'shared_mechanisms')), 'fill analysis evidence, not just statuses')
     test('analysis recorded', check_analysis)
     test('public mechanisms', lambda: validate_public_mechanisms(path.parent, task))
-    test('API decision', lambda: require(type(task['api_changed']) is bool, 'api_changed must be explicit'))
-    test('scope declared', lambda: require(task['scope'] and all(nonempty(v) for v in task['scope'].values()), 'declare exact paths and reasons'))
+    test('API decision', lambda: require(isinstance(task['api_changed'], bool), 'api_changed must be explicit'))
+    test('scope declared', lambda: require(task['scope'] and all(nonempty(v)
+         for v in task['scope'].values()), 'declare exact paths and reasons'))
     if args.stage in ('before-code', 'behavior'):
         test('execution mode plan', lambda: quality_contracts.execution_contracts.plan(
             path.parent, task, task.get('quality', {}).get('execution_modes', {})))
@@ -526,33 +562,79 @@ def check(args):
         current = snapshot(task['repo'])
         changed = files_changed(task)
         test('clean tracked source', lambda: require(not current['tracked_dirty'], 'uncommitted source changes'))
-        test('base ancestry', lambda: require(git(task['repo'], 'merge-base', task['base_commit'], 'HEAD') == task['base_commit'], 'target commit must be an ancestor of HEAD'))
+        test('base ancestry',
+             lambda: require(git(task['repo'],
+                                 'merge-base',
+                                 task['base_commit'],
+                                 'HEAD') == task['base_commit'],
+                             'target commit must be an ancestor of HEAD'))
         test('one commit', lambda: __import__('commit_policy').verify(path.parent, task, git))
-        test('base unchanged', lambda: require(git(task['repo'], 'rev-parse', task['base_ref'] + '^{commit}') == task['base_commit'], 'target ref advanced; review/rebase before delivery'))
-        test('scope matches diff', lambda: require(changed and set(changed) <= set(task['scope']), 'undeclared files: ' + str(sorted(set(changed) - set(task['scope'])))))
-        untracked = {name for name in git(task['repo'], 'ls-files', '--others', '--exclude-standard', '-z').split('\0') if name}
-        test('no new untracked task files', lambda: require(not (untracked - set(task['untracked_baseline'])), 'new untracked files need review'))
+        test('base unchanged',
+             lambda: require(git(task['repo'],
+                                 'rev-parse',
+                                 task['base_ref'] + '^{commit}') == task['base_commit'],
+                             'target ref advanced; review/rebase before delivery'))
+        test('scope matches diff', lambda: require(changed and set(changed) <= set(
+            task['scope']), 'undeclared files: ' + str(sorted(set(changed) - set(task['scope'])))))
+        untracked = {
+            name for name in git(
+                task['repo'],
+                'ls-files',
+                '--others',
+                '--exclude-standard',
+                '-z').split('\0') if name}
+        test('no new untracked task files', lambda: require(
+            not (untracked - set(task['untracked_baseline'])), 'new untracked files need review'))
         message = git(task['repo'], 'log', '-1', '--format=%B')
-        test('commit convention', lambda: require(message.splitlines()[0].isascii() and not re.search(r'(?im)^.*(?:co-authored-by|generated-by).*\b(?:codex|agent|openai)\b', message), 'review English commit / agent attribution'))
+        test(
+            'commit convention',
+            lambda: require(
+                message.splitlines()[0].isascii() and not re.search(
+                    r'(?im)^.*(?:co-authored-by|generated-by).*\b(?:codex|agent|openai)\b',
+                    message),
+             'review English commit / agent attribution'))
         if not delivery_protocol.enabled(task) and task.get('workflow_contract', {}).get('delivery_gate') != 1:
-            test('manual assessments present', lambda: require(all(nonempty(task['manual_review'].get(k)) for k in ('implementation', 'api', 'coverage', 'docs')), 'record implementation/API/coverage/documentation assessments'))
+            test('manual assessments present', lambda: require(
+                all(nonempty(task['manual_review'].get(k)) for k in ('implementation', 'api', 'coverage', 'docs')),
+                'record implementation/API/coverage/documentation assessments'))
         if task['mode'] == 'new' or task['api_changed']:
             for language in ('zh', 'en'):
                 paths = task['docs'][language]
-                test(language + ' documentation', lambda paths=paths: require(paths and all(p in changed and (Path(task['repo']) / p).is_file() for p in paths), 'missing corresponding changed documentation source'))
+                test(
+                    language +
+                    ' documentation',
+                    lambda paths=paths: require(
+                        paths and all(
+                            p in changed and (
+                                Path(
+                                    task['repo']) /
+                                p).is_file() for p in paths),
+                     'missing corresponding changed documentation source'))
         required = set(KINDS) if task['mode'] == 'repair' else set(KINDS) - {'native'}
         required.update(k for k in KINDS if task['tests'].get(k, {}).get('required') is True)
-        test('test plan complete', lambda: require(required <= set(task['tests']), 'missing required test-plan category'))
+        test(
+            'test plan complete',
+            lambda: require(
+                required <= set(
+                    task['tests']),
+             'missing required test-plan category'))
         for kind in sorted(required):
             spec = task['tests'].get(kind, {})
             if spec.get('required') is False:
-                test(kind + ' exclusion', lambda spec=spec: require(spec.get('verdict') == 'not_applicable' and nonempty(spec.get('reason')), 'test exclusion needs explicit reason; unavailable is not not_applicable'))
+                test(
+                    kind + ' exclusion',
+                    lambda spec=spec: require(
+                        spec.get('verdict') == 'not_applicable' and nonempty(
+                            spec.get('reason')),
+                        'test exclusion needs explicit reason; unavailable is not not_applicable'))
                 continue
             test(kind + ' execution', lambda kind=kind: validate_receipt(path, task, kind, current))
             test(kind + ' result assessment', lambda spec=spec,kind=kind: require(
                 (spec.get('verdict') == 'passed' or
                  (kind in ('pta', 'api', 'native') and task['public_mechanism_status'] == 'scoped_deferred' and
                   spec.get('verdict') == 'passed_with_deferred')) and nonempty(spec.get('summary')) and
+                # Exact JSON integers exclude booleans and subclass-specific behavior.
+                # pylint: disable-next=unidiomatic-typecheck
                 (kind == 'build' or type(spec.get('effective_checks')) is int and spec['effective_checks'] > 0),
                 'must assess effective checks and scoped deferments; exit 0 alone is insufficient'))
         if task.get('workflow_contract', {}).get('delivery_gate') == 1:
@@ -567,13 +649,17 @@ def check(args):
                     logs.extend(evidence_reuse.command_logs(path.parent, latest_receipt(path, kind)))
             findings = []
             quality_result.update(quality_contracts.validate(path.parent, task, logs, findings=findings))
-            errors.extend(delivery_protocol.finding('quality evidence and retrospective', item['detail'], item['section']) for item in findings)
+            errors.extend(
+                delivery_protocol.finding(
+                    'quality evidence and retrospective',
+                    item['detail'],
+                    item['section']) for item in findings)
         test('quality evidence and retrospective', quality_check)
         body_path = task_file(path, task['delivery']['pr_body'])
-        test('PR draft template', lambda: validate_pr_body(task, body_path.read_text()))
+        test('PR draft template', lambda: validate_pr_body(task, body_path.read_text(encoding="utf-8")))
         if task['mode'] == 'repair':
             def check_counts():
-                body = body_path.read_text()
+                body = body_path.read_text(encoding="utf-8")
                 require('### 1. 接口变更\n' in body, 'use current repair PR template for publication')
                 paired_results.verify(path.parent, task, body, current['tree'])
             test('paired PTA method counts', check_counts)
@@ -582,15 +668,19 @@ def check(args):
             test('remote delivery', lambda: check_remote(path, task, current, changed, args.stage))
     report = {'stage': args.stage, 'automated_checks_passed': not errors,
               'checked': checked, 'errors': errors,
-              'declared_exclusions': {k: v.get('reason') for k, v in task.get('tests', {}).items() if v.get('required') is False},
+              'declared_exclusions': {k: v.get('reason') for k, v in task.get('tests', {}).items()
+                                      if v.get('required') is False},
               'quality': quality_result,
-              'manual_limit': 'Evidence structure is checked, not semantic correctness. Review root cause, support completeness, exceptions and shared-mechanism boundary. Include quality.skill_feedback in the final user response.'}
+              'manual_limit': ('Evidence structure is checked, not semantic correctness. Review root cause, support '
+                               'completeness, exceptions and shared-mechanism boundary. '
+                               'Include quality.skill_feedback in the final user response.')}
     save(path.parent / ('check-' + args.stage + '.json'), report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if not errors else 1
 
 
 def check_remote(path, task, current, changed, stage):
+    """Verify live PR identity, commits, file scope and linked Issue."""
     from remote_readback import fetch_issue, fetch_pr
     delivery = task['delivery']
     require(nonempty(str(delivery['issue'])), 'Issue not created')
@@ -604,8 +694,11 @@ def check_remote(path, task, current, changed, stage):
         require(pr.get('state') == 'open' and pr.get('draft') is False,
                 'remote PR must be open and ready for review (draft=false)')
         require(pr['head']['sha'] == current['commit'], 'remote PR head differs from final local commit')
-        require(pr['base']['ref'] == task['target_branch'] and pr['base']['repo']['full_name'].lower() == task['target_repo'].lower(), 'wrong target repository/branch')
-        require(sorted(row['sha'] for row in remote['commits']) == sorted(git(task['repo'], 'rev-list', task['base_commit'] + '..HEAD').splitlines()), 'remote PR commits differ from the approved local chain')
+        require(pr['base']['ref'] == task['target_branch'] and pr['base']['repo']['full_name'].lower()
+                == task['target_repo'].lower(), 'wrong target repository/branch')
+        local_commits = git(task['repo'], 'rev-list', task['base_commit'] + '..HEAD').splitlines()
+        require(sorted(row['sha'] for row in remote['commits']) == sorted(local_commits),
+                'remote PR commits differ from the approved local chain')
         remote_files = set()
         for item in remote['files']:
             remote_files.add(item['filename'])
@@ -617,14 +710,25 @@ def check_remote(path, task, current, changed, stage):
         require(remote_files == set(changed), 'remote PR file scope differs')
         require(any(str(x['number']) == str(delivery['issue']) for x in remote['issues']), 'Issue not linked by server')
         validate_pr_body(task, pr['body'])
-        require(pr['body'].strip() == task_file(path, delivery['pr_body']).read_text().strip(), 'remote PR body differs from reviewed draft')
+        require(
+            pr['body'].strip() == task_file(
+                path,
+                delivery['pr_body']).read_text(
+                encoding="utf-8").strip(),
+             'remote PR body differs from reviewed draft')
         snapshot_data.update(remote)
     save(path.parent / ('remote-' + stage + '.json'), snapshot_data)
 
 
 def main(argv=None):
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments[:1] == ['public']:
+        # Route adapters are imported only after this CLI module has initialized.
+        import public_feature  # pylint: disable=cyclic-import
+        return public_feature.main(arguments[1:])
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
+    sub.add_parser('public', help='explicit authorized public component route; use public --help')
     p = sub.add_parser('init')
     for name in ('repo', 'base', 'operator', 'directory', 'target-repo', 'target-branch'):
         p.add_argument('--' + name, required=True)
@@ -651,7 +755,8 @@ def main(argv=None):
     p.add_argument('--task', required=True)
     p.add_argument('--stage', choices=('before-code', 'behavior', 'pre-push', 'delivered'), required=True)
     p.set_defaults(func=check)
-    import delivery_workflow
+    # Delivery callbacks reuse this initialized CLI; they are deliberately deferred.
+    import delivery_workflow  # pylint: disable=cyclic-import
     p = sub.add_parser('render', help='generate a PR from shared skill template and original result reports')
     p.add_argument('--task', required=True)
     p.add_argument('--materials', required=True)
@@ -673,7 +778,7 @@ def main(argv=None):
     p = sub.add_parser('publish', help='pre-push check, publish ready PR, then live delivered check')
     p.add_argument('--task', required=True)
     p.set_defaults(func=delivery_workflow.publish)
-    args = parser.parse_args(argv)
+    args = parser.parse_args(arguments)
     try:
         return args.func(args) or 0
     except (CheckError, OSError, KeyError, ValueError, TypeError) as exc:

@@ -33,16 +33,18 @@ def kbk_regression_case(root, task, ident):
     return case
 
 def plan(root, task, spec):
+    """Validate the declared mode baselines and required regression coverage."""
     require(spec.get('status') in ('planned', 'reviewed'), 'execution modes not planned')
     rows = spec.get('rows', [])
     require({r.get('mode') for r in rows} == {'PyNative', 'KBK'} and len(rows) == 2,
             'record PyNative and KBK exactly once')
     for row in rows:
-        require(type(row.get('previously_supported')) is bool and row.get('basis'),
+        require(isinstance(row.get('previously_supported'), bool) and row.get('basis'),
                 'mode baseline support/source evidence missing')
         for item in row['basis']:
             ref(root, item)
-        required = row['mode'] == 'PyNative' or (task['mode'] == 'repair' and row['previously_supported']) or row.get('required') is True
+        required = row['mode'] == 'PyNative' or (
+            task['mode'] == 'repair' and row['previously_supported']) or row.get('required') is True
         if required:
             require(row.get('requirements'), 'missing mode regression/changed-behavior plan before coding')
         else:
@@ -50,17 +52,19 @@ def plan(root, task, spec):
     return rows
 
 def modes(root, task, spec):
+    """Verify observed execution modes against the reviewed requirements."""
     require(spec.get('status') == 'reviewed', 'execution modes not reviewed')
     rows = plan(root, task, spec)
     parsed = {}
     checked = {}
     for row in rows:
         mode = row['mode']
-        require(type(row.get('previously_supported')) is bool, 'record original mode support: ' + mode)
+        require(isinstance(row.get('previously_supported'), bool), 'record original mode support: ' + mode)
         require(row.get('basis'), 'mode support needs source/baseline evidence: ' + mode)
         for item in row['basis']:
             ref(root, item)
-        required = mode == 'PyNative' or (task['mode'] == 'repair' and row['previously_supported']) or row.get('required') is True
+        required = mode == 'PyNative' or (
+            task['mode'] == 'repair' and row['previously_supported']) or row.get('required') is True
         requirements = row.get('requirements', [])
         if not required:
             require(row.get('reason'), 'explain mode outside current scope: ' + mode)
@@ -80,7 +84,8 @@ def modes(root, task, spec):
             kind = item['selector']['kind']
             key = (path, kind)
             if key not in parsed:
-                parsed[key] = ET.parse(path).getroot() if kind == 'junit' else json.loads(path.read_text())
+                parsed[key] = ET.parse(path).getroot() if kind == 'junit' else json.loads(
+                    path.read_text(encoding="utf-8"))
             report = parsed[key]
             if item.get('deferred_id'):
                 require(mode == 'KBK', 'PyNative failures cannot use the KBK regression exception')
@@ -137,18 +142,20 @@ def modes(root, task, spec):
     return checked
 
 def build(root, spec):
+    """Verify build identity, inputs and recorded output artifacts."""
     require(spec.get('status') == 'reviewed', 'build provenance pending')
     records = sorted((root / 'runs').glob('*-build.json'))
     require(records, 'build provenance needs a command receipt')
-    record = json.loads(records[-1].read_text())
+    record = json.loads(records[-1].read_text(encoding="utf-8"))
     seen = set()
     while record.get('details', {}).get('reuse'):
         item = record['details']['reuse']
         path = ref(root, {'path': item['receipt'], 'sha256': item['sha256']})
         require(path not in seen, 'cyclic build reuse')
         seen.add(path)
-        record = json.loads(path.read_text())
-    require(spec.get('source_tree') == record['after']['tree'], 'build provenance source tree differs from original build')
+        record = json.loads(path.read_text(encoding="utf-8"))
+    require(spec.get('source_tree') == record['after']['tree'],
+            'build provenance source tree differs from original build')
     require(spec.get('source_tree') == record['after']['tree'], 'build provenance belongs to a different source tree')
     for key in ('inputs', 'artifacts', 'runtime_reports'):
         require(spec.get(key), 'missing build evidence: ' + key)
@@ -164,7 +171,7 @@ def build(root, spec):
     artifacts = {str(ref(root, x)): x['sha256'] for x in spec['artifacts']}
     loaded = {}
     for item in spec['runtime_reports']:
-        data = json.loads(ref(root, item).read_text())
+        data = json.loads(ref(root, item).read_text(encoding="utf-8"))
         # Written by the actual test process from loaded library paths, not inferred from cwd.
         require(data.get('loaded_artifacts'), 'runtime process did not report loaded artifacts')
         for entry in data['loaded_artifacts']:
@@ -182,7 +189,7 @@ def build(root, spec):
         require(probe.get('contains') or probe.get('absent'), 'empty build probe')
         # Source/log probes only. Large so files are hashed in streaming chunks above.
         require(path.stat().st_size <= 16 * 1024 * 1024, 'probe a small merged-source excerpt or runtime report')
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         require(all(x in text for x in probe.get('contains', [])) and
                 all(x not in text for x in probe.get('absent', [])), 'target change probe failed')
     return {'artifacts': len(artifacts), 'probes': len(probes)}

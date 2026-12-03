@@ -1,7 +1,9 @@
+"""Offline delivery protocol fixtures and boundary checks."""
 import hashlib
 import json
 from pathlib import Path
 import tempfile
+from contextlib import ExitStack
 import unittest
 import argparse
 import contextlib
@@ -13,10 +15,11 @@ import quality_contracts as quality
 
 
 class DeliveryProtocol(unittest.TestCase):
+    """Offline DeliveryProtocol contract checks."""
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.temp = ExitStack()
+        self.addCleanup(self.temp.close)
+        self.root = Path(self.temp.enter_context(tempfile.TemporaryDirectory()))
 
     def write(self, name, text):
         path = self.root / name
@@ -24,6 +27,7 @@ class DeliveryProtocol(unittest.TestCase):
         return {'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
 
     def test_analysis_reads_one_plan_without_duplicate_task_fields(self):
+        """Test analysis reads one plan without duplicate task fields."""
         plan = {'operator': 'mint.op', 'pta_chain': 'pta', 'ms_chain': 'ms',
                 'root_cause': {'conclusion': 'infer'}, 'api': {'changed': False},
                 'backward': 'preserved', 'mechanisms': 'existing'}
@@ -72,6 +76,7 @@ class DeliveryProtocol(unittest.TestCase):
         self.assertEqual(len(protocol.log_groups([log], 'mint.op')), 2)
 
     def test_grouped_logs_preserve_raw_sha_and_reject_new_errors(self):
+        """Test grouped logs preserve raw sha and reject new errors."""
         ref = self.write('run.log', '[ERROR] PID:1 unsupported float64\n[ERROR] PID:2 unsupported float64\n')
         groups = protocol.log_groups([ref['path']], 'mint.op')
         note = self.write('diagnosis.md', 'fixture original error diagnosis')
@@ -97,11 +102,13 @@ class DeliveryProtocol(unittest.TestCase):
 
     def test_findings_distinguish_publication_format_from_runtime_failure(self):
         formatting = protocol.finding('PR draft template', 'template guidance comments')
-        runtime = protocol.finding('quality evidence and retrospective', 'built/loaded artifact hashes differ', 'build_provenance')
+        runtime = protocol.finding('quality evidence and retrospective',
+                                   'built/loaded artifact hashes differ', 'build_provenance')
         self.assertEqual((formatting['failure_kind'], formatting['repair_stage']), ('review_material', 'review'))
         self.assertEqual((runtime['failure_kind'], runtime['repair_stage']), ('runtime_origin', 'test'))
 
     def test_init_preserves_host_directory_and_refuses_reinitialization(self):
+        """Test init preserves host directory and refuses reinitialization."""
         import operator_task
         repo = self.root / 'repo'
         repo.mkdir()

@@ -269,6 +269,7 @@ class PortableConfig(unittest.TestCase):
         self.assertIn('PTA framework', row['detail'])
 
     def parity_fixture(self, layout='standalone'):
+        """Parity fixture."""
         root = self.root / 'parity-assets'
         module = root / ('pta_parity' if layout == 'standalone' else 'tests/st/pta_parity')
         for rel in ('README.md', 'coverage/operator_registry.json', 'tools/run_suite.py',
@@ -290,6 +291,7 @@ class PortableConfig(unittest.TestCase):
         return root, module
 
     def test_doctor_accepts_standalone_and_uses_its_bundled_sources(self):
+        """Test doctor accepts standalone and uses its bundled sources."""
         root, module = self.parity_fixture()
         data, source = config.load(self.file)
         with patch.object(doctor, 'invoke', return_value='fixture-commit'):
@@ -302,7 +304,7 @@ class PortableConfig(unittest.TestCase):
         self.assertFalse(report['device_initialized'])
 
     def test_doctor_keeps_frozen_legacy_layout_usable(self):
-        root, module = self.parity_fixture('legacy')
+        _, module = self.parity_fixture('legacy')
         data, source = config.load(self.file)
         with patch.object(doctor, 'invoke', return_value='fixture-commit'):
             report = doctor.check(data, source, ('tests',), kinds=('pta',))
@@ -312,6 +314,7 @@ class PortableConfig(unittest.TestCase):
         self.assertEqual(row['detail']['module'], str(module))
 
     def test_doctor_rejects_incomplete_or_ambiguous_framework(self):
+        """Test doctor rejects incomplete or ambiguous framework."""
         root, module = self.parity_fixture()
         (module / 'tools/run_suite.py').unlink()
         data, source = config.load(self.file)
@@ -333,6 +336,7 @@ class PortableConfig(unittest.TestCase):
         self.assertEqual(row['status'], 'failed')
 
     def test_doctor_reads_default_legacy_test_config_without_migrating_it(self):
+        """Test doctor reads default legacy test config without migrating it."""
         root, _ = self.parity_fixture()
         legacy = Path.home() / '.config/mindspore-pta-operator/test-repositories.json'
         legacy.parent.mkdir(parents=True)

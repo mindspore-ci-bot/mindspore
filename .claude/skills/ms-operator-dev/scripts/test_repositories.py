@@ -49,10 +49,12 @@ def pta_layout(root):
 
 
 def read_config(path):
+    """Read config."""
     if not path.is_file():
         raise ValueError('测试仓配置不存在；首次使用请询问用户 PTA 对拍测试仓和 ATK 测试仓的路径。')
     data = json.loads(path.read_text())
-    if not isinstance(data, dict) or type(data.get('schema_version')) is not int or data['schema_version'] != 1:
+    if (not isinstance(data, dict) or not isinstance(data.get('schema_version'), int)
+            or isinstance(data.get('schema_version'), bool) or data['schema_version'] != 1):
         raise ValueError('测试仓配置 schema_version 必须为 1。')
     if 'test_repositories' in data:
         if not isinstance(data['test_repositories'], dict):
@@ -62,6 +64,7 @@ def read_config(path):
 
 
 def resolve_root(value, path):
+    """Resolve root."""
     if not isinstance(value, str) or not value.strip():
         raise ValueError('未配置路径，请询问用户。')
     value = os.path.expanduser(os.path.expandvars(value))
@@ -89,6 +92,7 @@ def check(path, kinds):
 
 
 def configure(path, updates):
+    """Configure."""
     if path.exists():
         read_config(path)
         data = json.loads(path.read_text())

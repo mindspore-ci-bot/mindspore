@@ -31,15 +31,21 @@ def token():
     return value
 
 
-def request_json(method, path, value, params=None, payload=None):
+def request_json(method, path, value, params=None, payload=None, *, form=False):
     """Never include token-bearing URLs or remote bodies in exceptions."""
     query = urllib.parse.urlencode({**(params or {}), 'access_token': value})
     url = 'https://api.gitcode.com/api/v5/' + path + '?' + query
     headers = {'Accept': 'application/json'}
     data = None
     if payload is not None:
-        headers['Content-Type'] = 'application/json'
-        data = json.dumps(payload, ensure_ascii=False).encode()
+        if form:
+            headers['Content-Type'] = 'application/x-www-form-urlencoded'
+            fields = {key: str(item).lower() if isinstance(item, bool) else item
+                      for key, item in payload.items()}
+            data = urllib.parse.urlencode(fields).encode('utf-8')
+        else:
+            headers['Content-Type'] = 'application/json'
+            data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.build_opener(NoRedirect).open(req, timeout=20) as response:

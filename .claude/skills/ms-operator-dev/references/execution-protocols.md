@@ -8,6 +8,7 @@
 
 | 路线与运行方式 | 唯一业务记录 | 执行事实和检查 | 进入方式 |
 |---|---|---|---|
+| 已授权公共特性 | `operator_task.py public init` 生成的 `kind=public_feature` 记录 | 实际公共测试、同套 lint、独立复核及官方模板；统一 Issue/PR 发布与回读 | [公共特性线路](public-feature-workflow.md) |
 | 原生独立任务 | `operator_task.py init` 生成的 `task.json`，引用原始证据 | 现有 run receipts、quality、四阶段 check；共享 render 和有门禁的 publish | [阶段工具](task-checks.md) |
 | 原生 opdev 任务 | handoff 指定材料；material_schema=2 使用 `implementation-plan.json` | 宿主生成测试计划/回执/统计，主 agent 审核；旧任务保留旧协议 | [调度阶段](scheduler-stages.md)，只执行当前 handoff |
 | 三方独立任务 | `task_kind: thirdparty` 的人工记录 | 按本页三方阶段逐项核对，尚无专用自动门禁 | [三方记录与阶段核对](#三方记录与阶段核对) |

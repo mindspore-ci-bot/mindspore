@@ -126,6 +126,78 @@ def push(worktree, fork, branch, commit, base, access_token, expected_head=None)
             raise PullRequestError('fork push failed; verify remote branch before retrying')
 
 
+def _validate_pr_identity(detail, repo, number, fork, branch, base, commit):
+    """Bind each metadata write/readback to one open PR and reviewed revision."""
+    if not isinstance(detail, dict):
+        raise PullRequestError('PR readback is not an object')
+    head, target = detail.get('head') or {}, detail.get('base') or {}
+    if (not isinstance(head, dict) or not isinstance(target, dict)
+            or not isinstance(head.get('repo'), dict) or not isinstance(target.get('repo'), dict)):
+        raise PullRequestError('PR readback lacks repository identity')
+    if (str(detail.get('number')) != str(number) or detail.get('state') != 'open'
+            or head.get('sha') != commit or head.get('ref') != branch
+            or head.get('repo', {}).get('full_name', '').lower() != fork.lower()
+            or target.get('ref') != base
+            or target.get('repo', {}).get('full_name', '').lower() != repo.lower()):
+        raise PullRequestError('PR identity changed; reconcile repository, head, fork, branch, target and state')
+
+
+def update_existing_pr(repo, number, access_token, *, fork, branch, base, commit, title, body, previous):
+    """Update one verified PR: JSON once, then at most one form compatibility write.
+
+    ``previous`` is the caller's verified remote metadata baseline, not the new
+    local draft. Re-read before and after writes; refuse third-party edits.
+    An uncertain write is resolved only by GET and never blindly retried.
+    """
+    endpoint = 'repos/' + repo + '/pulls/' + str(number)
+    desired = {'title': title, 'body': body, 'draft': False}
+    if not isinstance(previous, dict) or any(key not in previous for key in desired):
+        raise PullRequestError('Verified previous PR metadata is required before updating')
+    previous_head = previous.get('head')
+    if not isinstance(previous_head, dict) or not previous_head.get('sha'):
+        raise PullRequestError('Verified previous PR revision is required before updating')
+    _validate_pr_identity(previous, repo, number, fork, branch, base, previous_head['sha'])
+
+    def readback():
+        try:
+            detail = request_json('GET', endpoint, access_token)
+        except IssueError as exc:
+            raise PullRequestError(str(exc)) from None
+        _validate_pr_identity(detail, repo, number, fork, branch, base, commit)
+        for key, value in desired.items():
+            if key not in detail or (detail[key] != previous[key] and detail[key] != value):
+                raise PullRequestError('PR ' + key + ' changed remotely; reconcile before overwriting')
+        return detail
+
+    def complete(detail):
+        return (detail.get('title') == title and detail.get('body') == body
+                and detail.get('draft') is False)
+
+    for form in (False, True):
+        before = readback()
+        if complete(before):
+            return before
+        # Use the immediately observed metadata as the next concurrency baseline.
+        previous = {key: before[key] for key in desired}
+        payload = {key: value for key, value in desired.items() if before.get(key) != value}
+        if 'body' in payload:
+            payload['description'] = body
+        write_error = None
+        try:
+            request_json('PATCH', endpoint, access_token, payload=payload, **({'form': True} if form else {}))
+        except IssueError as exc:
+            write_error = exc
+        after = readback()
+        if complete(after):
+            return after
+        if write_error is not None:
+            raise PullRequestError(str(write_error)) from None
+        # A successful HTTP status with unchanged/partially applied metadata is
+        # not success. Only the bounded form fallback may follow a JSON write.
+        previous = {key: after[key] for key in desired}
+    raise PullRequestError('PR update readback differs after JSON and form attempts; reconcile before retrying')
+
+
 def ensure_pr(task_path, existing_target=None):
     """Publish a ready PR only after validating the current publication gate."""
     task_path = Path(task_path)
@@ -165,6 +237,13 @@ def ensure_pr(task_path, existing_target=None):
                 or head.get('ref') != branch or pr.get('base', {}).get('ref') != base
                 or head.get('sha') not in (expected_head, commit)):
             raise PullRequestError('imported PR no longer matches the queued repository, branch or revision')
+        if 'metadata' in existing_target:
+            previous = existing_target['metadata']
+            desired = {'title': title, 'body': body, 'draft': False}
+            if (not isinstance(previous, dict) or any(
+                    key not in previous or key not in pr or pr[key] not in (previous[key], value)
+                    for key, value in desired.items())):
+                raise PullRequestError('PR metadata changed remotely; reconcile before pushing or overwriting')
         existing = [pr]
     else:
         existing = matching_prs(repo, fork, branch, base, access_token)
@@ -191,8 +270,8 @@ def ensure_pr(task_path, existing_target=None):
     try:
         if existing:
             number = str(existing[0]['number'])
-            request_json('PATCH', path + '/' + number, access_token,
-                         payload={'title': title, 'body': body, 'description': body, 'draft': False})
+            detail = update_existing_pr(repo, number, access_token, fork=fork, branch=branch, base=base,
+                                        commit=commit, title=title, body=body, previous=existing[0])
         else:
             owner, name = repo.split('/')
             created = request_json('POST', 'repos/' + owner + '/' + name + '/pulls', access_token,
@@ -202,20 +281,13 @@ def ensure_pr(task_path, existing_target=None):
             number = str(created.get('number', ''))
             if not number.isdigit():
                 raise PullRequestError('PR create response lacks number; search before retrying')
+            detail = request_json('GET', path + '/' + number, access_token)
+            if (detail.get('body') != body or detail.get('title') != title
+                    or detail.get('draft') is not False):
+                detail = update_existing_pr(repo, number, access_token, fork=fork, branch=branch, base=base,
+                                            commit=commit, title=title, body=body, previous=detail)
     except IssueError as exc:
         raise PullRequestError(str(exc)) from None
-    detail = request_json('GET', path + '/' + number, access_token)
-    if (detail.get('body') != body or detail.get('title') != title
-            or detail.get('draft') is not False):
-        # GitCode may ignore fields in combined updates. Retry each field once,
-        # then retain exact readback as the final delivery condition.
-        if detail.get('title') != title:
-            request_json('PATCH', path + '/' + number, access_token, payload={'title': title})
-        if detail.get('body') != body:
-            request_json('PATCH', path + '/' + number, access_token, payload={'body': body, 'description': body})
-        if detail.get('draft') is not False:
-            request_json('PATCH', path + '/' + number, access_token, payload={'draft': False})
-        detail = request_json('GET', path + '/' + number, access_token)
     head = detail.get('head', {})
     if (head.get('sha') != commit or head.get('repo', {}).get('full_name', '').lower() != fork.lower()
             or detail.get('base', {}).get('ref') != base or detail.get('body') != body

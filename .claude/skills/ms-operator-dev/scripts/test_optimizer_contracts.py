@@ -9,6 +9,9 @@ import quality_contracts as quality
 
 
 class OptimizerContracts(unittest.TestCase):
+    """Offline OptimizerContracts contract checks."""
+    spec: dict
+
     ref = AcceptanceCounts.ref
     compare = AcceptanceCounts.compare
     event = AcceptanceCounts.event
@@ -39,14 +42,16 @@ class OptimizerContracts(unittest.TestCase):
                                    'exception_mro': ['ValueError', 'Exception'], 'execution': dict(execution)}}
 
     def methods(self, rows):
+        """Methods."""
         for row in rows:
             row.setdefault('source_status', 'passed')
             row.setdefault('source', 'optim.py')
             row.setdefault('upstream_sha256', 'a' * 64)
-        original = [dict(case=row['case'], source=row['source'], status=getattr(self, 'original_status', 'passed'))
+        original = [{'case': row['case'], 'source': row['source'], 'status': getattr(self, 'original_status', 'passed')}
                     for row in rows]
         manifest = self.root / 'manifest.json'
-        manifest.write_text(json.dumps({'jobs': [{'file': 'optim.py', 'runtime_methods': [row['case'] for row in rows] + getattr(self, 'extra_manifest_methods', []),
+        manifest.write_text(json.dumps({'jobs': [{'file': 'optim.py',
+            'runtime_methods': [row['case'] for row in rows] + getattr(self, 'extra_manifest_methods', []),
                                                   'upstream_sha256': 'a' * 64}]}))
         reference = self.ref('original.jsonl', original)
         reference.update(format='jsonl', manifest={'path': str(manifest),
@@ -97,7 +102,7 @@ class OptimizerContracts(unittest.TestCase):
 
     def test_source_failure_or_changed_source_cannot_be_called_passed(self):
         for change in [{'source_status': 'failed'}, {'upstream_sha256': 'b' * 64}]:
-            row = dict(case='T.meta', status='metadata_only', events=[self.metadata()], **change)
+            row = {'case': 'T.meta', 'status': 'metadata_only', 'events': [self.metadata()], **change}
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.methods([row])
         self.original_status = 'failed'
@@ -119,7 +124,7 @@ class OptimizerContracts(unittest.TestCase):
             self.methods([{'case': 'T.meta', 'status': 'metadata_only', 'events': [self.metadata()]}])
 
     def test_metadata_requires_opt_in_and_method_unit(self):
-        for change in [dict(kind='numerical'), dict(count_unit='numeric_checks'), dict(target_public_only=False)]:
+        for change in [{'kind': 'numerical'}, {'count_unit': 'numeric_checks'}, {'target_public_only': False}]:
             with self.subTest(change=change):
                 original = copy.deepcopy(self.spec)
                 self.spec.update(change)
@@ -128,6 +133,7 @@ class OptimizerContracts(unittest.TestCase):
                 self.spec = original
 
     def test_unverified_constructor_metadata_is_rejected(self):
+        """Test unverified constructor metadata is rejected."""
         mutations = [lambda e: e.update(phase='forward'),
                      lambda e: e['execution'].update(actual_entry='mindspore.mint.other'),
                      lambda e: e['execution'].update(entry_kind='function'),
@@ -143,6 +149,7 @@ class OptimizerContracts(unittest.TestCase):
                 self.methods([{'case': 'T.test', 'status': 'metadata_only', 'events': [event]}])
 
     def test_unverified_constructor_rejections_are_rejected(self):
+        """Test unverified constructor rejections are rejected."""
         mutations = [lambda e: e.pop('exception_source'),
                      lambda e: e['negative_check'].update(phase='forward'),
                      lambda e: e['negative_check'].update(exception_mro=['RuntimeError']),

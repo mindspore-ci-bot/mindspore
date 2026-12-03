@@ -137,6 +137,11 @@ def validate_publication_gate(path):
     path = Path(path).resolve()
     task = json.loads(path.read_text(encoding='utf-8'))
     require(task.get('schema_version') == 1, 'unsupported task schema')
+    if task.get('kind') == 'public_feature':
+        # Select the public gate only after the delivery adapters have initialized.
+        import public_feature  # pylint: disable=cyclic-import
+        public_feature.validate_publication_gate(path, task)
+        return
     validate_review(path, task)
     validate_generated(path, task)
     gate = path.parent / 'publication.json'

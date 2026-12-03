@@ -1,6 +1,6 @@
 # 阶段记录与自动检查
 
-适用：原生独立任务的 CLI 与阶段校验。先按 [执行协议](execution-protocols.md) 确认记录类型；本文不定义新的接入路线或三方人工字段。
+适用：原生独立任务的 CLI 与阶段校验。先按 [执行协议](execution-protocols.md) 确认记录类型；本文不定义新的接入路线或三方人工字段。已授权公共特性使用 [公共特性线路](public-feature-workflow.md) 的显式 `public` 入口及记录，不套用下文原生单算子字段。
 
 先按 [配置与依赖](environment.md) 准备本机配置并运行所需阶段的 `doctor.py`。原生独立开发任务使用 skill 自带的 `scripts/operator_task.py`。它维护一份 `task.json`，自动记录命令日志、源码 tree、退出码和文件摘要；不替代根因分析；分析、检查和 render 不提交或发布，只有显式 issue/publish 命令访问写入接口，不修改公共机制。分析任务不必建执行记录。
 

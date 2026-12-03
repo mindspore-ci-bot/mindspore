@@ -1,9 +1,10 @@
 """Explicit, conservative reuse of successful evidence across non-executable changes."""
 import ast
-import hashlib
 import json
 from pathlib import Path
 import subprocess
+
+from evidence_io import digest
 
 
 def require(value, message):
@@ -11,14 +12,13 @@ def require(value, message):
         raise ValueError(message)
 
 
-from evidence_io import digest
-
 
 def git(repo, *args):
     return subprocess.check_output(['git', '-C', str(repo), *args], stderr=subprocess.DEVNULL)
 
 
 def input_hashes(argv, cwd):
+    """Freeze existing script and configuration inputs referenced by argv."""
     result = {}
     for arg in argv:
         if not isinstance(arg, str) or '\n' in arg:
@@ -37,16 +37,21 @@ def verify_inputs(hashes):
 
 
 def ast_without_docstrings(text):
+    """Compare executable AST while retaining decorated documentation semantics."""
     tree = ast.parse(text)
     docs = {}
 
     class Strip(ast.NodeTransformer):
+        """Remove ordinary documentation without changing executable AST nodes."""
         def visit_body(self, node):
+            """Remove a leading docstring and retain decorated documentation evidence."""
             self.generic_visit(node)
             if node.body and isinstance(node.body[0], ast.Expr):
                 value = node.body[0].value
                 if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                    docs[(type(node).__name__, getattr(node, 'name', '<module>'), node.lineno if hasattr(node, 'lineno') else 0)] = (
+                    identity = (type(node).__name__, getattr(node, 'name', '<module>'),
+                                node.lineno if hasattr(node, 'lineno') else 0)
+                    docs[identity] = (
                         value.value, bool(getattr(node, 'decorator_list', [])))
                     node.body = node.body[1:]
             return node
@@ -63,6 +68,7 @@ def ast_without_docstrings(text):
 
 
 def classify(repo, old_commit, new_commit, kind):
+    """Explain whether each source change permits reuse of this evidence kind."""
     raw = git(repo, 'diff', '--no-renames', '--name-only', '-z', old_commit, new_commit)
     changed = [name.decode() for name in raw.split(b'\0') if name]
     result = []
@@ -88,6 +94,7 @@ def classify(repo, old_commit, new_commit, kind):
 
 
 def verify_record(root, task, record, current, seen=None):
+    """Recursively verify original successful evidence and every reuse proof."""
     require(record['operator'] == task['operator'] and record['repo'] == task['repo'] and
             record['base_commit'] == task['base_commit'], 'reuse receipt belongs to another task')
     require(not record['before']['tracked_dirty'] and not record['after']['tracked_dirty'] and
@@ -98,7 +105,7 @@ def verify_record(root, task, record, current, seen=None):
         seen = set() if seen is None else set(seen)
         require(path not in seen and path.is_file() and digest(path) == reuse['sha256'], 'changed/cyclic reuse receipt')
         seen.add(path)
-        original = json.loads(path.read_text())
+        original = json.loads(path.read_text(encoding="utf-8"))
         require(original['kind'] == record['kind'], 'reuse kind differs')
         verify_record(root, task, original, record['before'], seen)
         changes = classify(task['repo'], original['after']['commit'], record['after']['commit'], record['kind'])
@@ -128,6 +135,6 @@ def command_logs(root, record):
     logs = [(root / item['log']).resolve() for item in record.get('commands', [])]
     reuse = record.get('details', {}).get('reuse')
     if reuse:
-        old = json.loads((root / reuse['receipt']).read_text())
+        old = json.loads((root / reuse['receipt']).read_text(encoding="utf-8"))
         logs.extend(command_logs(root, old))
     return logs

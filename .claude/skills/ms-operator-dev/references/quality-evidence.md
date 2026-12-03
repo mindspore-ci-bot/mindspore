@@ -65,11 +65,9 @@ pre-push 一次收集各质量部分的问题，报告包含稳定 code、sectio
 
 新任务在 test-definition/test-plan 每个类别声明 count_unit，编译前检查；PTA 使用 numeric_checks、target_checks 或 passed_methods。报告自带单位时必须与声明一致；旧 runner 未标单位时引用已冻结的类别声明，并保留原摘要不重写。宿主把 PTA 单位关联到验收记录，不要求 agent 再填一遍。
 
-
 ## 固定 PR 正文的 case 来源
 
 完整逐阶段数值与异常契约继续按本文保存，正文按 [固定模板](pr-template.md) 只显示 case 通过率及失败原因。原生 PTA 的完整原始 JSONL 和 manifest 引用冻结在 `quality.acceptance.original_reports`，完整映射报告沿用 raw_reports；正文不得另选上游状态或只选通过文件。ATK 使用逐例 canonical rows 时，上游来源冻结在 original_atk_reports；无逐例报告的完整全通过原日志可作为双端执行证据。API 原始 rows 和外层 JUnit 通过 verification 关联、去重，不能把外层核心复跑当新场景。字段见 [材料协议](pr-materials.md)。这些字段只引用原始文件，不手抄计数，也不改写旧报告。
-
 
 ## 优化器混合契约
 

@@ -5,6 +5,7 @@ from pathlib import Path
 _cache = {}
 
 def digest(path):
+    """Return the SHA256 of the exact file bytes."""
     path = Path(path).resolve()
     before = path.stat()
     key = (str(path), before.st_dev, before.st_ino, before.st_size,

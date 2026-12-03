@@ -16,7 +16,6 @@
 | 梯度注册 | `mindspore/ccsrc/frontend/expander/grad/grad_nn_ops.cc` | 本算子 `REG_BPROP_BUILDER`、保存值、参数顺序和梯度返回 |
 | MS 单算子测试 | `tests/st/ops/test_ops_npu_rms_norm.py` | 经公开入口执行数值、元数据、梯度和契约测试 |
 
-
 - 公开签名为 `npu_rms_norm(input, gamma, epsilon=1e-6)`。上游 schema 的 `self` 经 Python 生成器变为 `input`；固定版本运行时接受 `input=`、拒绝 `self=`，说明必须核对实际绑定。
 - `mint/npu/__init__.py` 从 `mindspore.ops.auto_generate.gen_ops_prim` 引入本次新定义的 `NpuRmsNorm` 并实例化。它没有调用已有 `ops.RmsNorm`，生成 Primitive 的所在目录不决定业务是否独立。
 - 两个 op_def 的 `function.disable: True` 关闭相应自动函数导出，仍产生所需内部 Primitive/PyBoost 绑定；公开薄包装手写。本 PR 没新增 api_def YAML；后续存在重载时仍须评估生成解析。

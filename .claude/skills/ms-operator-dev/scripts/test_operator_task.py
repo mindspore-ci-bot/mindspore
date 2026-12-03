@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from contextlib import ExitStack
 import unittest
 from unittest.mock import patch
 
@@ -91,9 +92,11 @@ ISSUE = {'number': 'I12', 'title': '[Feature]: 离线样例',
 
 
 class TaskChecks(unittest.TestCase):
+    """Offline TaskChecks contract checks."""
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name)
+        self.temp = ExitStack()
+        self.addCleanup(self.temp.close)
+        self.root = Path(self.temp.enter_context(tempfile.TemporaryDirectory()))
         self.repo = self.root / 'repo'
         self.repo.mkdir()
         self.git('init', '-q')
@@ -131,7 +134,7 @@ class TaskChecks(unittest.TestCase):
         self.git('commit', '-qm', 'fix: update fixture operator')
 
     def tearDown(self):
-        self.temp.cleanup()
+        self.temp.close()
 
     def git(self, *args):
         return subprocess.check_output(['git', '-C', str(self.repo), *args], text=True).strip()
@@ -165,6 +168,7 @@ class TaskChecks(unittest.TestCase):
         return {'path': str(path), 'sha256': tasktool.digest(path)}
 
     def quality_fixture(self):
+        """Quality fixture."""
         proof = self.directory / 'review.txt'
         proof.write_text('Synthetic evidence for offline checker tests; not operator validation.\n')
         raw = self.directory / 'methods.jsonl'
@@ -196,7 +200,8 @@ class TaskChecks(unittest.TestCase):
             file = self.directory / (mode + '.json')
             file.write_text(json.dumps({'rows': [{'mode': mode, 'input': {'case': 1},
                 'status': 'passed', 'comparisons': [{'dtype': 'float32'}]}]}))
-            quality['execution_modes']['rows'][0 if mode == 'PyNative' else 1]['requirements'][0]['report'] = self.ref(file)
+            requirements = quality['execution_modes']['rows'][0 if mode == 'PyNative' else 1]['requirements']
+            requirements[0]['report'] = self.ref(file)
         quality['chip_coverage'] = {'status': 'reviewed', 'implementation_chips': ['A2', 'A5'],
             'validation_chips': ['A2'], 'scope_basis': [self.ref(proof)],
             'pta_entries': [self.ref(proof)], 'exclusions': [], 'branches': [{
@@ -230,7 +235,8 @@ class TaskChecks(unittest.TestCase):
 
     def remote(self):
         sha = self.git('rev-parse', 'HEAD')
-        return {'pr': {'state': 'open', 'draft': False, 'head': {'sha': sha}, 'base': {'ref': 'next_gen', 'repo': {'full_name': 'example/ms'}},
+        return {'pr': {'state': 'open', 'draft': False, 'head': {'sha': sha},
+                       'base': {'ref': 'next_gen', 'repo': {'full_name': 'example/ms'}},
                        'body': PR},
                 'commits': [{'sha': sha}], 'files': [{'filename': f} for f in tasktool.files_changed(self.task)],
                 'issues': [{'number': 'I12'}]}
@@ -285,6 +291,7 @@ class TaskChecks(unittest.TestCase):
         self.assertEqual(self.check()[0], 1)
 
     def test_declared_out_exclusion_keeps_partial_coverage_visible(self):
+        """Test declared out exclusion keeps partial coverage visible."""
         self.ready()
         path = self.directory / 'methods.jsonl'
         row = json.loads(path.read_text())
@@ -303,6 +310,7 @@ class TaskChecks(unittest.TestCase):
         self.assertEqual(self.check()[0], 1)
 
     def test_expected_exception_in_passing_method_is_not_numerical(self):
+        """Test expected exception in passing method is not numerical."""
         self.ready()
         path = self.directory / 'methods.jsonl'
         numeric = json.loads(path.read_text())
@@ -324,6 +332,7 @@ class TaskChecks(unittest.TestCase):
         self.assertEqual(self.check()[0], 1)
 
     def test_upstream_failure_keeps_prior_numeric_calls_and_verified_rejection(self):
+        """Test upstream failure keeps prior numeric calls and verified rejection."""
         self.ready()
         raw = self.directory / 'methods.jsonl'
         original = json.loads(raw.read_text())
@@ -354,6 +363,7 @@ class TaskChecks(unittest.TestCase):
         self.assertEqual(self.check()[0], 1)
 
     def test_upstream_failure_requires_exact_record_for_target_mismatch(self):
+        """Test upstream failure requires exact record for target mismatch."""
         self.ready()
         raw = self.directory / 'methods.jsonl'
         original = json.loads(raw.read_text())
@@ -382,6 +392,7 @@ class TaskChecks(unittest.TestCase):
         self.assertEqual(self.check()[0], 1)
 
     def test_retained_difference_counts_only_passing_target_calls(self):
+        """Test retained difference counts only passing target calls."""
         self.ready()
         raw = self.directory / 'methods.jsonl'
         original = json.loads(raw.read_text())
@@ -409,6 +420,7 @@ class TaskChecks(unittest.TestCase):
         self.assertEqual(self.check()[0], 1)
 
     def test_target_only_counts_and_no_target_method_stays_unverified(self):
+        """Test target only counts and no target method stays unverified."""
         self.ready()
         raw = self.directory / 'methods.jsonl'
         row = json.loads(raw.read_text())
@@ -456,6 +468,7 @@ class TaskChecks(unittest.TestCase):
         self.assertEqual(self.check()[0], 1)
 
     def test_declared_dtype_difference_is_tied_to_real_input(self):
+        """Test declared dtype difference is tied to real input."""
         self.ready()
         path = self.directory / 'methods.jsonl'
         original = path.read_text()
@@ -479,6 +492,7 @@ class TaskChecks(unittest.TestCase):
         self.assertEqual(self.check()[0], 1)
 
     def test_scoped_public_mechanism_failure_can_finish_with_visible_deferment(self):
+        """Test scoped public mechanism failure can finish with visible deferment."""
         self.ready()
         raw = self.directory / 'methods.jsonl'
         original = raw.read_text()
@@ -528,6 +542,7 @@ class TaskChecks(unittest.TestCase):
         self.assertIn('native execution', {x['check'] for x in report['errors']})
 
     def test_reuse_records_no_execution_and_checks_original_log(self):
+        """Test reuse records no execution and checks original log."""
         self.ready()
         self.write('docs/api/note.rst', 'Documentation only\n')
         self.git('add', '.')
@@ -549,7 +564,8 @@ class TaskChecks(unittest.TestCase):
         self.git('add', '.')
         self.git('commit', '--amend', '-qm', 'fix: update ST only')
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(tasktool.reuse(argparse.Namespace(task=str(self.path), kind='build', reason='ST only.')), 0)
+            self.assertEqual(tasktool.reuse(
+                argparse.Namespace(task=str(self.path), kind='build', reason='ST only.')), 0)
         with self.assertRaises(ValueError):
             tasktool.reuse(argparse.Namespace(task=str(self.path), kind='api', reason='ST only.'))
 
@@ -565,6 +581,7 @@ class TaskChecks(unittest.TestCase):
             tasktool.reuse(argparse.Namespace(task=str(self.path), kind='api', reason='Not documentation.'))
 
     def test_python_docstring_only_change_can_reuse(self):
+        """Test python docstring only change can reuse."""
         file = 'mindspore/python/ms/op.py'
         self.write(file, 'def f():\n    """Old description."""\n    return 1\n')
         self.git('add', '.')
@@ -574,9 +591,11 @@ class TaskChecks(unittest.TestCase):
         self.git('add', '.')
         self.git('commit', '--amend', '-qm', 'fix: describe fixture')
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(tasktool.reuse(argparse.Namespace(task=str(self.path), kind='api', reason='Docstring only.')), 0)
+            self.assertEqual(tasktool.reuse(
+                argparse.Namespace(task=str(self.path), kind='api', reason='Docstring only.')), 0)
 
     def test_decorated_docstring_change_is_not_automatically_reusable(self):
+        """Test decorated docstring change is not automatically reusable."""
         file = 'mindspore/python/ms/op.py'
         self.write(file, '@decorator\ndef f():\n    """Old."""\n    return 1\n')
         self.git('add', '.')
@@ -600,6 +619,7 @@ class TaskChecks(unittest.TestCase):
             tasktool.validate_receipt(self.path, self.task, 'api', tasktool.snapshot(self.repo))
 
     def test_new_operator_flow_with_bilingual_docs(self):
+        """Test new operator flow with bilingual docs."""
         self.task.update(mode='new', api_changed=True)
         (self.directory / 'pr.md').write_text(
             LEGACY_PR.replace('/kind bug', '/kind feature')
@@ -731,6 +751,7 @@ class TaskChecks(unittest.TestCase):
         self.assertIn('quality evidence and retrospective', {e['check'] for e in checked['errors']})
 
     def test_behavior_gate_runs_before_build_and_rejects_missing_evidence(self):
+        """Test behavior gate runs before build and rejects missing evidence."""
         if self.task['mode'] == 'repair':
             from test_paired_results import make_pair
             make_pair(self.directory, self.task, self.git('rev-parse', 'HEAD^{tree}'))
@@ -744,6 +765,7 @@ class TaskChecks(unittest.TestCase):
         self.assertIn('PTA behavior contract', {e['check'] for e in report['errors']})
 
     def test_source_only_pta_behavior_cannot_claim_runtime_acceptance(self):
+        """Test source only pta behavior cannot claim runtime acceptance."""
         if self.task['mode'] == 'repair':
             from test_paired_results import make_pair
             make_pair(self.directory, self.task, self.git('rev-parse', 'HEAD^{tree}'))
@@ -766,6 +788,7 @@ class TaskChecks(unittest.TestCase):
                 tasktool.validate_pr_body(self.task, body.replace('修复前 2/3，修复后 3/3', invalid))
 
     def test_pr_with_only_fixed_headings_is_rejected(self):
+        """Test pr with only fixed headings is rejected."""
         self.ready()
         (self.directory / 'pr.md').write_text('''**What type of PR is this?**
 /kind bug
@@ -798,6 +821,7 @@ Fixes #I12
         self.assertIn('en documentation', {e['check'] for e in report['errors']})
 
     def test_wrong_publication_identity_scope_and_link_are_rejected(self):
+        """Test wrong publication identity scope and link are rejected."""
         self.ready()
         for field in ('head', 'base', 'commits', 'files', 'issues', 'body'):
             remote = self.remote()
@@ -831,6 +855,7 @@ Fixes #I12
     @patch.object(tasktool.lint_gates, 'run')
     def test_formatter_changes_require_amend_and_rerun(self, additional):
         # This fixture exercises the formatter; other gates have independent tests.
+        """Test formatter changes require amend and rerun."""
         additional.return_value = ({'local_checks': {}}, [], [])
         self.write('scripts/format_source_code.sh', '#!/bin/bash\nexit 99\n')
         self.write('.clang-format', 'BasedOnStyle: Google\n')
@@ -854,6 +879,7 @@ Fixes #I12
 
 
     def python_lint_fixture(self, messages, code=4, raw=None):
+        """Python lint fixture."""
         self.write('op.py', 'pass\n')
         self.write(tasktool.PYLINT_SKILL, "---\nname: ms-pylint-fix\n---\nDon't fix pylint issues: no-member\n")
         self.write('.jenkins/rules/pylint/pylintrc', '[MASTER]\n')
@@ -891,9 +917,11 @@ Fixes #I12
 
 
 class RuleChecks(unittest.TestCase):
+    """Offline RuleChecks contract checks."""
     def test_known_pr_readback_waits_for_full_identity_and_updated_body(self):
         ready = {'number': '7', 'head': {'sha': 'abc'}, 'base': {'ref': 'next_gen'}, 'body': 'new'}
-        with patch.object(remote_readback, 'get', side_effect=[{'body': 'new'}, {**ready, 'body': 'old'}, ready]) as get, \
+        responses = [{'body': 'new'}, {**ready, 'body': 'old'}, ready]
+        with patch.object(remote_readback, 'get', side_effect=responses) as get, \
              patch.object(remote_readback.time, 'sleep'):
             self.assertEqual(remote_readback.wait_for_pr_detail('example/ms', '7', 'abc', 'new', 'next_gen'), ready)
             self.assertEqual(get.call_count, 3)
@@ -931,7 +959,9 @@ class RuleChecks(unittest.TestCase):
 
 
 class ContractAcceptance(unittest.TestCase):
+    """Offline ContractAcceptance contract checks."""
     def test_metadata_only_and_scoped_api_failure_are_separate(self):
+        """Test metadata only and scoped api failure are separate."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             def make(name, content):

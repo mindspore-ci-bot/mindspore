@@ -59,13 +59,14 @@ def blank():
 
 
 def validate_behavior_contract(root, spec):
+    """Check behavioral boundaries against the frozen upstream evidence."""
     require(spec.get('status') == 'reviewed' and spec.get('cases'),
             'PTA behavior contract not reviewed')
     identities = set()
     for case in spec['cases']:
         require(isinstance(case, dict), 'invalid PTA behavior case')
         require(all(case.get(key) for key in ('feature', 'chip', 'input', 'pta_observation',
-                                             'ms_target', 'change', 'source')),
+                                              'ms_target', 'change', 'source')),
                 'PTA behavior case needs feature/chip/input/observation/target/change/source')
         require(case.get('validation') in ('runtime', 'source_only'),
                 'PTA behavior case must distinguish runtime from source-only evidence')
@@ -82,6 +83,7 @@ def validate_behavior_contract(root, spec):
 
 
 def validate_matrix(root, spec):
+    """Verify declared support dimensions and their source evidence."""
     require(spec.get('status') == 'reviewed' and spec.get('rows'), 'support matrix not reviewed')
     identities = set()
     for row in spec['rows']:
@@ -158,6 +160,7 @@ def validate_chip_coverage(root, task, spec, complete=False):
 
 
 def validate_target_matrix(root, task, quality):
+    """Verify observed target cases cover the reviewed support dimensions."""
     branches = validate_chip_coverage(root, task, quality.get('chip_coverage', {}), complete=True)
     spec = quality['support_matrix']
     validate_matrix(root, spec)
@@ -202,11 +205,11 @@ def validate_contract_acceptance(root, task, spec):
     require(not spec.get('exceptions'), 'contract acceptance needs dedicated API deferment evidence')
     baseline = artifact(root, spec['contract_baseline'])
     original = {json.loads(line)['case'].removeprefix('__main__.'): json.loads(line)
-                for line in baseline.read_text().splitlines()}
+                for line in baseline.read_text(encoding="utf-8").splitlines()}
     metadata = 0
     methods = 0
     for path in evidence(root, spec.get('raw_reports')):
-        for line in path.read_text().splitlines():
+        for line in path.read_text(encoding="utf-8").splitlines():
             row = json.loads(line)
             name = row['case'].removeprefix('__main__.')
             require(original.get(name, {}).get('status') == 'passed',
@@ -235,6 +238,8 @@ def validate_contract_acceptance(root, task, spec):
     else:
         api_result = task['tests'].get('api', {})
         checks = api_result.get('effective_checks')
+        # Exact JSON integers exclude booleans and subclass-specific behavior.
+        # pylint: disable-next=unidiomatic-typecheck
         require(api_result.get('verdict') == 'passed' and type(checks) is int and checks > 0,
                 'complete contract API acceptance must pass with effective checks')
         api = {'deferred_ids': []}
@@ -308,12 +313,13 @@ def validate_native_deferments(root, task, spec):
         return path
     baseline = spec.get('native_baseline') or {}
     manifest_path = read_evidence(baseline['manifest'])
-    manifest = json.loads(manifest_path.read_text())
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get('commit') != task['base_commit']:
         raise ValueError('native baseline is not the unmodified task base')
-    runtime = json.loads(read_evidence(baseline['runtime']).read_text())
+    runtime = json.loads(read_evidence(baseline['runtime']).read_text(encoding="utf-8"))
     baseline_artifact = manifest_path.parent
-    if runtime.get('origin_error') or runtime.get('artifact') != str(baseline_artifact) or not runtime.get('loaded_artifacts'):
+    if runtime.get('origin_error') or runtime.get('artifact') != str(
+        baseline_artifact) or not runtime.get('loaded_artifacts'):
         raise ValueError('native baseline lacks verified runtime origin')
     for loaded in runtime['loaded_artifacts']:
         path = Path(loaded['path']).resolve()
@@ -379,6 +385,8 @@ def comparison_counts(event):
         elif value.get('validation_limit') == 'empty_output':
             shape = value.get('pta_shape')
             require(isinstance(shape, list) and shape == value.get('ms_shape') and
+                    # Exact JSON integers exclude booleans and subclass-specific behavior.
+                    # pylint: disable-next=unidiomatic-typecheck
                     all(type(dim) is int and dim >= 0 for dim in shape) and 0 in shape and
                     bool(value.get('pta_dtype')) and value['pta_dtype'] == value.get('ms_dtype') and
                     value.get('numerical_validation') is False,
@@ -390,6 +398,7 @@ def comparison_counts(event):
 
 
 def source_assertion(event, contract, negative, operator):
+    """Check that a rejected call matches a real upstream exception contract."""
     if event.get('exception_source') == 'source_assertion':
         return True
     # Frozen adapter/negative.py's source-assertion branch predates the explicit tag.
@@ -426,7 +435,7 @@ def optimizer_metadata(event, operator):
         if 'children' in item:
             require(isinstance(item['children'], list), 'invalid constructor comparison tree')
             return sum(checked(child) for child in item['children'])
-        elif item.get('kind') != 'scalar':
+        if item.get('kind') != 'scalar':
             require(item.get('dtype_check') == 'passed' and item.get('shape_check') == 'passed',
                     'constructor tensor metadata mismatch')
         return 1
@@ -451,7 +460,8 @@ def constructor_exception(event, operator):
             execution.get('entry_kind') == 'optimizer' and event.get('exception_source') == 'source_assertion' and
             negative.get('phase') == 'constructor' and negative.get('execution') == execution and
             execution.get('actual_entry') == 'mindspore.' + operator and execution.get('public_api') is True and
-            isinstance(expected, list) and bool(expected) and all(isinstance(name, str) and name for name in expected) and
+            isinstance(expected, list) and bool(expected) and
+             all(isinstance(name, str) and name for name in expected) and
             isinstance(mro, list) and bool(mro) and all(isinstance(name, str) and name for name in mro) and
             bool(set(expected).intersection(mro)) and valid_messages and forward.get('passed') is True and
             forward.get('numerical_validation') is False and
@@ -459,6 +469,7 @@ def constructor_exception(event, operator):
 
 
 def validate_acceptance(root, task, spec):
+    """Verify raw method outcomes and explicitly scoped exceptions."""
     require(spec.get('status') == 'reviewed', 'acceptance scope not reviewed')
     if spec.get('kind') == 'contract':
         return validate_contract_acceptance(root, task, spec)
@@ -471,7 +482,7 @@ def validate_acceptance(root, task, spec):
     observed_deferments = set(api.get('deferred_ids', [])) | set(native.get('deferred_ids', []))
     rows = {}
     for path in evidence(root, spec.get('raw_reports')):
-        for line in path.read_text().splitlines():
+        for line in path.read_text(encoding="utf-8").splitlines():
             row = json.loads(line)
             name = row['case'].removeprefix('__main__.')
             ident = (row.get('source', ''), name)
@@ -484,8 +495,9 @@ def validate_acceptance(root, task, spec):
         for reference in spec.get('original_reports', []):
             require(reference.get('format') == 'jsonl' and reference.get('manifest'),
                     'mixed contracts need frozen original JSONL and manifest')
-            manifest = json.loads(artifact(root, reference['manifest']).read_text())
-            original_rows = [json.loads(line) for line in artifact(root, reference).read_text().splitlines()]
+            manifest = json.loads(artifact(root, reference['manifest']).read_text(encoding="utf-8"))
+            original_rows = [json.loads(line)
+                             for line in artifact(root, reference).read_text(encoding="utf-8").splitlines()]
             sources = {original.get('source', '') for original in original_rows}
             for job in manifest['jobs']:
                 if job['file'] in sources:
@@ -553,7 +565,8 @@ def validate_acceptance(root, task, spec):
                 if event.get('status') == 'both_raised':
                     contract = event.get('exception_contract') or {}
                     negative = event.get('negative_check') or {}
-                    constructor = spec.get('kind') == 'mixed_contract' and constructor_exception(event, task['operator'])
+                    constructor = spec.get('kind') == 'mixed_contract' and constructor_exception(
+                        event, task['operator'])
                     require(source_assertion(event, contract, negative, task['operator']) and
                             (event.get('phase') == 'isolated_exception_check' or constructor) and
                             bool(event.get('pta_error')) and
@@ -593,10 +606,11 @@ def validate_acceptance(root, task, spec):
                     require(comparison_event['comparisons'], 'optimizer step lacks output comparisons')
                 values, metadata = comparison_counts(comparison_event)
                 if spec.get('kind') == 'mixed_contract':
-                    for check in comparison_event.get('comparisons', []):
-                        if check.get('numerical_validation') is True:
-                            device = check['reference_device']
-                            optimizer_output_by_reference[device] = optimizer_output_by_reference.get(device, 0) + 1
+                    numerical_comparisons = (check for check in comparison_event.get('comparisons', [])
+                                             if check.get('numerical_validation') is True)
+                    for check in numerical_comparisons:
+                        device = check['reference_device']
+                        optimizer_output_by_reference[device] = optimizer_output_by_reference.get(device, 0) + 1
                 method_checks += values
                 method_metadata += metadata
             if spec.get('kind') in ('numerical', 'mixed_contract'):
@@ -621,7 +635,7 @@ def validate_acceptance(root, task, spec):
                     bool(item.get('reason')),
                     'no-target-call method must remain explicitly unverified: ' + name)
             baseline = artifact(root, item['baseline'])
-            matches = [json.loads(line) for line in baseline.read_text().splitlines()
+            matches = [json.loads(line) for line in baseline.read_text(encoding="utf-8").splitlines()
                        if json.loads(line)['case'].removeprefix('__main__.') == name and
                        ('source' not in json.loads(line) or json.loads(line)['source'] == ident[0])]
             require(len(matches) == 1 and matches[0]['status'] == 'passed',
@@ -629,7 +643,7 @@ def validate_acceptance(root, task, spec):
             continue
         if item['category'].startswith('upstream_'):
             baseline = artifact(root, item['baseline'])
-            matches = [json.loads(line) for line in baseline.read_text().splitlines()
+            matches = [json.loads(line) for line in baseline.read_text(encoding="utf-8").splitlines()
                        if json.loads(line)['case'].removeprefix('__main__.') == name and
                        ('source' not in json.loads(line) or json.loads(line)['source'] == ident[0])]
             expected = ('error', 'failure') if item['category'] == 'upstream_failure' else ('skipped',)
@@ -720,7 +734,7 @@ def validate_acceptance(root, task, spec):
                 if 'phase' in condition:
                     require(event.get('phase') == condition['phase'], 'exception phase changed')
                 if 'devices' in condition:
-                    devices = {str(x.get('ms_device', '')).split(':')[0] for x in event.get('inputs', [])}
+                    devices = {str(x.get('ms_device', '')).split(':', maxsplit=1)[0] for x in event.get('inputs', [])}
                     require(devices == set(condition['devices']), 'exception devices changed')
                 if 'kwargs' in condition:
                     require(isinstance(condition['kwargs'], dict) and condition['kwargs'] and
@@ -740,12 +754,19 @@ def validate_acceptance(root, task, spec):
                 'whole-call coverage claim differs from raw events')
         if excluded_out:
             require(spec.get('scope_note'), 'out exclusions need a scope note')
-    whole = all(row['status'] == 'passed' or (row['status'] == 'metadata_only' and
-                spec.get('kind') == 'mixed_contract') for row in rows.values()) and not api.get('deferred_ids') and not native.get('deferred_ids')
+    whole = (all(row['status'] == 'passed' or (row['status'] == 'metadata_only' and
+                 spec.get('kind') == 'mixed_contract') for row in rows.values()) and
+             not api.get('deferred_ids') and not native.get('deferred_ids'))
     require(spec.get('whole_suite_passed') is whole, 'whole-suite claim differs from raw results')
     if spec.get('kind') in ('numerical', 'mixed_contract'):
         unit = spec.get('count_unit', 'legacy_numeric_checks')
-        require(unit in ('legacy_numeric_checks', 'numeric_checks', 'target_checks', 'passed_methods'), 'unknown acceptance count unit')
+        require(
+            unit in (
+                'legacy_numeric_checks',
+                'numeric_checks',
+                'target_checks',
+                'passed_methods'),
+         'unknown acceptance count unit')
         reported = numerical + (expected_exception_checks if spec.get('count_expected_exceptions') else 0)
         if unit == 'legacy_numeric_checks':
             reported += supplemental_numeric
@@ -774,13 +795,20 @@ def validate_acceptance(root, task, spec):
 
 
 def validate_documentation(root, task, spec):
+    """Check API documentation sources and referenced generated artifacts."""
     required = task['mode'] == 'new' or task['api_changed']
     if spec.get('status') == 'not_applicable':
         require(not required and spec.get('reason'), 'API change requires documentation review')
         return
     require(spec.get('status') == 'reviewed', 'documentation review pending')
     skill = artifact(root, spec['skill'])
-    require(re.search(r'^name:\s*[\"\']?ms-document[\"\']?\s*$', skill.read_text(), re.M), 'wrong documentation skill')
+    require(
+        re.search(
+            r'^name:\s*[\"\']?ms-document[\"\']?\s*$',
+            skill.read_text(
+                encoding="utf-8"),
+            re.M),
+             'wrong documentation skill')
     for key, language in (('english', 'en'), ('chinese', 'zh')):
         actual = {str(p) for p in evidence(root, spec.get(key))}
         expected = {str((Path(task['repo']) / p).resolve()) for p in task['docs'][language]}
@@ -798,6 +826,7 @@ def validate_documentation(root, task, spec):
 
 
 def validate_logs(root, task, spec, command_logs):
+    """Require concrete resolution or scoped disclosure for observed errors."""
     require(spec.get('status') == 'reviewed', 'execution log review pending')
     files = set(evidence(root, spec.get('files'))) | set(command_logs)
     if spec.get('schema') == 2:
@@ -814,7 +843,7 @@ def validate_logs(root, task, spec, command_logs):
         unresolved = []
         for ident, item in listed.items():
             if item['status'] == 'unresolved_reported':
-                body = (root / task['delivery']['pr_body']).read_text()
+                body = (root / task['delivery']['pr_body']).read_text(encoding="utf-8")
                 require(item.get('report_token') and item['report_token'] in body,
                         'unresolved error missing from PR')
                 unresolved.append({'id': ident, 'impact': item['impact'],
@@ -833,7 +862,7 @@ def validate_logs(root, task, spec, command_logs):
     seen = set()
     unresolved = []
     for path in files:
-        for number, line in enumerate(path.read_text(errors='replace').splitlines(), 1):
+        for number, line in enumerate(path.read_text(errors='replace', encoding="utf-8").splitlines(), 1):
             if not ERROR.search(line):
                 continue
             key = (path, number)
@@ -842,7 +871,7 @@ def validate_logs(root, task, spec, command_logs):
                     'new/changed unclassified error at ' + str(path) + ':' + str(number))
             seen.add(key)
             if item['status'] == 'unresolved_reported':
-                body = (root / task['delivery']['pr_body']).read_text()
+                body = (root / task['delivery']['pr_body']).read_text(encoding="utf-8")
                 require(item.get('report_token') and item['report_token'] in body, 'unresolved error missing from PR')
                 unresolved.append({'path': str(path), 'line': number, 'impact': item['impact']})
     require(set(classifications) == seen, 'obsolete error classification')
@@ -850,6 +879,7 @@ def validate_logs(root, task, spec, command_logs):
 
 
 def validate(root, task, command_logs, findings=None):
+    """Validate the complete quality evidence for this operator task."""
     quality = delivery_protocol.quality_view(root, task)
     require(isinstance(quality, dict), 'missing quality records; populate current skill contract')
     def assess(section, operation, fallback=None):
@@ -861,7 +891,15 @@ def validate(root, task, command_logs, findings=None):
             findings.append({'section': section, 'detail': str(exc)})
             return fallback
     assess('behavior_contract', lambda: validate_behavior_contract(root, quality.get('behavior_contract', {})))
-    modes = assess('execution_modes', lambda: execution_contracts.modes(root, task, quality.get('execution_modes', {})), {})
+    modes = assess(
+        'execution_modes',
+        lambda: execution_contracts.modes(
+            root,
+            task,
+            quality.get(
+                'execution_modes',
+                {})),
+             {})
     build = assess('build_provenance', lambda: execution_contracts.build(root, quality.get('build_provenance', {})), {})
     assess('support_matrix', lambda: validate_target_matrix(root, task, quality))
     def memory_check():
@@ -888,7 +926,9 @@ def validate(root, task, command_logs, findings=None):
             evidence(root, item.get('evidence'))
         return review['user_summary']
     feedback = assess('retrospective', retrospective, '')
-    return {'execution_modes': modes, 'build_provenance': build, 'acceptance': acceptance, 'unresolved_errors': unresolved,
+    return {'execution_modes': modes, 'build_provenance': build, 'acceptance': acceptance,
+            'unresolved_errors': unresolved,
             'skill_feedback': feedback, 'deferred_cases': [
-                item for item in task.get('public_mechanism_cases', []) if item['id'] in acceptance.get('deferred_ids', [])],
+                item for item in task.get('public_mechanism_cases', [])
+                if item['id'] in acceptance.get('deferred_ids', [])],
             'feedback_must_be_in_final_answer': True, 'deferments_must_be_in_final_answer': True}

@@ -29,6 +29,7 @@ def endpoint(repo, path):
 
 
 def get(repo, path, **params):
+    """Read authenticated GitCode metadata with bounded pagination checks."""
     value = token()
     if value:
         params['access_token'] = value
@@ -68,6 +69,7 @@ def fetch_issue(repo, number):
 
 
 def fetch_pr(repo, number):
+    """Read PR details, complete commits, files and linked Issues."""
     if not number.isdigit():
         raise RemoteError('Invalid PR number')
     path = 'pulls/' + number

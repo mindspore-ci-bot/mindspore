@@ -4,16 +4,18 @@ import hashlib
 import json
 from pathlib import Path
 import tempfile
+from contextlib import ExitStack
 import unittest
 
 import quality_contracts as quality
 
 
 class AcceptanceCounts(unittest.TestCase):
+    """Offline AcceptanceCounts contract checks."""
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.temp = ExitStack()
+        self.addCleanup(self.temp.close)
+        self.root = Path(self.temp.enter_context(tempfile.TemporaryDirectory()))
         self.task = {'operator': 'mint.op', 'tests': {'pta': {'effective_checks': 1}}}
         self.spec = {'status': 'reviewed', 'kind': 'numerical', 'whole_suite_passed': True,
                      'target_public_only': True, 'count_unit': 'numeric_checks'}
@@ -71,6 +73,7 @@ class AcceptanceCounts(unittest.TestCase):
             self.check([self.event(self.compare()), self.event(self.compare(passed=False))])
 
     def test_out_exclusion_needs_evidence_and_never_counts_as_pass(self):
+        """Test out exclusion needs evidence and never counts as pass."""
         self.spec['scope_note'] = 'out is outside this phase'
         e = {'status': 'excluded_out', 'kwargs': {'out': {'tensor': True}},
              'execution': {'public_api': True, 'actual_entry': 'mindspore.mint.op'},
@@ -89,6 +92,7 @@ class AcceptanceCounts(unittest.TestCase):
         self.assertFalse(quality.authorized_out(dict(e, status='blocked')))
 
     def test_frozen_legacy_assertion_requires_matching_type_phase_and_entry(self):
+        """Test frozen legacy assertion requires matching type phase and entry."""
         contract = {'expected_types': ['RuntimeError'], 'pattern': None,
                     'type_matches': True, 'message_matches': True, 'phase_matches': True}
         negative = {'status': 'rejected', 'error': 'invalid dimension', 'phase': 'forward',
@@ -105,6 +109,7 @@ class AcceptanceCounts(unittest.TestCase):
             self.check([self.event(self.compare()), event])
 
     def test_upstream_supplement_is_separate_from_effective_scope(self):
+        """Test upstream supplement is separate from effective scope."""
         passed = {'case': 'T.good', 'status': 'passed', 'events': [self.event(self.compare())]}
         failed = {'case': 'T.upstream', 'status': 'upstream_failure', 'events': [self.event(self.compare())]}
         baseline = self.ref('original.jsonl', [{'case': 'T.upstream', 'status': 'failure', 'errors': ['original']}])
@@ -123,9 +128,9 @@ class AcceptanceCounts(unittest.TestCase):
 class ContractAcceptanceCounts(unittest.TestCase):
     """Factory metadata accepts complete API results without inventing deferments."""
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.temp = ExitStack()
+        self.addCleanup(self.temp.close)
+        self.root = Path(self.temp.enter_context(tempfile.TemporaryDirectory()))
         self.baseline = {'case': 'Case.empty', 'status': 'passed'}
         self.row = {'case': 'Case.empty', 'status': 'metadata_only', 'events': [{
             'status': 'metadata_only', 'execution': {
@@ -188,6 +193,7 @@ class ContractAcceptanceCounts(unittest.TestCase):
             self.check()
 
     def test_metadata_still_requires_baseline_public_entry_and_exact_count(self):
+        """Test metadata still requires baseline public entry and exact count."""
         original = copy.deepcopy(self.row)
         changes = [({'public_api': False}, None),
                    ({'actual_entry': 'mindspore.ops.empty'}, None),
