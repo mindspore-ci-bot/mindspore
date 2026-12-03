@@ -35,10 +35,9 @@ def prompt(cfg, row, directory, device):
 按 skill 调用独立 reviewer；这不是让主 agent 介入。独立复核与必要验收不能省略。
 原生使用 operator_task.py 的 init/run/check/record-review/render/publish，复用已有记录及有效证据。
 业务记录的 operator 使用算子 skill 要求的真实目标公开接口。若与下方任务 JSON 指定的 operator 不同，在记录 source_operator 中逐字保留完整任务接口；来源与目标的参数和语义映射仍须完整验收及独立复核，不改假 actual_entry、不用末尾同名代替来源身份。
-测试框架问题按算子 skill 在本任务独立测试 worktree 中修复并交付测试 PR。不要修改其他 worker 的目录或共享 checkout。
-缺少外部 ATK_CIDA 设计资产时，先核查配置路径和可下载来源。若仍不可得，在算子 skill 允许的补充范围内，可把固定 PTA 原测的真实输入矩阵转写为算子专属 ATK 补充设计，记录原 commit、文件摘要、参数映射和完整范围。
-补充设计须用测试仓原版生成器生成，核对全部原矩阵、重复生成及实际输入重建，执行全部双端用例并独立复核；保留原测初始化等比较前语义，不比较 empty 的未初始化值，不缩减已有必验范围。
-官方源资产缺失和未验证范围继续单列；补充设计不能冒充官方 CIDA 输入或完整官方覆盖。仅缺官方设计不自动要求主 agent 审批，也不据此跳过可以验证的补充工作；确无可用输入、运行依赖或其他必需外部资源时再带证据报告阻塞。
+测试框架问题按算子 skill 在本任务独立测试 worktree 中修复，按用户既定交付方式分开提交框架修复和算子资产。不要修改其他 worker 的目录或共享 checkout。
+MindsporeOpTest 按算子 skill 的 references/mindspore-optest.md 执行：configs/mint 放对拍 YAML，assets/atk_addon/<完整 API>.yaml 放手写 ATK 设计，asset_map 使用仓库相对路径。复用现有 gen.py 生成并核对实际覆盖，用对应 MS 算子 PR 的真实构建产物完成双端前反向；不能用单条设计 JSON、CPU 检查或历史单 case 结果替代。
+缺外部 ATK_CIDA 不自动阻塞；按核实的 CANN/PTA 契约补真实输入设计，检查跨输入约束和完整必验范围，手写范围依据写测试 PR 正文。测试 PR 不改 README，不新增 provenance JSON、资产清单或检查器；异常行为与数值结果分开统计，产品失败按 PTA 修复。确缺必需运行依赖时带证据处理，不伪造覆盖或结果。
 模型回合结束、编译或测试失败、报告缺项、临时网络失败，都不代表任务阻塞；自行修复并继续。
 无需等待主 agent 做阶段诊断、手工交接或格式批准；格式检查由你完成。
 同一槽位只处理这个算子，构建缓存与产物放本槽位内，不并发启动多个构建。

@@ -51,7 +51,7 @@ worker 的 `TMPDIR` 为槽位 `tmp/<task-id>`。临时测试 worktree、虚拟�
 
 `continue` 自动续接；`wait` 按延迟自动续接，最多每小时检查一次；`blocked` 仅接受带真实文件证据的 `credentials/user_decision/core_mechanism`；`done` 触发交付核验。CLI 明确返回 usage limit、rate limit 或 insufficient_quota 时，保留槽位和原会话，延迟 10 分钟重试，不计作实现无进展。临时网络或 PR 核验失败交回原会话，并提示实际日志。远端发布结果不确定时先查询，不能重复创建 PR。
 
-外部 ATK_CIDA 设计缺失时，worker 先核查已配置资产和可下载来源，再按算子 skill 允许的补充范围处理。有固定 PTA 原测输入矩阵时，可以在本任务独立测试 worktree 中转写可追溯的算子专属补充设计，保留原版本、摘要、参数映射、全部相关范围及原测初始化等比较前语义，使用原版生成器、实际输入重建、完整双端执行和独立复核验证。补充设计须明确标为任务补充，官方源资产仍缺失、官方覆盖仍未验证；不能冒充官方输入，不能缩减已有必验范围，也不能把配置数量当作数值通过。执行这些已授权的补充工作不需要主 agent 另做阶段批准；确实缺少可验证输入、运行依赖或其他必需外部资源时仍如实报告阻塞。
+MindsporeOpTest 统一按算子 skill 的 `references/mindspore-optest.md` 执行：`configs/mint` 对拍 YAML、`assets/atk_addon/<完整 API>.yaml` 手写输入设计和仓库相对映射，经现有生成器生成，核对实际范围并用对应 MS 算子 PR 的真实产物执行双端前反向。缺外部 ATK_CIDA 不自动阻塞，可按核实的 CANN 文档和 PTA 契约补设计；不能用单条手写设计 JSON、CPU 验证或历史少量样本冒充新范围验收。范围依据写测试 PR 正文，不改 README，不新增来源 JSON、资产清单或检查器。异常行为与数值通过分开报告，产品失败按 PTA 修复；已授权的工作无需主 agent 阶段批准，真正缺必需输入/运行依赖时仍保留证据。
 
 默认原生交付核验复用完整 `ms-operator-dev/scripts/operator_task.py check --stage delivered`。输入身份必须对应本任务、worktree、固定基线及目标仓/分支；必须开启独立复核/正文生成门禁，且真实 PR 为正式 open 状态。已有 PR 任务填写 `existing_pr` 与已拉取的 `start`，只能交付该 PR。
 
