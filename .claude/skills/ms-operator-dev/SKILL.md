@@ -43,7 +43,7 @@ description: "开发、修复或验证 MindSpore Ascend PyNative 算子，以及
 - 在独立分支/worktree 工作，核对精确源码、实际构建和加载产物；保留有效缓存及证据，源码/资产变化只重做受影响阶段。不覆盖无关改动。
 - 固定验收范围、同输入基线和比较标准。原始失败、skip、缺资产、适配阻塞和未验证项单列，不计通过；异常一致不计数值通过。前向、一阶、高阶、芯片和执行模式分别记录，不能互相代替。存量能力按影响面回归。
 - 普通 `torch`/ATen 和 `torch_npu` 算子按 [MindsporeOpTest 开发与验收](references/mindspore-optest.md) 准备 `configs/mint` 对拍 YAML、`assets/atk_addon/<完整 API>.yaml` 输入设计及仓库相对映射，用现有生成器生成并完整执行；基于对应 MS 算子 PR 的真实产物验证前反向和异常类型。测试 PR 不改 README，不新增来源 JSON、资产清单或检查器；缺外部 ATK_CIDA 不自动阻塞，也不替代原始 PTA 和其他必验范围。
-- 测试仓库的框架自身问题可以直接修复，与算子资产分开提交并按会话已授权的方式交付，不因涉及共享测试代码而停工，也不在算子实现或用例中规避。保留原始失败、修复依据及受影响范围回归，不能删样本、放宽阈值或掩盖产品缺陷；详见 [测试框架修复边界](references/test-repositories.md#测试框架自身问题的修复)。
+- 测试仓库的框架自身问题（包括 gen.py/run.py）可以直接修复并随该算子的测试 PR 交付，不强制拆分框架 PR 或独立 commit；用户另有明确交付指令时按已有授权执行，不因涉及共享测试代码而停工，也不在算子实现或用例中规避。保留原始失败、修复依据及受影响范围回归，不能删样本、放宽阈值或掩盖产品缺陷；详见 [测试框架修复边界](references/test-repositories.md#测试框架自身问题的修复)。
 - 两个对拍测试仓的算子资产有修改时，分别基于各自仓库创建或更新独立测试 PR；链接放在 MS 算子 PR 正文末尾，已验 SHA 保留在内部配对记录和测试 PR。流程和正文生成材料见 [两个测试仓 PR 交付](references/test-repositories.md#两个测试仓的变更以-pr-交付)，不只把链接留在 Issue，不为未修改的仓创建空 PR。
 - 存量 KBK 修改前成功、修改后失败时先尽可能修复；确认是图模式公共机制限制且本轮难修复，可按 [KBK 回归例外](references/acceptance.md#执行模式与-kbk图模式回归) 保留证据并在 PR 披露后继续创建流程。PyNative 必需验收必须通过，KBK 延期失败不计通过；普通缺陷、未归因或未运行不能使用该例外。
 - 新增 MindSpore Ascend Python ST 用例统一使用 `plat_marks=['platform_ascend910b']`，按当前 A2 门禁收集；A5 实测及芯片专属场景按 [验收规则](references/acceptance.md#新增用例的平台标记) 单独记录，不从标签推断支持范围。
