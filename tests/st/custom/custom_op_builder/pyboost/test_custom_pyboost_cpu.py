@@ -141,3 +141,20 @@ def test_pyboost_cpu_swap():
     assert ret is None
     assert np.allclose(x_tensor.asnumpy(), y, 1e-3, 1e-3)
     assert np.allclose(y_tensor.asnumpy(), x, 1e-3, 1e-3)
+
+
+@arg_mark(plat_marks=["cpu_linux"], level_mark="level0", card_mark="onecard")
+def test_pyboost_cpu_workspace_lifetime():
+    """
+    Feature: CustomOpBuilder.
+    Description: Workspace written before launch stays intact when LaunchKernel allocates the same size.
+    Expectation: success.
+    """
+    ms.set_device("CPU")
+    my_ops = CustomOpBuilder("pyboost_cpu_workspace_lifetime",
+                             ["jit_test_files/pyboost_workspace_lifetime.cpp"], backend="CPU").load()
+    out = ms.Tensor(np.zeros(2, dtype=np.int32))
+    my_ops.check(out)
+    value = int(out.asnumpy()[0])
+    reused = int(out.asnumpy()[1])
+    assert value == 0x11111111 and reused == 0, f"workspace value={value:#x} reused={reused}"
