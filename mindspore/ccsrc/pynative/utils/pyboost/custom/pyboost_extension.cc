@@ -205,7 +205,7 @@ void PyboostRunner::_DispatchLaunchTask() {
       mindspore::runtime::ProfilerRecorder profiler(mindspore::runtime::ProfilerModule::kPynative,
                                                     mindspore::runtime::ProfilerEvent::kPyNativeLaunchTask,
                                                     runner->op_name(), false);
-      auto *res_manager = runner->_device_context_->device_res_manager_;
+      auto *res_manager = runner->_device_context_->device_res_manager_.get();
       res_manager->BindDeviceToCurrentThread(false);
       try {
         runner->LaunchKernel();
