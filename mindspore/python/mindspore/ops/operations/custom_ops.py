@@ -1500,6 +1500,31 @@ class CustomOpBuilder:
         include_list.append(os.path.join(ms_inner_path, "ccsrc", "minddata", "mindrecord", "include"))
         return include_list
 
+    def _pyboost_extension_stamp(self):
+        """Stamp the build with the MindSpore version and pyboost_extension.h contents.
+
+        PyboostRunner is an exported base class. Custom .so files are cached under kernel_meta and rebuilt by ninja
+        when the compiler command changes. Folding this stamp into cflags drops a .so built against an older layout.
+        """
+        installed = os.path.join(
+            self._ms_path, "include", "mindspore", "ccsrc", "include", "pynative", "utils", "pyboost", "custom",
+            "pyboost_extension.h")
+        source = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "..", "mindspore", "ccsrc", "include",
+            "pynative", "utils", "pyboost", "custom", "pyboost_extension.h")
+        digest = "missing"
+        for header in (installed, source):
+            if not os.path.isfile(header):
+                continue
+            with open(header, "rb") as header_file:
+                digest = hashlib.sha256(header_file.read()).hexdigest()[:16]
+            break
+        else:
+            logger.warning("PyBoost extension header was not found. Custom op cache stamp has no header hash.")
+        version = getattr(ms, "__version__", "unknown")
+        safe_version = "".join(ch if ch.isalnum() else "_" for ch in str(version))
+        return f"{safe_version}_{digest}"
+
     def get_cflags(self):
         """
         Get the C++ compiler flags for building the custom operator.
@@ -1507,7 +1532,8 @@ class CustomOpBuilder:
         Returns:
             list[str], A list of C++ compiler flags.
         """
-        flags = [f'-DMS_EXTENSION_NAME={self.name}', '-D_GLIBCXX_USE_CXX11_ABI=0', '-DENABLE_FAST_HASH_TABLE=1']
+        flags = [f'-DMS_EXTENSION_NAME={self.name}', '-D_GLIBCXX_USE_CXX11_ABI=0', '-DENABLE_FAST_HASH_TABLE=1',
+                 f'-DPYBOOST_EXT_BUILD_STAMP={self._pyboost_extension_stamp()}']
         flags += ['-std=c++17', '-fstack-protector-all', '-fPIC', '-pie']
         if self.debug_mode:
             flags.append('-g')

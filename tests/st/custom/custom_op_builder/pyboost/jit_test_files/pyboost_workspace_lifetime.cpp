@@ -75,7 +75,8 @@ void WriteResult(void *dst, uint32_t value, uint32_t reused) {
 // allocation returned the workspace address.
 class WorkspaceLifetimeRunner : public ms::pynative::PyboostRunner {
  public:
-  using PyboostRunner::PyboostRunner;
+  WorkspaceLifetimeRunner(const std::string &op_name, bool throw_after_check)
+      : PyboostRunner(op_name), throw_after_check_(throw_after_check) {}
 
   size_t CalcWorkspace() override { return kWorkspaceBytes; }
 
@@ -105,17 +106,28 @@ class WorkspaceLifetimeRunner : public ms::pynative::PyboostRunner {
     for (void *other : held) {
       res_manager->FreeMemory(other);
     }
+    if (throw_after_check_) {
+      MS_LOG(EXCEPTION) << "workspace lifetime exception path";
+    }
   }
+
+ private:
+  bool throw_after_check_;
 };
 
-void workspace_lifetime(const ms::Tensor &out) {
-  std::make_shared<WorkspaceLifetimeRunner>("WorkspaceLifetime")->Run({}, {out});
+void workspace_lifetime(const ms::Tensor &out, bool throw_after_check) {
+  std::make_shared<WorkspaceLifetimeRunner>("WorkspaceLifetime", throw_after_check)->Run({}, {out});
 }
 
-auto pyboost_workspace_lifetime(const ms::Tensor &out) {
-  return ms::pynative::PyboostRunner::Call<0>(workspace_lifetime, out);
+auto pyboost_workspace_lifetime(const ms::Tensor &out, bool throw_after_check) {
+  return ms::pynative::PyboostRunner::Call<0>(workspace_lifetime, out, throw_after_check);
 }
 
 PYBIND11_MODULE(MS_EXTENSION_NAME, m) {
-  m.def("check", &pyboost_workspace_lifetime, "check workspace lifetime", pybind11::arg("out"));
+  m.def(
+    "check", [](const ms::Tensor &out) { return pyboost_workspace_lifetime(out, false); }, "check workspace lifetime",
+    pybind11::arg("out"));
+  m.def(
+    "check_throw", [](const ms::Tensor &out) { return pyboost_workspace_lifetime(out, true); },
+    "check workspace lifetime then throw", pybind11::arg("out"));
 }

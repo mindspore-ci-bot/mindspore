@@ -541,21 +541,31 @@ def test_pyboost_aclnn_avg_pool_2d():
     assert np.allclose(output.asnumpy(), expected, rtol=1e-4, atol=1e-4)
 
 
-@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', mem_peak=32.0)
-def test_pyboost_ascend_workspace_lifetime():
-    """
-    Feature: CustomOpBuilder.
-    Description: Workspace written before launch stays intact when LaunchKernel allocates the same size.
-    Expectation: success.
-    """
-    ms.set_device("Ascend")
-    my_ops = CustomOpBuilder("pyboost_ascend_workspace_lifetime",
-                             ["jit_test_files/pyboost_workspace_lifetime.cpp"], backend="Ascend").load()
+def _assert_workspace_kept(my_ops):
     out = ms.Tensor(np.zeros(2, dtype=np.int32))
     my_ops.check(out)
     value = int(out.asnumpy()[0])
     reused = int(out.asnumpy()[1])
     assert value == 0x11111111 and reused == 0, f"workspace value={value:#x} reused={reused}"
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level0', card_mark='onecard', mem_peak=32.0)
+def test_pyboost_ascend_workspace_lifetime():
+    """
+    Feature: CustomOpBuilder.
+    Description: Workspace sentinel stays intact for non-blocking and launch_blocking, and LaunchKernel can throw.
+    Expectation: success.
+    """
+    ms.set_device("Ascend")
+    my_ops = CustomOpBuilder("pyboost_ascend_workspace_lifetime",
+                             ["jit_test_files/pyboost_workspace_lifetime.cpp"], backend="Ascend").load()
+    _assert_workspace_kept(my_ops)
+    ms.runtime.launch_blocking()
+    _assert_workspace_kept(my_ops)
+    out = ms.Tensor(np.zeros(2, dtype=np.int32))
+    with pytest.raises(Exception, match="workspace lifetime exception path"):
+        my_ops.check_throw(out)
+        _ = out.asnumpy()
 
 
 @arg_mark(plat_marks=['platform_ascend910b'], level_mark='level1', card_mark='onecard', mem_peak=2.0)

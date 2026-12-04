@@ -16,6 +16,7 @@
 
 import os
 import numpy as np
+import pytest
 import mindspore as ms
 from mindspore import Tensor
 from mindspore._c_expression import _DisableMsDispatchMode
@@ -143,18 +144,28 @@ def test_pyboost_cpu_swap():
     assert np.allclose(y_tensor.asnumpy(), x, 1e-3, 1e-3)
 
 
-@arg_mark(plat_marks=["cpu_linux"], level_mark="level0", card_mark="onecard")
-def test_pyboost_cpu_workspace_lifetime():
-    """
-    Feature: CustomOpBuilder.
-    Description: Workspace written before launch stays intact when LaunchKernel allocates the same size.
-    Expectation: success.
-    """
-    ms.set_device("CPU")
-    my_ops = CustomOpBuilder("pyboost_cpu_workspace_lifetime",
-                             ["jit_test_files/pyboost_workspace_lifetime.cpp"], backend="CPU").load()
+def _assert_workspace_kept(my_ops):
     out = ms.Tensor(np.zeros(2, dtype=np.int32))
     my_ops.check(out)
     value = int(out.asnumpy()[0])
     reused = int(out.asnumpy()[1])
     assert value == 0x11111111 and reused == 0, f"workspace value={value:#x} reused={reused}"
+
+
+@arg_mark(plat_marks=["cpu_linux"], level_mark="level0", card_mark="onecard")
+def test_pyboost_cpu_workspace_lifetime():
+    """
+    Feature: CustomOpBuilder.
+    Description: Workspace sentinel stays intact for non-blocking and launch_blocking, and LaunchKernel can throw.
+    Expectation: success.
+    """
+    ms.set_device("CPU")
+    my_ops = CustomOpBuilder("pyboost_cpu_workspace_lifetime",
+                             ["jit_test_files/pyboost_workspace_lifetime.cpp"], backend="CPU").load()
+    _assert_workspace_kept(my_ops)
+    ms.runtime.launch_blocking()
+    _assert_workspace_kept(my_ops)
+    out = ms.Tensor(np.zeros(2, dtype=np.int32))
+    with pytest.raises(Exception, match="workspace lifetime exception path"):
+        my_ops.check_throw(out)
+        _ = out.asnumpy()
