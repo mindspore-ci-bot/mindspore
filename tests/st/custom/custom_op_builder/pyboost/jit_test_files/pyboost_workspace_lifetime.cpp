@@ -82,7 +82,7 @@ class WorkspaceLifetimeRunner : public ms::pynative::PyboostRunner {
   void ProcessWithWorkspace() override { WriteU32(workspace_ptr(), kSentinel); }
 
   void LaunchKernel() override {
-    auto *res_manager = _device_context_->device_res_manager_;
+    auto *res_manager = _device_context_->device_res_manager_.get();
     std::vector<void *> held;
     held.reserve(kReuseTries);
     void *same = nullptr;
