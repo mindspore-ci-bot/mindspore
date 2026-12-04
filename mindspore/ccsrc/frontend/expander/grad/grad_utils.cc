@@ -457,11 +457,27 @@ NodePtr SumGrad(Emitter *ib, const NodePtr &x, const NodePtr &axis, const NodePt
   if (!keep_dims) {
     grad = ib->Reshape(grad, calc_res[0]);
   }
-  auto tile_scaling = calc_res[1];
-  if (tile_scaling->input_type() == InputType::kConstant || IsDynamic(x->shape())) {
+  const auto &tile_scaling = calc_res[1];
+  const auto &input_shape = x->shape();
+  if (IsDynamic(input_shape)) {
     return ib->Tile(grad, tile_scaling);
   }
-  return ib->BroadcastTo(grad, x);
+  if (tile_scaling->input_type() != InputType::kConstant) {
+    return ib->BroadcastTo(grad, x);
+  }
+
+  constexpr size_t kMaxExpandRank = 8;
+  constexpr int64_t kMaxNonUnitRepeats = 4;
+  if (input_shape.size() <= kMaxExpandRank &&
+      MsContext::GetInstance()->get_param<std::string>(MS_CTX_DEVICE_TARGET) == kAscendDevice &&
+      std::all_of(input_shape.begin(), input_shape.end(), [](int64_t dim) { return dim > 0; })) {
+    const auto repeats = GetIntList(tile_scaling);
+    if (std::count_if(repeats.begin(), repeats.end(), [](int64_t repeat) { return repeat > 1; }) > kMaxNonUnitRepeats) {
+      // Some Ascend devices limit the number of non-unit factors accepted by ACLNN Repeat.
+      return ib->BroadcastTo(grad, x);
+    }
+  }
+  return ib->Tile(grad, tile_scaling);
 }
 
 // using input.shape to get the unsqueezed outputs

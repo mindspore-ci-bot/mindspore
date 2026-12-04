@@ -2180,8 +2180,16 @@ REG_BPROP_BUILDER("SeLU").SetUnusedInputs({i0}).SetBody(BODYFUNC(ib) {
 REG_BPROP_BUILDER("SeLUExt").SetUnusedInputs({i0}).SetBody(BODYFUNC(ib) {
   const auto &out = ib->GetInput(i1);
   const auto &dout = ib->GetInput(i2);
-  auto dx = ib->SeluGrad(dout, out);
-  return {dx};
+  const auto &shape = out->shape();
+  constexpr size_t kMaxSeluGradRank = 8;
+  if (ib->GetTargetFromContext() == kAscendDevice &&
+      (shape.empty() || IsDynamicRank(shape) || shape.size() > kMaxSeluGradRank)) {
+    // ACLNN SeluBackward accepts ranks 1 through 8. The gradient is elementwise.
+    const ShapeVector flat_shape{-1};
+    auto flat_grad = ib->SeluGrad(ib->Reshape(dout, flat_shape), ib->Reshape(out, flat_shape));
+    return {ib->Reshape(flat_grad, ib->Shape(out))};
+  }
+  return {ib->SeluGrad(dout, out)};
 });
 
 REG_BPROP_BUILDER("Swiglu").SetUnusedInputs({i2}).SetBody(BODYFUNC(ib) {
