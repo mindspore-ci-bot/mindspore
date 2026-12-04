@@ -174,6 +174,8 @@ void PyboostRunner::_MallocWorkspace() {
   } else {
     this->_workspace_ptr_ = nullptr;
   }
+  // The launch task owns the allocation until LaunchKernel returns.
+  this->_workspace_holder_ = std::move(ws_mng);
   this->ProcessWithWorkspace();
 }
 
@@ -194,20 +196,32 @@ void PyboostRunner::ProcessCrossStreamAddress() {
 }
 
 void PyboostRunner::_DispatchLaunchTask() {
-  mindspore::runtime::OpExecutor::DispatchLaunchTask([runner = shared_from_this()]() {
-    mindspore::runtime::ProfilerRecorder profiler(mindspore::runtime::ProfilerModule::kPynative,
-                                                  mindspore::runtime::ProfilerEvent::kPyNativeLaunchTask,
-                                                  runner->op_name(), false);
-    runner->_device_context_->device_res_manager_->BindDeviceToCurrentThread(false);
-    runner->LaunchKernel();
-    if (mindspore::runtime::RuntimeConf::GetInstance()->launch_blocking()) {
-      if (!runner->_device_context_->device_res_manager_->SyncAllStreams()) {
-        MS_LOG(EXCEPTION) << "SyncStream failed for op " << runner->op_name();
+  // Hand the workspace to the launch task. The local MemBlock used to die when _MallocWorkspace returned,
+  // before LaunchKernel read _workspace_ptr_.
+  auto workspace_holder = std::move(this->_workspace_holder_);
+  mindspore::runtime::OpExecutor::DispatchLaunchTask(
+    [runner = shared_from_this(), workspace_holder = std::move(workspace_holder)]() {
+      (void)workspace_holder;
+      mindspore::runtime::ProfilerRecorder profiler(mindspore::runtime::ProfilerModule::kPynative,
+                                                    mindspore::runtime::ProfilerEvent::kPyNativeLaunchTask,
+                                                    runner->op_name(), false);
+      auto *res_manager = runner->_device_context_->device_res_manager_;
+      res_manager->BindDeviceToCurrentThread(false);
+      try {
+        runner->LaunchKernel();
+        if (mindspore::runtime::RuntimeConf::GetInstance()->launch_blocking()) {
+          if (!res_manager->SyncAllStreams()) {
+            MS_LOG(EXCEPTION) << "SyncStream failed for op " << runner->op_name();
+          }
+        } else {
+          runner->ProcessCrossStreamAddress();
+        }
+      } catch (...) {
+        // A kernel may already be queued. Wait for it before workspace_holder is destroyed.
+        (void)res_manager->SyncAllStreams();
+        throw;
       }
-    } else {
-      runner->ProcessCrossStreamAddress();
-    }
-  });
+    });
 }
 }  // namespace pynative
 }  // namespace ms

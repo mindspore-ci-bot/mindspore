@@ -337,6 +337,9 @@ class PYBOOST_API PyboostRunner : public std::enable_shared_from_this<PyboostRun
   mindspore::device::DeviceContext *_device_context_{nullptr};
   // Pointer to the workspace memory.
   void *_workspace_ptr_{nullptr};
+  // Keeps the workspace allocation alive until the launch task releases it.
+  // shared_ptr<void> preserves MemBlock's deleter without exposing MemBlock.
+  std::shared_ptr<void> _workspace_holder_;
 };
 
 template <int OUT_NUM, typename Ret, typename... Args, size_t... I>
