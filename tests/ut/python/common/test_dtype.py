@@ -18,6 +18,7 @@ import mindspore as ms
 from mindspore.common import dtype as mstype
 import numpy as np
 
+
 def test_dtype_equal():
     """
     Feature: Tensor dtype share one instance.
