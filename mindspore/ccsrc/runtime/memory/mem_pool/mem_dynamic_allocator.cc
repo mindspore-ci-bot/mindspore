@@ -1384,6 +1384,24 @@ void DynamicMemPoolBestFit::WaitPipelineWithCallback() {
   // Not worked currently.
 }
 
+bool DynamicMemPoolBestFit::ClearEvents() {
+  // Discard all cached cross-stream events without syncing them: after a
+  // device task abort the producer tasks are gone and SyncEvent would hang
+  // forever. Mirrors torch_npu NPUCachingAllocator::cleanEvent. The mem bufs
+  // themselves stay allocated; only the event tracking is dropped.
+  std::lock_guard<std::mutex> locker(mutex_);
+  for (const auto &stream_pair_address : stream_pair_addresses_) {
+    for (auto &address : stream_pair_address.second) {
+      address->ClearEvents();
+      if (address->status_ == DynamicMemBufStatus::kMemBufUsedByEvent) {
+        address->status_ = DynamicMemBufStatus::kMemBufEagerFree;
+      }
+    }
+  }
+  stream_pair_addresses_.clear();
+  return true;
+}
+
 bool DynamicMemPoolBestFit::SyncAllEvents() {
 #ifdef __APPLE__
   std::lock_guard<SpinLock> spin_lock(spin_lock_);

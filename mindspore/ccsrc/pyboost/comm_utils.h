@@ -44,6 +44,10 @@ class PYBOOST_API CommUtils {
 
   void SyncOpStream(const device::DeviceContext *device_ctx, size_t op_stream_id, size_t comm_stream_id);
 
+  // Drop cached comm events so the next SyncOpStream recreates them. Needed after a device task
+  // abort, which invalidates the underlying events while the cache still holds stale pointers.
+  void ClearCachedEvents();
+
  private:
   CommUtils() = default;
   ~CommUtils() = default;

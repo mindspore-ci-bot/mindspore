@@ -20,6 +20,13 @@ namespace mindspore {
 namespace kernel {
 namespace pyboost {
 
+void CommUtils::ClearCachedEvents() {
+  // The events in this cache may have had their underlying aclrtEvent invalidated by
+  // aclrtDeviceTaskAbort. Releasing the shared_ptr lets them be recreated on the next
+  // SyncOpStream, avoiding waits on events whose producer task was killed.
+  comm_begin_events_.clear();
+}
+
 void CommUtils::SyncOpStream(const device::DeviceContext *device_ctx, size_t op_stream_id, size_t comm_stream_id) {
   // Sync op stream id by event
   MS_EXCEPTION_IF_NULL(device_ctx);

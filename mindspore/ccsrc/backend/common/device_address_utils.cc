@@ -891,20 +891,31 @@ void DeviceAddressUtils::LazyCopy(const tensor::TensorPtr &tensor, size_t stream
       if (UCEException::GetInstance().get_uce_flag()) {
         MS_LOG(EXCEPTION) << UCEException::GetInstance().GetUceErrorMsg();
       } else if (UCEException::GetInstance().get_force_stop_flag()) {
-        MS_LOG(EXCEPTION) << UCEException::GetInstance().GetForceStopErrorMsg();
+        // The device is aborting (aclrtDeviceTaskAbort) as part of the fault
+        // takeover: copies launched before the abort legitimately fail with
+        // "device task aborting". The whole step is discarded by rollback, so
+        // swallow the stale copy instead of letting it kill the process.
+        MS_LOG(WARNING) << "Lazy Sync copy failed during force stop, skipping stale copy. dst "
+                        << dst->ToString() << " src " << src->ToString() << " on stream " << stream_id;
+      } else {
+        MS_LOG(EXCEPTION) << "Lazy Sync copy failed. dst " << dst->ToString() << " src " << src->ToString()
+                          << " on stream " << stream_id;
       }
-      MS_LOG(EXCEPTION) << "Lazy Sync copy failed. dst " << dst->ToString() << " src " << src->ToString()
-                        << " on stream " << stream_id;
     }
   } else {
     if (!AsyncCopy(dst, src, stream_id)) {
       if (UCEException::GetInstance().get_uce_flag()) {
         MS_LOG(EXCEPTION) << UCEException::GetInstance().GetUceErrorMsg();
       } else if (UCEException::GetInstance().get_force_stop_flag()) {
-        MS_LOG(EXCEPTION) << UCEException::GetInstance().GetForceStopErrorMsg();
+        // Same stale-copy hazard as the SyncCopy branch above: the device is
+        // aborting, the copy legitimately fails, and the step is discarded by
+        // rollback. Swallow it instead of killing the process.
+        MS_LOG(WARNING) << "Lazy Async copy failed during force stop, skipping stale copy. dst "
+                        << dst->ToString() << " src " << src->ToString() << " on stream " << stream_id;
+      } else {
+        MS_LOG(EXCEPTION) << "Lazy Async copy failed. dst " << dst->ToString() << " src " << src->ToString()
+                          << " on stream " << stream_id;
       }
-      MS_LOG(EXCEPTION) << "Lazy Async copy failed. dst " << dst->ToString() << " src " << src->ToString()
-                        << " on stream " << stream_id;
     }
   }
   tensor->set_implicit_copy_address(nullptr);

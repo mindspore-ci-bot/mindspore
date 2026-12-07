@@ -21,6 +21,8 @@
 #include "include/common/utils/tensor_py.h"
 #include "runtime/hardware_abstract/device_context/device_context.h"
 #include "runtime/hardware_abstract/device_context/device_context_manager.h"
+#include "runtime/hardware_abstract/memory_manager/memory_manager.h"
+#include "runtime/hardware_abstract/stream/multi_stream_controller.h"
 #include "runtime/core/graph_scheduler/base/parameter_store.h"
 #include "runtime/core/graph_executor/pre_launch/pre_launch_comm.h"
 #include "runtime/core/graph_scheduler/base/graph_scheduler.h"
@@ -30,6 +32,8 @@
 #include "tools/error_handler/error_handler.h"
 #include "tools/error_handler/error_config.h"
 #include "include/common/callback.h"
+#include "runtime/pipeline/pipeline.h"
+#include "mindspore/ccsrc/pyboost/comm_utils.h"
 
 namespace mindspore {
 using DeviceContext = mindspore::device::DeviceContext;
@@ -259,6 +263,7 @@ void RebuildGroup() {
 }
 
 void ResetErrorState() {
+  auto device_ctx = GetDeviceCtx();
   UCEException::GetInstance().set_force_stop_flag(false);
   UCEException::GetInstance().clear_uce_error();
   tools::ErrorHandler::GetInstance().ResetFakeUce();
@@ -267,7 +272,32 @@ void ResetErrorState() {
   // framework at this point, so the cached exception is stale and must be dropped before repair/rollback,
   // same as the graph mode clear-state path in GraphScheduler.
   MsException::Instance().ResetException();
+  // Drop pipeline tasks stranded by the abort (waits on events whose producer task was killed).
+  // The training thread has already unwound into the fault handler; clearing these queues lets the
+  // next training step start with an empty pipeline instead of blocking on a stale task.
+  runtime::Pipeline::Get().ResetAll();
+  // Drop cached comm events whose underlying aclrtEvent was invalidated by the abort; the next
+  // SyncOpStream will recreate them instead of waiting on stale events.
+  kernel::pyboost::CommUtils::GetInstance().ClearCachedEvents();
+  // Drop the multi-stream event pool too: it may hand out events whose underlying
+  // aclrtEvent was destroyed by the abort while QueryEvent still reports the stale
+  // COMPLETE status, which would make the first op after recovery wait forever.
+  auto &controller = device::DeviceContextManager::GetInstance().GetMultiStreamController(
+    device_ctx->device_context_key().device_type_);
+  controller->ClearEventPool();
+  // Drop the memory pool's cached cross-stream events as well. Same stale
+  // event hazard as the event pool above: a wait recorded before the abort
+  // would hang the first op after recovery. Mirrors torch_npu
+  // NPUCachingAllocator::cleanEvent (discard without sync).
+  (void)device_ctx->device_res_manager_->mem_manager()->ClearEvents();
 }
+
+// Called by clean_callback before reading tensor data_ptr(): stop_device's
+// aclrtDeviceTaskAbort can leave an async HCCL failure cached in MsException, which is
+// rethrown by the next pipeline wait and aborts clean. Drop only the cached exception;
+// UCEException flags and fake-UCE state stay intact for check_uce_in_memory classification.
+void ClearCachedException() { MsException::Instance().ResetException(); }
+
 bool IsRebootNode() { return UCEException::GetInstance().is_reboot_node(); }
 
 void SetIsRebootNode(bool is_reboot) {
@@ -388,6 +418,8 @@ void RegTFT(py::module *m) {
   (void)m->def("_tft_fake_uce", &mindspore::FakeUceError, "Fake uce error");
   (void)m->def("_stop_device", &mindspore::StopDevice, "Stop the device.");
   (void)m->def("_reset_error_state", &ResetErrorState, "Reset error state after repair.");
+  (void)m->def("_clear_cached_exception", &ClearCachedException,
+               "Drop the stale async exception cached during stop_device.");
   (void)m->def("_repair_device", &mindspore::UceMemRepair, "Repair the device.");
   (void)m->def("_get_uce_process_strategy", &mindspore::GetUceProcessStrategy, "Get UCE process strategy.");
   (void)m->def("_get_uce_mem_info", &mindspore::GetMemUceInfo, "Get UCE mem info.");
