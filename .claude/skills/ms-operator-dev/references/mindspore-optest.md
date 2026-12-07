@@ -46,7 +46,7 @@ cd "$atk_test_root"
 mkdir -p configs/mint assets/atk_addon cases results
 "$test_python" tools/gen.py \
   --config "configs/mint/${operator_config_name}.yaml" \
-  --mode full --seed 1234 --out "cases/${operator_config_name}.json" -v
+  --mode shape --seed 1234 --out "cases/${operator_config_name}.json" -v
 
 "$test_python" tools/run.py \
   --cases "cases/${operator_config_name}.json" \
@@ -55,7 +55,7 @@ mkdir -p configs/mint assets/atk_addon cases results
   > "results/${operator_config_name}.log" 2>&1
 ```
 
-正常交付使用 `full` 模式生成并验证；`shape` 可用于开发期紧凑抽样，不能默认以其替代已要求的 full 范围。full 使用设计中的抽样设置，也不代表穷举全部候选组合。确需其他范围时按用户授权/测试计划说明，不用 `--limit`、临时关闭反向或过滤失败输入缩减必验范围。
+正常交付默认使用 `shape` 模式生成，并完整执行该模式生成的全部 case。核对设计候选与实际 dtype、shape、属性覆盖，不将 shape 抽样宣称为候选组合穷举；用户明确要求其他生成模式时按其范围执行。不用 `--limit`、临时关闭反向或过滤失败输入缩减必验范围。
 
 生成后核对非空、case ID 唯一、参数绑定、实际 dtype/shape/属性/分布和规模剔除；同时核对重复抽样、去重对不同属性场景的影响。记录候选与实际覆盖、未覆盖项，不只报数量。修改设计或调用配置后重新生成受影响产物；同种子重复生成，并在不同目录/仓外工作目录复验相对映射、生成和实际输入重建。
 

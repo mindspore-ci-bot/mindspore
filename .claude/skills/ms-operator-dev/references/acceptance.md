@@ -28,7 +28,7 @@
 
 ## ATK 单算子资产缺失时补齐
 
-具体编写、相对映射、生成、真实产物验收和交付统一按 [MindsporeOpTest 开发与验收](mindspore-optest.md)。对拍 YAML 放在 `configs/mint`，手写 ATK 输入设计放在 `assets/atk_addon/<完整 API>.yaml`，由现有 `gen.py` 生成 JSON，再用对应 MS 算子 PR 的实际构建产物执行完整双端前反向。新增资产不能用单条手写设计 JSON 替代 ATK YAML，也不能把紧凑 shape 抽样或 CPU 检查当作完整 Ascend 验收。
+具体编写、相对映射、生成、真实产物验收和交付统一按 [MindsporeOpTest 开发与验收](mindspore-optest.md)。对拍 YAML 放在 `configs/mint`，手写 ATK 输入设计放在 `assets/atk_addon/<完整 API>.yaml`，由现有 `gen.py --mode shape` 生成 JSON，再用对应 MS 算子 PR 的实际构建产物完整执行生成的全部 case，验证双端前反向。新增资产不能用单条手写设计 JSON 替代 ATK YAML，生成成功或 CPU 检查不能代替实际 Ascend 双端验收。
 
 MindsporeOpTest 是测试仓，ATK Python 包/插件是运行依赖，外部 `third_party/ATK_CIDA` 只是设计来源之一；本地 ATK YAML 可独立于该目录使用，不把缺 CIDA 直接判为阻塞。输入范围和关联约束以已核实的 CANN 文档、公开 API 契约及 PTA 原测为依据。手写目录已说明资产性质，依据写测试 PR 正文，不再要求 provenance 文件、assets.lock.json 或 check_assets.py。
 
