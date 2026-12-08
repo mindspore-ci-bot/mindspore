@@ -1738,6 +1738,15 @@ class Module:
 
         return self._apply(convert)
 
+    def to_empty(self: T, *, device, recurse=True) -> T:
+        """Allocate parameter and buffer storage without copying their values.
+
+        Use this operation to materialize a module created on the meta device.
+        Parameters retain their identity and gradient flags. When ``recurse``
+        is false, child modules are left unchanged.
+        """
+        return self._apply(lambda tensor: msadapter.empty_like(tensor, device=device), recurse=recurse)
+
     def half(self: T) -> T:
         r"""Casts all floating point parameters and buffers to ``half`` datatype.
 

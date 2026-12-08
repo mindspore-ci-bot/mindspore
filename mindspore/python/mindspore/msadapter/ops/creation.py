@@ -84,25 +84,24 @@ def _use_mint_creation():
 
 def zeros(*size, dtype=None, device=None, requires_grad=False, **kwargs):
     """Return a tensor of the requested size filled with zeros."""
+    keyword_size = kwargs.pop('size', None)
+    if keyword_size is not None:
+        if size:
+            raise TypeError('zeros() received both positional size and keyword size')
+        size = (keyword_size,)
+    if not size:
+        raise TypeError("zeros() missing required argument 'size'")
     if dtype is None:
         dtype = get_default_dtype()
     if isinstance(dtype, type):
         dtype = py2dtype[dtype]
-    if len(size) == 0:
-        size = kwargs.get('size', None)
-        if size == () or size == []:
-            size = ((),)
     if isinstance(size[0], (tuple, list, mindspore.Tensor)):
         size = size[0]
-    if (use_mint_pynative() or use_pyboost()) and has_zeros:
-        if device == 'cpu' and not _creation_target_is_cpu():
-            # Keep explicit CPU placement when the global target is not CPU.
-            tensor = mindspore.Tensor(np.zeros(size), dtype=dtype)
-        else:
+    with msadapter.device(device) if device is not None else nullcontext():
+        if (use_mint_pynative() or use_pyboost()) and has_zeros:
             tensor = mindspore.mint.zeros(size, dtype=dtype)
-    else:
-        size = tuple(size)
-        tensor = _zeros(size, dtype)
+        else:
+            tensor = _zeros(tuple(size), dtype)
     tensor.requires_grad = requires_grad
     return tensor
 
@@ -144,10 +143,11 @@ def ones(*size, dtype=None, device=None, requires_grad=False, **kwargs):
         dtype = get_default_dtype()
     if dtype == bool:
         dtype = mindspore.bool_
-    if (use_mint_pynative() or use_pyboost()) and has_ones:
-        tensor = mindspore.mint.ones(size, dtype=dtype)
-    else:
-        tensor = _ones(size, dtype)
+    with msadapter.device(device) if device is not None else nullcontext():
+        if (use_mint_pynative() or use_pyboost()) and has_ones:
+            tensor = mindspore.mint.ones(size, dtype=dtype)
+        else:
+            tensor = _ones(size, dtype)
     tensor.requires_grad = requires_grad
     return tensor
 
@@ -270,6 +270,11 @@ def empty(*size, dtype=None, device=None, requires_grad=False, pin_memory=False,
 has_empty_like = hasattr(mindspore.mint, 'empty_like')
 def empty_like(input, *, dtype=None, layout=None, device=None, requires_grad=None,
                memory_format=None, pin_memory=False):
+    """Allocate matching metadata/storage, honoring an overloaded Tensor factory."""
+    if msadapter.overrides.has_torch_function((input,)):
+        return msadapter.overrides.handle_torch_function(
+            empty_like, (input,), input, dtype=dtype, layout=layout, device=device,
+            requires_grad=requires_grad, memory_format=memory_format, pin_memory=pin_memory)
     if device is None:
         device = input.device
     device = standardize_device(device)

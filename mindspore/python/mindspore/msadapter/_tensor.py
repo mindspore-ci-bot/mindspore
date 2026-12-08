@@ -5,6 +5,7 @@
 # pylint: disable=protected-access,redefined-outer-name
 import math
 import warnings
+from functools import wraps
 from types import FunctionType, MethodType
 from typing import Sequence, List
 import numpy as np
@@ -68,7 +69,8 @@ PT_MS_DEVICE_TYPE_MAP = {
     'cuda': 'Ascend',
     'npu': 'Ascend',
     'Ascend': 'Ascend',
-    'cpu': 'CPU'
+    'cpu': 'CPU',
+    'meta': 'meta',
 }
 
 def register_to_tensor(func=None, *, func_name=None, func_names: List[str] = None):
@@ -396,11 +398,13 @@ if not HAS_OP_PLUGIN:
         """Fill the tensor in place with a scalar value."""
         if data is None:
             raise ValueError("fill_(): data cannot be None.")
+        if self.is_meta:
+            return npu_fill_(self, data)
         global CACHE_DEVICE_TARGET
         if CACHE_DEVICE_TARGET is None or CACHE_DEVICE_TARGET == "CPU":
             CACHE_DEVICE_TARGET = mindspore.get_context('device_target')
         if CACHE_DEVICE_TARGET == 'CPU':
-            np_data = np.ones(self.shape, dtype=np.float32) * data
+            np_data = np.full(self.shape, data)
             tensor_data = mindspore.Tensor(np_data, dtype=self.dtype)
             self.copy_(tensor_data)
         else:
@@ -409,6 +413,35 @@ if not HAS_OP_PLUGIN:
 
     Tensor.fill_ = fill_
     StubTensor.fill_ = fill_
+
+
+def _preserve_inplace_identity(method):
+    """Dispatch subclass mutations before running native in-place operations."""
+    @wraps(method)
+    def inplace(self, *args, **kwargs):
+        if msadapter.overrides.has_torch_function((self,)):
+            return msadapter.overrides.handle_torch_function(
+                inplace, (self,), self, *args, **kwargs)
+        method(self, *args, **kwargs)
+        return self
+    return inplace
+
+
+for _inplace_name in ('uniform_', 'normal_', 'fill_'):
+    register_to_tensor(func_name=_inplace_name)(
+        _preserve_inplace_identity(getattr(Tensor, _inplace_name)))
+
+
+_native_copy_ = Tensor.copy_
+
+
+@register_to_tensor()
+def copy_(self, src, non_blocking=False):
+    """Meta destinations have no data to copy; retain their Python identity."""
+    if self.is_meta:
+        return self
+    return _native_copy_(self, src, non_blocking=non_blocking)
+
 
 def is_shared(*arg, **kwarg):
     return False
@@ -667,10 +700,6 @@ def _device_to_ms(device):
         torch_device_type = msadapter.device(device).type
         return PT_MS_DEVICE_TYPE_MAP[torch_device_type]
     if isinstance(device, msadapter.device):
-        if device.type == "meta":
-            return 'CPU'
-        if device.type == 'cuda':
-            return 'Ascend'
         return PT_MS_DEVICE_TYPE_MAP[device.type]
     raise TypeError(f"Argument 'device' must be str or torch.device, not {type(device).__name__}")
 
@@ -688,6 +717,21 @@ def device(self):
 
 if MS271:
     _ms_to = mindspore.Tensor.to
+
+    class _ToMeta(mindspore._Function):
+        """Record a native metadata-only conversion's source device and dtype."""
+
+        @staticmethod
+        def forward(ctx, source, output):
+            ctx.source_device = source._ms_device
+            ctx.source_dtype = source.dtype
+            return output
+
+        @staticmethod
+        def backward(ctx, grad_output):
+            grad_input = _ms_to(grad_output, device=ctx.source_device, dtype=ctx.source_dtype)
+            return grad_input, None
+
     @register_to_tensor(func_name="to")
     def _to_with_device(self, *args, **kwargs):
         """Move the tensor to a device using Torch device naming."""
@@ -700,7 +744,17 @@ if MS271:
         if device is not None:
             kwargs['device'] = _device_to_ms(device)
 
-        return _ms_to(self, *args, **kwargs)
+        result = _ms_to(self, *args, **kwargs)
+        if result.is_meta and self.is_meta and result.dtype == self.dtype:
+            # Native no-ops can still produce a new Python wrapper for the same tensor.
+            copy_index = 3 if args and (args[0] is None or isinstance(args[0], str)) else 2
+            copy = kwargs.get("copy", args[copy_index] if len(args) > copy_index else False)
+            if not copy:
+                return self
+        if result is not self and result.is_meta and self.requires_grad and msadapter.is_grad_enabled():
+            if (result.is_floating_point() or result.is_complex()) and result.grad_fn is None:
+                result = _ToMeta.apply(self, result)
+        return result
 else:
     @register_to_tensor(func_name="to")
     def to_(self, *args, **kwargs):
@@ -766,9 +820,9 @@ def new_ones(self, *size, dtype=None, device=None, requires_grad=False, layout=N
         dtype = self.dtype
     if device is None:
         device = self.device
-    if isinstance(size[0], tuple):
+    if isinstance(size[0], (tuple, list)):
         size = size[0]
-    return msadapter.ones(*size, dtype=dtype, device=device, requires_grad=requires_grad)
+    return msadapter.ones(size, dtype=dtype, device=device, requires_grad=requires_grad)
 
 @register_to_tensor()
 def new_zeros(self, *size, dtype=None, device=None, requires_grad=False, layout=msadapter.strided, pin_memory=False):
@@ -776,9 +830,9 @@ def new_zeros(self, *size, dtype=None, device=None, requires_grad=False, layout=
         dtype = self.dtype
     if device is None:
         device = self.device
-    if isinstance(size[0], tuple):
+    if isinstance(size[0], (tuple, list)):
         size = size[0]
-    return msadapter.zeros(*size, dtype=dtype, device=device, requires_grad=requires_grad)
+    return msadapter.zeros(size, dtype=dtype, device=device, requires_grad=requires_grad)
 
 
 ori_new_full = Tensor.new_full

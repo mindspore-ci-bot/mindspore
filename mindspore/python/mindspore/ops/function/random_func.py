@@ -58,6 +58,23 @@ inplace_random_ = InplaceRandom()
 generator_step_ = Tensor(12, mstype.int64)
 
 
+@constexpr(reuse_result=False)
+def _is_pynative_mode():
+    """Resolve execution mode before parsing graph-mode random functions."""
+    return context.get_context('mode') == context.PYNATIVE_MODE
+
+
+def _inplace_random_seed_offset(input, generator):
+    """Meta kernels only need seed/offset metadata and must not consume RNG state."""
+    if _is_pynative_mode() and isinstance(input, Tensor) and input.is_meta:
+        if generator is not None and not isinstance(generator, Generator):
+            raise TypeError("generator must be a Generator or None")
+        # Keep these placeholders independent of each other and of the RNG step.
+        return Tensor(0, mstype.int64), Tensor(0, mstype.int64)
+    generator = default_generator if generator is None else generator
+    return generator._step(generator_step_)  # pylint: disable=protected-access
+
+
 @constexpr
 def _set_prim_op_user_data(prim, key, value):
     prim.add_prim_attr(key, value)
@@ -238,16 +255,7 @@ def uniform_(input, from_=0, to=1, *, generator=None):
         >>> print(result.shape)
         (4, 2)
     """
-    if generator is None:
-        generator = default_generator
-    if isinstance(input, Tensor) and input.is_meta:
-        if not isinstance(generator, Generator):
-            raise TypeError("For 'uniform_', generator must be a Generator or None.")
-        # Meta kernels only infer metadata; these independent placeholders are not RNG state.
-        seed = Tensor(0, mstype.int64)
-        offset = Tensor(0, mstype.int64)
-        return inplace_uniform_op(input, from_, to, seed, offset)
-    seed, offset = generator._step(generator_step_)  # pylint: disable=protected-access
+    seed, offset = _inplace_random_seed_offset(input, generator)
     return inplace_uniform_op(input, from_, to, seed, offset)
 
 
@@ -374,10 +382,7 @@ def normal_(input, mean=0, std=1, *, generator=None):
         [[0.2788825 1.3305743]
          [1.244194 1.16303174]]
     """
-    if generator is None:
-        generator = default_generator
-    seed, offset = generator._step(  # pylint: disable=protected-access
-        generator_step_)
+    seed, offset = _inplace_random_seed_offset(input, generator)
     return inplace_normal_(input, mean, std, seed, offset)
 
 
