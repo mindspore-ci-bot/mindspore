@@ -24,6 +24,16 @@ static auto enable_with_stack = dispatch_env == "2";
 static auto enable_without_check = dispatch_env == "3";
 static auto enable = enable_with_check || enable_with_stack || enable_without_check;
 
+void SetDispatchMode(int mode) {
+  if (mode < 0 || mode > 3) {
+    MS_EXCEPTION(ValueError) << "Dispatch mode must be an integer from 0 to 3, but got " << mode;
+  }
+  enable_with_check = mode == 1;
+  enable_with_stack = mode == 2;
+  enable_without_check = mode == 3;
+  enable = enable_with_check || enable_with_stack || enable_without_check;
+}
+
 bool EnableDispatch() { return enable; }
 
 bool EnableDispatchWithStack() { return enable_with_stack; }
