@@ -129,14 +129,14 @@ def test_pyboost_cpu_add():
 
 
 @arg_mark(plat_marks=["cpu_linux"], level_mark="level0", card_mark="onecard")
-def test_workspace_remains_live_when_kernel_allocates_another_buffer(tmp_path):
+def test_workspace_remains_live_when_kernel_allocates_another_buffer():
     """
     Feature: PyboostRunner workspace lifetime.
     Description: Allocate another buffer after workspace preparation and before reading it in the kernel.
     Expectation: The allocations do not alias, and the workspace retains its prepared value.
     """
     source = os.path.join(os.path.dirname(__file__), "jit_test_files", "pyboost_cpu_workspace.cpp")
-    my_ops = CustomOpBuilder("pyboost_cpu_workspace", [source], backend="CPU", build_dir=str(tmp_path)).load()
+    my_ops = CustomOpBuilder("pyboost_cpu_workspace", [source], backend="CPU").load()
 
     result = my_ops.probe().asnumpy()
 
