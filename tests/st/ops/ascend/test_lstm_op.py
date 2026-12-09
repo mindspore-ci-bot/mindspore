@@ -17,8 +17,10 @@ from tests.mark_utils import arg_mark
 import math
 import pytest
 import numpy as np
+import mindspore as ms
 from mindspore import context
 from mindspore import nn
+from mindspore import ops
 from mindspore import Tensor
 from mindspore.common.parameter import ParameterTuple
 from mindspore.common.parameter import Parameter
@@ -184,3 +186,107 @@ def test_sit_lstm_grad_input_3_32_32_is_32_hs_16():
     assert np.allclose(x_grad, x_grad_pynative, 0.001, 0.001)
     assert np.allclose(h_grad, h_grad_pynative, 0.001, 0.001)
     assert np.allclose(c_grad, c_grad_pynative, 0.001, 0.001)
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level2', card_mark='onecard')
+def test_bilstm_variable_length_gradients():
+    """
+    Feature: Bidirectional LSTM with per-example lengths on Ascend 910B.
+    Description: Compare gradients for valid tokens against a fixed-width LSTM in GRAPH O2.
+    Expectation: Zero padding with zero initial states and no biases preserves valid-token gradients.
+    """
+    rng = np.random.default_rng(42)
+    batch, time, width = 64, 64, 64
+    lengths = np.arange(1, batch + 1, dtype=np.int32)
+    valid = np.arange(time) < lengths[:, None]
+    inputs = rng.uniform(-0.1, 0.1, (batch, time, width)).astype(np.float32)
+    inputs[~valid] = 0
+    net = nn.LSTM(width, width, has_bias=False, bidirectional=True, batch_first=True)
+    for weight in net.trainable_params():
+        weight.set_data(Tensor(rng.uniform(-0.1, 0.1, weight.shape).astype(np.float32)))
+    net.set_train()
+
+    def masked_loss(x, mask, seq_length):
+        output, _ = net(x, seq_length=seq_length)
+        return (output * mask.expand_dims(-1)).sum() / batch
+
+    grad = ms.value_and_grad(masked_loss, 0, net.trainable_params())
+
+    @ms.jit(backend="GE")
+    def run(x, mask, seq_length):
+        return grad(x, mask, seq_length)
+
+    x = Tensor(inputs)
+    mask = Tensor(valid)
+    expected_loss, (expected_dx, expected_dw) = run(x, mask, None)
+    loss, (dx, dw) = run(x, mask, Tensor(lengths))
+    np.testing.assert_allclose(loss.asnumpy(), expected_loss.asnumpy(), rtol=2e-3, atol=1e-4, equal_nan=False)
+    np.testing.assert_allclose(dx.asnumpy()[valid], expected_dx.asnumpy()[valid],
+                               rtol=2e-3, atol=1e-4, equal_nan=False)
+    np.testing.assert_array_equal(dx.asnumpy()[~valid], 0)
+    for actual, expected in zip(dw, expected_dw):
+        np.testing.assert_allclose(actual.asnumpy(), expected.asnumpy(), rtol=2e-3, atol=1e-3, equal_nan=False)
+
+
+class _LengthAwareClassifier(nn.Cell):
+    """Exercise prefix reversal between embedding lookup, DynamicRNN and masked attention."""
+
+    def __init__(self):
+        super().__init__()
+        self.embedding = nn.Embedding(12000, 64, padding_idx=0)
+        self.encoder = nn.LSTM(64, 64, batch_first=True, bidirectional=True)
+        self.query = Parameter(ops.zeros((1, 1, 1, 128), ms.float32))
+        self.classifier = nn.Dense(128, 3)
+
+    def construct(self, ids, mask):
+        lengths = ops.ReduceSum()(mask.astype(ms.int32), 1)
+        states, _ = self.encoder(self.embedding(ids), seq_length=lengths)
+        batch, time, width = states.shape
+        keys = states.reshape(batch, 1, time, width)
+        query = ops.broadcast_to(self.query, (batch, 1, 1, width))
+        scores = ops.matmul(query, keys.swapaxes(-1, -2)) / math.sqrt(width)
+        scores = ops.where(mask[:, None, None, :], scores, Tensor(-1e4, scores.dtype))
+        pooled = ops.matmul(ops.softmax(scores, axis=-1), keys)
+        return self.classifier(pooled.reshape(batch, width))
+
+
+@arg_mark(plat_marks=['platform_ascend910b'], level_mark='level2', card_mark='onecard')
+def test_bilstm_variable_length_training():
+    """
+    Feature: Length-aware bidirectional LSTM training on Ascend 910B.
+    Description: Train with right-padded synthetic batches and audit gradients before each Adam update.
+    Expectation: Loss stays finite and the raw gradients can be squared in FP32.
+    """
+    context.set_context(mode=context.GRAPH_MODE, jit_config={"jit_level": "O2"})
+    rng = np.random.default_rng(42)
+    ms.set_seed(42)
+    net = _LengthAwareClassifier()
+    net.set_train()
+    adam = nn.Adam(net.trainable_params(), learning_rate=1e-3)
+    cross_entropy = nn.CrossEntropyLoss()
+
+    def loss_fn(ids, mask, labels):
+        return cross_entropy(net(ids, mask), labels)
+
+    backward = ms.value_and_grad(loss_fn, None, adam.parameters)
+
+    @ms.jit
+    def forward_backward(ids, mask, labels):
+        return backward(ids, mask, labels)
+
+    @ms.jit
+    def update(grads):
+        return adam(grads)
+
+    for step in range(32):
+        lengths = rng.integers(1, 65, size=(64, 1))
+        mask = np.arange(64) < lengths
+        ids = rng.integers(1, 12000, size=(64, 64), dtype=np.int32)
+        ids[~mask] = 0
+        labels = rng.integers(0, 3, size=64, dtype=np.int32)
+        loss, grads = forward_backward(Tensor(ids), Tensor(mask), Tensor(labels))
+        assert np.isfinite(loss.asnumpy()).all(), f"Non-finite loss at step {step + 1}"
+        for param, grad in zip(adam.parameters, grads):
+            peak = np.max(np.abs(grad.asnumpy()))
+            assert peak < np.sqrt(np.finfo(np.float32).max), f"Invalid gradient for {param.name} at step {step + 1}"
+        update(ms.mutable(grads))

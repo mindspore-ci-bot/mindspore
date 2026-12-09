@@ -22,6 +22,7 @@ import mindspore.nn as nn
 import mindspore.ops as ops
 import mindspore.context as context
 import mindspore.common.dtype as mstype
+from mindspore._c_expression import MSContext
 from mindspore.ops.primitive import constexpr, _primexpr
 from mindspore.common.tensor import Tensor
 from mindspore.common.parameter import ParameterTuple, Parameter
@@ -40,6 +41,14 @@ def _init_state(shape, dtype, is_lstm):
     if is_lstm:
         return (hx, cx)
     return hx
+
+
+def _reverse_lstm_prefix(x, lengths):
+    """Reverse each valid prefix in a time-major Ascend 910B LSTM tensor."""
+    positions = ops.arange(x.shape[0], dtype=lengths.dtype).reshape(-1, 1)
+    positions = ops.broadcast_to(positions, x.shape[:2])
+    order = ops.where(positions < lengths, lengths - 1 - positions, positions)
+    return ops.gather_d(x, 0, order.expand_dims(-1).expand_as(x))
 
 
 @constexpr
@@ -414,7 +423,12 @@ class _RNNBase(Cell):
                              f"but got {mode}.")
 
         self.reverse = ops.ReverseV2([0])
-        self.reverse_sequence = ops.ReverseSequence(0, 1)
+        if (is_ascend and mode == "LSTM" and bidirectional and
+                MSContext.get_instance().get_ascend_soc_version() == "ascend910b"):
+            # Keep the length-aware reversal on the vector core in the DynamicRNN training graph.
+            self.reverse_sequence = _reverse_lstm_prefix
+        else:
+            self.reverse_sequence = ops.ReverseSequence(0, 1)
         self.hidden_size = hidden_size
         self.batch_first = batch_first
         self.num_layers = num_layers
