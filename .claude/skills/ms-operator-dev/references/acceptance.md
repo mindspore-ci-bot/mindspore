@@ -1,5 +1,7 @@
 # 算子验收
 
+PTA 报告类型、绑定位置及 JSON/JSONL 兼容见 [PTA 报告材料](pta-report-evidence.md)；格式错误不能用汇总计数替代逐方法证据。
+
 适用：原生 ATen / torch_npu 的验收。三方验收见其 [测试资产与验收](thirdparty-operator-workflow.md#测试资产与验收)；记录和检查方式由 [执行协议](execution-protocols.md) 决定。
 
 已有 PR 的换机器/芯片补验按 [验证入口](existing-pr-validation.md) 固定版本、范围和本轮记录后直接使用本文。实现核查可引用仍适用的原开发证据，补核目标芯片相关分支；不虚构本轮代码改动或重做无关设计。用例失败先归因，算子缺陷转入修复，环境/上游/测试资产问题按对应规则处理。

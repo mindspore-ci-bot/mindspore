@@ -8,6 +8,7 @@ from xml.etree import ElementTree
 import execution_contracts
 import delivery_protocol
 from evidence_io import digest
+from pta_reports import expected_scope, manifest_records, manifest_source, method_rows
 
 
 ERROR = re.compile(r'\[ERROR\]|^Traceback \(most recent call last\):')
@@ -29,6 +30,22 @@ def artifact(root, ref):
             'checker output cannot serve as evidence for its own check')
     require(path.is_file() and sha(path) == ref['sha256'], 'missing or changed evidence: ' + str(path))
     return path
+
+
+def bound_method_rows(root, reference, role, scope=None):
+    """Verify referenced bytes and optional source/collection before acceptance."""
+    path = artifact(root, reference)
+    rows = method_rows(path.read_text(encoding='utf-8'), role, str(path), reference.get('key', 'rows'))
+    if reference.get('manifest'):
+        manifest = json.loads(artifact(root, reference['manifest']).read_text(encoding='utf-8'))
+        records = manifest_records(manifest, role, reference['manifest']['path'])
+        collection = (json.loads(artifact(root, reference['collection']).read_text(encoding='utf-8'))
+                      if reference.get('collection') else None)
+        for row in rows:
+            manifest_source(records, row, role, collection)
+        if scope is not None:
+            scope.update(expected_scope(records, role, rows, collection))
+    return rows
 
 
 def evidence(root, refs):
@@ -204,13 +221,17 @@ def validate_contract_acceptance(root, task, spec):
     """Check uninitialized-output metadata and local API failures separately."""
     require(not spec.get('exceptions'), 'contract acceptance needs dedicated API deferment evidence')
     baseline = artifact(root, spec['contract_baseline'])
-    original = {json.loads(line)['case'].removeprefix('__main__.'): json.loads(line)
-                for line in baseline.read_text(encoding="utf-8").splitlines()}
+    original = {row['case'].removeprefix('__main__.'): row
+                for row in method_rows(baseline.read_text(encoding='utf-8'), 'baseline', str(baseline))}
     metadata = 0
     methods = 0
-    for path in evidence(root, spec.get('raw_reports')):
-        for line in path.read_text(encoding="utf-8").splitlines():
-            row = json.loads(line)
+    frozen_mapped = set()
+    observed_mapped = set()
+    for reference in spec.get('raw_reports', []):
+        for row in bound_method_rows(root, reference, 'mapped', frozen_mapped):
+            ident = (row.get('source', ''), row['case'].removeprefix('__main__.'))
+            require(ident not in observed_mapped, 'duplicate method evidence')
+            observed_mapped.add(ident)
             name = row['case'].removeprefix('__main__.')
             require(original.get(name, {}).get('status') == 'passed',
                     'contract method lacks passing original PTA baseline: ' + name)
@@ -231,6 +252,8 @@ def validate_contract_acceptance(root, task, spec):
                             comparison.get('validation_limit') == 'uninitialized_output',
                             'metadata check must not claim uninitialized value accuracy')
                     metadata += 1
+    require(not frozen_mapped or observed_mapped == frozen_mapped,
+            'mapped method scope differs from complete collection/manifest')
     require(methods and metadata == task['tests']['pta']['effective_checks'],
             'PTA metadata check count differs from raw target evidence')
     if spec.get('api_deferred'):
@@ -470,7 +493,18 @@ def constructor_exception(event, operator):
 
 def validate_acceptance(root, task, spec):
     """Verify raw method outcomes and explicitly scoped exceptions."""
-    require(spec.get('status') == 'reviewed', 'acceptance scope not reviewed')
+    require(spec.get('status') == 'reviewed', 'acceptance scope not reviewed; classify the actual report '
+            'type and review its scope before setting quality.acceptance.status=reviewed')
+    frozen_originals = set()
+    observed_originals = set()
+    for reference in spec.get('original_reports', []):
+        require(reference.get('format') in ('jsonl', 'json') and reference.get('manifest'),
+                'original_reports need independent PTA method JSON/JSONL and baseline manifest')
+        for row in bound_method_rows(root, reference, 'baseline', frozen_originals):
+            ident = (row.get('source', ''), row['case'].removeprefix('__main__.'))
+            require(ident not in observed_originals, 'duplicate original method evidence')
+            observed_originals.add(ident)
+    require(observed_originals == frozen_originals, 'original method scope differs from complete manifest')
     if spec.get('kind') == 'contract':
         return validate_contract_acceptance(root, task, spec)
     if spec.get('kind') == 'mixed_contract':
@@ -481,25 +515,30 @@ def validate_acceptance(root, task, spec):
     native = validate_native_deferments(root, task, spec) if spec.get('native_deferred') else {}
     observed_deferments = set(api.get('deferred_ids', [])) | set(native.get('deferred_ids', []))
     rows = {}
-    for path in evidence(root, spec.get('raw_reports')):
-        for line in path.read_text(encoding="utf-8").splitlines():
-            row = json.loads(line)
+    frozen_mapped = set()
+    for reference in spec.get('raw_reports', []):
+        for row in bound_method_rows(root, reference, 'mapped', frozen_mapped):
             name = row['case'].removeprefix('__main__.')
             ident = (row.get('source', ''), name)
             require(ident not in rows, 'duplicate method evidence: ' + repr(ident))
             rows[ident] = row
     require(rows, 'no observed methods')
+    require(not frozen_mapped or rows.keys() == frozen_mapped,
+            'mapped method scope differs from complete collection/manifest')
+    require(not frozen_originals or rows.keys() == frozen_originals,
+            'original/mapped method scope differs from complete manifest')
     originals = {}
     original_scope = set()
     if spec.get('kind') == 'mixed_contract':
         for reference in spec.get('original_reports', []):
-            require(reference.get('format') == 'jsonl' and reference.get('manifest'),
-                    'mixed contracts need frozen original JSONL and manifest')
+            require(reference.get('format') in ('jsonl', 'json') and reference.get('manifest'),
+                    'mixed contracts need frozen original method JSON/JSONL and baseline manifest')
             manifest = json.loads(artifact(root, reference['manifest']).read_text(encoding="utf-8"))
-            original_rows = [json.loads(line)
-                             for line in artifact(root, reference).read_text(encoding="utf-8").splitlines()]
+            original_rows = method_rows(artifact(root, reference).read_text(encoding='utf-8'),
+                                        'baseline', reference['path'], reference.get('key', 'rows'))
+            jobs = manifest_records(manifest, 'baseline', reference['manifest']['path'])
             sources = {original.get('source', '') for original in original_rows}
-            for job in manifest['jobs']:
+            for job in jobs:
                 if job['file'] in sources:
                     original_scope.update((job['file'], case.removeprefix('__main__.'))
                                           for case in job['runtime_methods'])
@@ -507,10 +546,10 @@ def validate_acceptance(root, task, spec):
                 case = original['case'].removeprefix('__main__.')
                 ident = (original.get('source', ''), case)
                 require(ident not in originals, 'duplicate original mixed contract method')
-                jobs = [job for job in manifest['jobs'] if job['file'] == ident[0]]
-                require(len(jobs) == 1 and case in jobs[0]['runtime_methods'],
+                matched_jobs = [job for job in jobs if job['file'] == ident[0]]
+                require(len(matched_jobs) == 1 and case in matched_jobs[0]['runtime_methods'],
                         'mixed original method differs from manifest')
-                require(ident in rows and rows[ident].get('upstream_sha256') == jobs[0]['upstream_sha256'],
+                require(ident in rows and rows[ident].get('upstream_sha256') == matched_jobs[0]['upstream_sha256'],
                         'mixed original/mapped source changed')
                 originals[ident] = original
         require(originals and originals.keys() == rows.keys() == original_scope,
@@ -635,17 +674,17 @@ def validate_acceptance(root, task, spec):
                     bool(item.get('reason')),
                     'no-target-call method must remain explicitly unverified: ' + name)
             baseline = artifact(root, item['baseline'])
-            matches = [json.loads(line) for line in baseline.read_text(encoding="utf-8").splitlines()
-                       if json.loads(line)['case'].removeprefix('__main__.') == name and
-                       ('source' not in json.loads(line) or json.loads(line)['source'] == ident[0])]
+            matches = [row for row in method_rows(baseline.read_text(encoding='utf-8'), 'baseline', str(baseline))
+                       if row['case'].removeprefix('__main__.') == name and
+                       ('source' not in row or row['source'] == ident[0])]
             require(len(matches) == 1 and matches[0]['status'] == 'passed',
                     'no-target-call original PTA method not confirmed: ' + name)
             continue
         if item['category'].startswith('upstream_'):
             baseline = artifact(root, item['baseline'])
-            matches = [json.loads(line) for line in baseline.read_text(encoding="utf-8").splitlines()
-                       if json.loads(line)['case'].removeprefix('__main__.') == name and
-                       ('source' not in json.loads(line) or json.loads(line)['source'] == ident[0])]
+            matches = [row for row in method_rows(baseline.read_text(encoding='utf-8'), 'baseline', str(baseline))
+                       if row['case'].removeprefix('__main__.') == name and
+                       ('source' not in row or row['source'] == ident[0])]
             expected = ('error', 'failure') if item['category'] == 'upstream_failure' else ('skipped',)
             require(len(matches) == 1 and matches[0]['status'] in expected, 'upstream baseline not confirmed')
             declared = item.get('upstream_difference', [])

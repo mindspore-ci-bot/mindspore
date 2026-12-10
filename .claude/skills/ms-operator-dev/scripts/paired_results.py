@@ -8,6 +8,7 @@ import re
 from evidence_io import digest
 from quality_contracts import evidence
 from method_results import target_pass
+from pta_reports import manifest_records, method_rows
 
 
 def ensure(condition, message):
@@ -30,19 +31,28 @@ def compute(operator, original, before, after):
     original, before, after = map(Path, (original, before, after))
     ensure(before.resolve() != after.resolve(), 'before and after must be distinct runs')
     hashes = {}
-    def read(root, name, lines=False):
+    def read(root, name, lines=False, role="mapped"):
         path = root / name
         hashes[str(path.resolve())] = digest(path)
         with path.open() as stream:
-            return list(map(json.loads, stream)) if lines else json.load(stream)
+            return method_rows(stream.read(), role, str(path)) if lines else json.load(stream)
+
+    def read_methods(root, names, role):
+        existing = [name for name in names if (root / name).is_file()]
+        ensure(len(existing) == 1, 'provide exactly one genuine method report: ' + str(root / names[0]))
+        return read(root, existing[0], True, role=role)
 
     manifests = [read(p, 'run_manifest.json') for p in (before, after)]
+    for manifest in manifests:
+        manifest_records(manifest, 'mapped')
     for field in ('files', 'adapter_sha256', 'comparison_mode', 'comparison_policy', 'initial_seed',
                   'requested_operators'):
+        ensure(field in manifests[0] and field in manifests[1], 'mapped manifest missing comparison field: ' + field)
         ensure(manifests[0][field] == manifests[1][field], 'different comparison scope: ' + field)
     ensure(manifests[0]['requested_operators'] == [operator], 'expected one matching operator')
-    jobs = unique(read(original, 'run_manifest.json')['jobs'], lambda r: r['file'])
-    sources = unique(manifests[0]['files'], lambda r: r['file'])
+    jobs = unique(manifest_records(read(original, 'run_manifest.json'), 'baseline',
+                                   str(original / 'run_manifest.json')), lambda r: r['file'])
+    sources = unique(manifest_records(manifests[0], 'mapped'), lambda r: r['file'])
     ensure(sources.keys() == jobs.keys(), 'source file set differs from original PTA')
     baseline = unique(read(original, 'baseline_methods.json'), lambda r: (r['file'], r['method']))
     ensure(set(baseline) == {(name, m) for name, j in jobs.items() for m in j['runtime_methods']},
@@ -59,7 +69,8 @@ def compute(operator, original, before, after):
         key = Path(name).name if name.startswith('test_base_ops/') else name.replace('/', '__')
         runs = []
         for root in (before, after):
-            rows = unique(read(root, key + '.jsonl', True), lambda r: r['case'].removeprefix('__main__.'))
+            rows = unique(read_methods(root, (key + '.jsonl', key + '.methods.json'), 'mapped'),
+                          lambda r: r['case'].removeprefix('__main__.'))
             ensure(set(rows) == set(job['runtime_methods']), 'missing/extra mapped method: ' + name)
             ensure(all(r['source'] == name and r['upstream_sha256'] == spec['upstream_sha256']
                        for r in rows.values()), 'mapped source identity differs')
@@ -69,7 +80,8 @@ def compute(operator, original, before, after):
             entry = baseline[name, method]
             path = entry['evidence'] + '/methods.jsonl'
             if path not in raw:
-                raw[path] = unique(read(original, path, True), lambda r: (r['source'], r['case']))
+                raw[path] = unique(read_methods(original, (path, entry['evidence'] + '/methods.json'), 'baseline'),
+                                   lambda r: (r['source'], r['case']))
             original_row = raw[path][name, method]
             status = original_row['status']
             ensure(status == entry['pta_status'], 'original PTA status differs from raw record')
@@ -129,11 +141,11 @@ def verify(root, task, body, tree):
         ensure(result == d['result'], 'paired PTA reports changed after recording')
         if chip == task.get('environment', {}).get('chip'):
             approved_ids = set()
-            for report in evidence(root, task['quality']['acceptance']['raw_reports']):
-                with report.open() as stream:
-                    for line in stream:
-                        row = json.loads(line)
-                        approved_ids.add((row['source'], row['case'].removeprefix('__main__.')))
+            references = task['quality']['acceptance']['raw_reports']
+            for reference, report in zip(references, evidence(root, references)):
+                for row in method_rows(report.read_text(encoding='utf-8'), 'mapped', str(report),
+                                       reference.get('key', 'rows')):
+                    approved_ids.add((row['source'], row['case'].removeprefix('__main__.')))
             paired_ids = {(r[0], r[1]) for r in result['methods'] + result['excluded_methods']}
             ensure(paired_ids == approved_ids, 'paired method IDs differ from task acceptance reports')
         expected = cell(result)
@@ -143,7 +155,7 @@ def verify(root, task, body, tree):
             ensure((total, passed) == (result['total'], result['after']) and passed + failed + unfinished == total,
                    'fixed repair result differs from paired original methods')
         else:
-            ensure(value == expected or value == f"同一组 {result['total']} 个 PTA 有效方法，" + expected,
+            ensure(value in (expected, f"同一组 {result['total']} 个 PTA 有效方法，" + expected),
                    f'{chip} result must read: {expected}')
         reports[chip] = result
     if task['tests']['pta'].get('required') is not False:

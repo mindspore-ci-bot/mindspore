@@ -71,3 +71,7 @@ python "$MS_SKILL_ROOT/scripts/test_repositories.py" check
 6. **更新后保留版本关系。** 测试 PR 有新提交时，复验受影响范围后更新 MS PR 末尾的 PR 链接及测试 PR/任务记录中的已验 SHA。旧芯片结果保留其实际 MS/测试 SHA配对；未复验的新 head 不标为已验证，不用新 SHA覆盖旧结果。
 
 以上关联用于 A2/A5 换机复验。目标机器从 MS 算子 PR 正文末尾找到两仓的测试 PR，再从测试 PR/配对记录取得已验 SHA，按 [跨芯片验证](existing-pr-validation.md#直接进入构建和验收) 拉取精确版本；未修改的仓读取注明的沿用 commit，不直接跑本机旧 checkout 或默认分支。测试 PR 未合入也可以按固定版本验证，无需等待合并。
+
+## 测试仓升级与报告兼容
+
+按 [PTA 报告材料](pta-report-evidence.md) 核对实际运行器的基线、映射和逐方法产物。更新测试仓后记录任务实际 revision，并复验受影响范围；不要把旧报告改标为新版本，也不因文件汇总成功而跳过真实比较检查。已有设备 mask 时使用可见逻辑号。

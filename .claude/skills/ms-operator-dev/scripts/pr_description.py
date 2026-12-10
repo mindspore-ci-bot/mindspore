@@ -9,6 +9,8 @@ import re
 from string import Template
 from xml.etree import ElementTree
 
+from pta_reports import expected_scope, manifest_records, manifest_source, method_rows
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SUITES = {
@@ -74,17 +76,20 @@ def read_report(root, reference, bindings):
     return data.decode('utf-8')
 
 
-def cases(root, references, bindings):
+def cases(root, references, bindings, manifest_role="baseline"):
     """Read case identities; numeric comparison totals never become case counts."""
     ensure(isinstance(references, list) and references, 'original case reports are required')
     result = {}
     seen_reports = set()
+    frozen_scope = set()
     for ref in references:
         identity = str((root / ref['path']).resolve())
         ensure(identity not in seen_reports, 'duplicate original report, including namespace aliases')
         seen_reports.add(identity)
         raw = read_report(root, ref, bindings)
         manifest = json.loads(read_report(root, ref['manifest'], bindings)) if ref.get('manifest') else None
+        records = manifest_records(manifest, manifest_role, ref['manifest']['path']) if manifest is not None else None
+        collection = json.loads(read_report(root, ref['collection'], bindings)) if ref.get('collection') else None
         kind = ref.get('format')
         namespace = ref.get('namespace', '')
         if kind == 'junit':
@@ -106,10 +111,12 @@ def cases(root, references, bindings):
                           'skipped' if node.find('skipped') is not None else 'passed')
                 rows.append({'case': node.get('classname', '') + '.' + node.get('name', ''), 'status': status})
         elif kind == 'jsonl':
-            rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+            rows = method_rows(raw, manifest_role, ref['path']) if manifest is not None else [
+                json.loads(line) for line in raw.splitlines() if line.strip()]
         elif kind in ('json', 'api'):
             value = json.loads(raw)
-            rows = value[ref.get('key', 'rows')] if isinstance(value, dict) else value
+            rows = (method_rows(raw, manifest_role, ref['path'], ref.get('key', 'rows')) if manifest is not None else
+                    value[ref.get('key', 'rows')] if isinstance(value, dict) else value)
             if kind == 'api':
                 # JUnit is the outer verification of the scenario ledger, not
                 # another set of successful scenarios. Preserve missing negative
@@ -143,6 +150,9 @@ def cases(root, references, bindings):
         else:
             raise ValueError('unsupported original case report format')
         ensure(isinstance(rows, list) and rows, 'empty original case report')
+        if records is not None:
+            frozen_scope.update(namespace + source + '::' + case for source, case in
+                                expected_scope(records, manifest_role, rows, collection))
         for row in rows:
             case = str(row['case']).removeprefix('__main__.')
             identity = namespace + row.get('source', '') + '::' + case
@@ -150,16 +160,19 @@ def cases(root, references, bindings):
             ensure(isinstance(row.get('status'), str), 'case status is required')
             row = dict(row)
             if manifest is not None:
-                jobs = [job for job in manifest['jobs'] if job['file'] == row.get('source')]
-                ensure(len(jobs) == 1 and case in jobs[0]['runtime_methods'], 'case differs from original PTA manifest')
-                row['_original_source_sha256'] = jobs[0]['upstream_sha256']
+                source = manifest_source(records, row, manifest_role, collection)
+                if manifest_role == 'baseline':
+                    row['_original_source_sha256'] = source['upstream_sha256']
+                    row['_case_origin'] = source.get('source_repo')
             result[identity] = row
+    ensure(not frozen_scope or result.keys() == frozen_scope,
+           'method scope differs from complete collection/manifest')
     return result
 
 
 def row_counts(root, row, comparison, bindings):
     """Join by exact case/source identity and freeze the upstream-success denominator."""
-    mapped = cases(root, row['reports'], bindings)
+    mapped = cases(root, row['reports'], bindings, manifest_role='mapped')
     excluded = Counter()
     eligible = mapped
     if comparison:
@@ -179,10 +192,12 @@ def row_counts(root, row, comparison, bindings):
             if original.get('target_called') is False:
                 excluded['未命中目标接口'] += 1
                 continue
-            eligible[identity] = mapped[identity]
+            eligible[identity] = dict(mapped[identity], _case_origin=original.get('_case_origin'))
     counts = Counter()
     failures = {}
     for identity, current in eligible.items():
+        if current.get('_case_origin') == 'parity':
+            counts['parity_owned'] += 1
         status = current['status']
         if status in PASSED:
             if comparison and current.get('events') is not None:
@@ -228,6 +243,9 @@ def results(root, data, bindings, difference_ids):
         if excluded:
             exclusions.append(chip + '／' + suite + '：' + '、'.join(k + ' ' + str(v) + ' 项' for k, v in excluded.items())
                               + '，未纳入对拍分母。')
+        if count['parity_owned']:
+            exclusions.append(chip + '／' + suite + '：' + str(count['parity_owned']) +
+                              ' 项为测试仓自有对拍用例，不代表上游原始方法覆盖。')
         explained = set()
         for issue in row.get('issues', []):
             ids = issue['cases']

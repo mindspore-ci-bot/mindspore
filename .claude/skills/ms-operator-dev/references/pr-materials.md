@@ -39,7 +39,7 @@
 
 在验收阶段将完整原始 PTA 报告引用冻结到 `quality.acceptance.original_reports`，正文材料只能原样引用，不能临时换上游状态文件。完整映射范围由 `quality.acceptance.raw_reports` 冻结，不能只挑通过文件。其他类别必须使用已绑定 canonical result_report 的原始逐例叶子报告；API 的 api_junit 作为 verification 绑定，不作为第二份通过场景计数。
 
-原生 PTA 的上游 JSONL 引用必须带 `manifest: {path, sha256}`，指向该轮原始 run_manifest.json。源文件哈希须与映射报告 upstream_sha256 一致，不能混合旧用例基线和新测试版本。
+原生 PTA 的上游逐方法 JSONL/JSON 引用必须带 `manifest: {path, sha256}`，指向该轮原始 run_manifest.json。源文件哈希须与映射报告 upstream_sha256 一致，不能混合旧用例基线和新测试版本。报告角色、参数化 collection 和 direct-case 处理见 [PTA 报告材料](pta-report-evidence.md)。
 
 ATK 有已绑定逐例 canonical rows 时，以该完整清单计数，上游逐例报告冻结在 `quality.acceptance.original_atk_reports`；没有逐例清单时才读取原执行日志，且仅完整、零失败、零 skip 的日志可同时证明两端成功。失败日志须补独立逐例报告，不能裁剪日志或凭数字推测哪端失败。
 

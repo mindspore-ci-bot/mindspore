@@ -137,8 +137,8 @@ def validate_description_sources(root, task, description, context):
             ensure(originals, 'bind the complete original PTA reports in quality.acceptance.original_reports')
             ensure(row['upstream_reports'] == originals, 'description must use the frozen original PTA reports')
             for original in row['upstream_reports']:
-                ensure(original.get('format') == 'jsonl' and original.get('manifest'),
-                       'original PTA methods need JSONL and their source manifest')
+                ensure(original.get('format') in ('jsonl', 'json') and original.get('manifest'),
+                       'original PTA methods need method JSON/JSONL and their independent baseline manifest')
             if row.get('target'):
                 ensure(row['target'] == 'mindspore.' + task['operator'],
                        'description target differs from task operator')
