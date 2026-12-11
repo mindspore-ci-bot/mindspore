@@ -16,6 +16,7 @@
 """Cache for Primitive."""
 from __future__ import absolute_import
 
+from mindspore import _lazy_scheduler_state
 from mindspore.ops.primitive import constexpr
 from mindspore.ops import Primitive
 
@@ -70,6 +71,12 @@ def _get_cache_prim(cls: Primitive) -> Primitive:
     def _get_cache_prim_for_pynative(*args, **kwargs) -> Primitive:
         """Get a primitive singleton by it's all args."""
         global _PRIM_CACHE
+        if _lazy_scheduler_state.current_symint_env() is not None:
+            from mindspore.common._symint import contains_symbolic
+            if contains_symbolic((args, kwargs)):
+                # Symbolic attributes belong to one capture, not a global
+                # string-keyed constant cache. Preserve the expression itself.
+                return _new_prim_for_graph(*args, **kwargs)
         key = (str(cls),)
         str_args = [str(arg) for arg in args]
         key += tuple(str_args)

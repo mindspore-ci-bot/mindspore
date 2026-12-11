@@ -17,6 +17,7 @@
 #include "kernel/ascend/aclnn/pyboost_impl/customize/func_dropout_ext.h"
 
 #include <algorithm>
+#include <memory>
 
 #include "mindspore/ops/ops_utils/op_constants.h"
 #include "include/pynative/utils/pyboost/pyboost_utils.h"
@@ -37,8 +38,14 @@ tensor::TensorPtr FuncDropoutExtAscendCustomize(const std::shared_ptr<OpRunner> 
   }
 
   auto input_shape = input->shape();
-  if (MS_UNLIKELY(p_ == 0 || !training_ ||
+  const bool shape_invariant_identity = p_ == 0 || !training_;
+  if (MS_UNLIKELY(shape_invariant_identity ||
                   std::any_of(input_shape.begin(), input_shape.end(), [](const auto &dim) { return dim == 0; }))) {
+#ifdef ENABLE_DYGE
+    if (shape_invariant_identity) {
+      PyBoostUtils::MarkCurrentReplayScopeIdentity(op->primitive(), input);
+    }
+#endif
     op->set_outputs({input});
     return op->output(0);
   }

@@ -89,6 +89,7 @@ class TensorFuncRegCppGenerator(BaseGenerator):
             '    return pynative::HandleFallback(self, py_args, py_kwargs, py::cast(op_call));\n'
             '  }\n'
             '  ${arg_handler_processor}\n'
+            '#ifdef ENABLE_DYGE\n  pynative::ReplaySymIntArgScope symint_scope(parse_args.arg_list_);\n#endif\n'
             '  MS_LOG(INFO) << "Call Tensor${class_name}";\n'
             '  auto res = mindspore::pynative::'
             '  ${pyboost_function}(mindspore::prim::kPrim${class_name}, parse_args.src_types_, ${convert_args});\n'

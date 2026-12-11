@@ -1,6 +1,9 @@
 PyObject* ${func_name}_Base(const PrimitivePtr &prim, PyObject* args) {
 #ifndef ENABLE_TEST
   ${mark_side_effect}
+#ifdef ENABLE_DYGE
+  ReplaySymIntArgScope symint_scope(args);
+#endif
   static pynative::Converter converter(&ops::${op_def_name});
   converter.Parse(args);
   ${parser_body}
@@ -18,4 +21,3 @@ PyObject* ${func_name}_Base(const PrimitivePtr &prim, PyObject* args) {
   return res.release().ptr();
 #endif
 }
-

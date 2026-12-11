@@ -19,6 +19,7 @@
 #include "plugin/ascend/res_manager/stream_manager/ascend_stream_manager.h"
 #include "include/pynative/utils/pyboost/op_register.h"
 #include "include/pynative/utils/pyboost/pyboost_utils.h"
+#include "include/pynative/utils/pyboost/replay_device_task.h"
 #include "kernel/ascend/aclnn/pyboost_impl/aclnn_utils.h"
 
 namespace mindspore {
@@ -32,18 +33,21 @@ tensor::TensorPtr AddAscendCustomize(const std::shared_ptr<OpRunner> &op, const 
   PyBoostUtils::PrepareOpOutputs(op->device_context(), op->stream_id(), op->outputs());
 
   // Async
-  PyBoostUtils::DispatchRun(std::make_shared<runtime::PyBoostDeviceTask>([op, x_tensor, y_tensor]() {
-    MS_LOG(DEBUG) << "Run device task Add start";
-    auto device_context = op->device_context();
-    const auto &outputs = op->outputs();
-    // Malloc for input tensors
-    PyBoostUtils::MallocOpInputs(device_context, x_tensor, y_tensor);
-    // Malloc for output tensors
-    PyBoostUtils::MallocOpOutputs(device_context, outputs);
-    ScalarPtr alpha = std::make_shared<Int64Imm>(1);
-    LAUNCH_ACLNN(aclnnAdd, device_context, op->stream_id(), x_tensor, y_tensor, alpha, outputs[0]);
-    MS_LOG(DEBUG) << "Run device task Add end";
-  }));
+  DispatchOpTask(
+    op,
+    [](const auto &op, const auto &x_tensor, const auto &y_tensor) {
+      MS_LOG(DEBUG) << "Run device task Add start";
+      auto device_context = op->device_context();
+      const auto &outputs = op->outputs();
+      // Malloc for input tensors
+      PyBoostUtils::MallocOpInputs(device_context, x_tensor, y_tensor);
+      // Malloc for output tensors
+      PyBoostUtils::MallocOpOutputs(device_context, outputs);
+      ScalarPtr alpha = std::make_shared<Int64Imm>(1);
+      LAUNCH_ACLNN(aclnnAdd, device_context, op->stream_id(), x_tensor, y_tensor, alpha, outputs[0]);
+      MS_LOG(DEBUG) << "Run device task Add end";
+    },
+    x_tensor, y_tensor);
   return op->output(0);
 }
 }  // namespace pyboost

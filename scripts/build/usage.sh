@@ -67,4 +67,5 @@ usage()
   echo "       set auto to detect automatically, set 'ptx' to only build ptx, default: 'auto'. Only effective for GPU currently."
   echo "    -f Faster build process for device plugins, only build plugin."
   echo "    -o Compile aio plugin, default off"
+  echo "    ENABLE_DYGE=ON|OFF controls LazyScheduler compilation, default OFF (environment variable)."
 }

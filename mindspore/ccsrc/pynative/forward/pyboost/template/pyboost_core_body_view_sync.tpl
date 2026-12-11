@@ -1,6 +1,11 @@
 PyObject* ${func_name}_OP(const PrimitivePtr &prim, const std::vector<ops::OP_DTYPE>& source_type, ${input_args}) {
   MS_LOG(DEBUG) << "Run ${func_name} start";
+#ifdef ENABLE_DYGE
+  if (ReplaySymIntArgScope::Take() != nullptr) {
+    throw std::runtime_error("SymInt variable-arity view replay is not implemented");
+  }
 
+#endif
   // AsyncStatus
   const auto &pynative_executor = pynative::PyNativeAlgo::Common::GetPyNativeExecutor();
   const auto& forward_executor = pynative_executor->forward_executor();

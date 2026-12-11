@@ -20,6 +20,7 @@
 #include "plugin/ascend/res_manager/stream_manager/ascend_stream_manager.h"
 #include "include/pynative/utils/pyboost/op_register.h"
 #include "include/pynative/utils/pyboost/pyboost_utils.h"
+#include "include/pynative/utils/pyboost/replay_device_task.h"
 #include "kernel/ascend/aclnn/pyboost_impl/aclnn_utils.h"
 #include "mindapi/base/types.h"
 #include "kernel/ascend/acl_ir/acl_helper.h"
@@ -43,8 +44,10 @@ std::tuple<tensor::TensorPtr, tensor::TensorPtr> NLLLossAscendCustomize(
   PyBoostUtils::PrepareOpOutputs(op->device_context(), op->stream_id(), op->outputs());
 
   // Async
-  PyBoostUtils::DispatchRun(std::make_shared<runtime::PyBoostDeviceTask>(
-    [op, logits_tensor, label_tensor, weight_tensor, reduction_value, ignore_index_imm]() {
+  DispatchOpTask(
+    op,
+    [](const auto &op, const auto &logits_tensor, const auto &label_tensor, const auto &weight_tensor,
+       const auto &reduction_value, const auto &ignore_index_imm) {
       MS_LOG(DEBUG) << "Run device task NLLLoss start";
       auto device_context = op->device_context();
       const auto &outputs = op->outputs();
@@ -56,7 +59,8 @@ std::tuple<tensor::TensorPtr, tensor::TensorPtr> NLLLossAscendCustomize(
       LAUNCH_ACLNN(aclnnNLLLoss, device_context, op->stream_id(), logits_tensor, label_tensor, weight_tensor,
                    reduction_value, ignore_index_imm, outputs[0], outputs[1]);
       MS_LOG(DEBUG) << "Run device task NLLLoss end";
-    }));
+    },
+    logits_tensor, label_tensor, weight_tensor, reduction_value, ignore_index_imm);
   return std::make_tuple(op->output(0), op->output(1));
 }
 }  // namespace pyboost

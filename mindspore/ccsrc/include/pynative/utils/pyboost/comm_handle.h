@@ -40,6 +40,9 @@ class PYBOOST_API CommHandle : public std::enable_shared_from_this<CommHandle> {
 
   void WaitDeviceEvent(size_t cur_stream_id);
 
+  // Backend-stage implementation shared by eager and captured handle.wait().
+  void EnqueueWaitOnStream(size_t cur_stream_id);
+
   void ReleaseMultiStreamEvent(size_t cur_stream_id);
 
   DeviceEventPtr event() const { return event_; }
@@ -47,6 +50,8 @@ class PYBOOST_API CommHandle : public std::enable_shared_from_this<CommHandle> {
   const device::DeviceContext *device_ctx() const { return device_ctx_; }
 
   void Wait();
+
+  void ResetForReplay();
 
  private:
   DeviceEventPtr event_{nullptr};

@@ -112,6 +112,7 @@ build_mindspore()
     if [[ "X$ENABLE_DVM" = "Xon" ]]; then
         CMAKE_ARGS="${CMAKE_ARGS} -DENABLE_DVM=ON"
     fi
+    CMAKE_ARGS="$CMAKE_ARGS -DENABLE_DYGE=${ENABLE_DYGE:-OFF}"
     if [[ "X$EXPERIMENT_A5" = "Xon" ]]; then
         CMAKE_ARGS="${CMAKE_ARGS} -DEXPERIMENT_A5=ON"
     fi

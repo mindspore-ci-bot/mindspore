@@ -19,6 +19,7 @@
 #include "plugin/ascend/res_manager/stream_manager/ascend_stream_manager.h"
 #include "include/pynative/utils/pyboost/op_register.h"
 #include "include/pynative/utils/pyboost/pyboost_utils.h"
+#include "include/pynative/utils/pyboost/replay_device_task.h"
 #include "kernel/ascend/aclnn/pyboost_impl/aclnn_utils.h"
 #include "mindspore/ops/ops_utils/op_utils.h"
 
@@ -37,17 +38,20 @@ tensor::TensorPtr MulsAscendCustomize(const std::shared_ptr<OpRunner> &op, const
   ScalarPtr other_scalar_real = ops::FetchRealScalar(other_scalar);
 
   // Async
-  PyBoostUtils::DispatchRun(std::make_shared<runtime::PyBoostDeviceTask>([op, input_tensor, other_scalar_real]() {
-    MS_LOG(DEBUG) << "Run device task Muls start";
-    auto device_context = op->device_context();
-    const auto &outputs = op->outputs();
-    // Malloc for input tensors
-    PyBoostUtils::MallocOpInputs(device_context, input_tensor);
-    // Malloc for output tensors
-    PyBoostUtils::MallocOpOutputs(device_context, outputs);
-    LAUNCH_ACLNN(aclnnMuls, device_context, op->stream_id(), input_tensor, other_scalar_real, outputs[0]);
-    MS_LOG(DEBUG) << "Run device task Muls end";
-  }));
+  DispatchOpTask(
+    op,
+    [](const auto &op, const auto &input_tensor, const auto &other_scalar_real) {
+      MS_LOG(DEBUG) << "Run device task Muls start";
+      auto device_context = op->device_context();
+      const auto &outputs = op->outputs();
+      // Malloc for input tensors
+      PyBoostUtils::MallocOpInputs(device_context, input_tensor);
+      // Malloc for output tensors
+      PyBoostUtils::MallocOpOutputs(device_context, outputs);
+      LAUNCH_ACLNN(aclnnMuls, device_context, op->stream_id(), input_tensor, other_scalar_real, outputs[0]);
+      MS_LOG(DEBUG) << "Run device task Muls end";
+    },
+    input_tensor, other_scalar_real);
   return op->output(0);
 }
 }  // namespace pyboost

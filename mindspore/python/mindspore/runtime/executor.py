@@ -16,6 +16,7 @@
 """Executor manager interfaces."""
 from collections import OrderedDict
 import inspect
+import math
 import threading
 import time
 from mindspore._c_expression import RuntimeConf, PyNativeExecutor_
@@ -27,20 +28,17 @@ from mindspore import log as logger
 from mindspore import _lazy_scheduler_state
 
 
-# A replay plan strongly owns its final outputs and device-task descriptors.
-# Retain only the active shape so switching among large (up to 16K) sequences
-# cannot accumulate several model-sized plans and fail where eager succeeds.
-_LAZY_SCHEDULER_PLAN_CACHE_LIMIT = 1
-_LAZY_SCHEDULER_MIN_DIM = -(1 << 63)
-_LAZY_SCHEDULER_MAX_DIM = (1 << 63) - 1
+# Replay plans strongly own final outputs and, for ACLGraph, fixed-address
+# buffers. Bound both count and estimated footprint so alternating shapes can
+# reuse plans without allowing an unbounded model-sized cache.
+_LAZY_SCHEDULER_DEFAULT_PLAN_CACHE_SIZE = 4
+_LAZY_SCHEDULER_DEFAULT_PLAN_CACHE_BUDGET_MB = 512.0
 
 
-def _check_lazy_scheduler_available(api_name):
-    """Reject LazyScheduler APIs cleanly when MindSpore was built without the feature."""
-    if not _lazy_scheduler_state.is_lazy_scheduler_available():
-        raise RuntimeError(
-            f"The '{api_name}' API requires MindSpore built with ENABLE_LAZY_SCHEDULER=ON."
-        )
+def _require_lazy_scheduler():
+    """Reject scheduler use when its native implementation was excluded at build time."""
+    if not hasattr(PyNativeExecutor_, "create_lazy_scheduler_replay_handle"):
+        raise RuntimeError("LazyScheduler is unavailable in this build. Rebuild MindSpore with ENABLE_DYGE=ON.")
 
 
 class _LazySchedulerRuntimeConfigManager:
@@ -53,14 +51,16 @@ class _LazySchedulerRuntimeConfigManager:
     @staticmethod
     def _read(runtime_conf):
         return (
+            runtime_conf.get_pynative_lazy_scheduler_enabled(),
             runtime_conf.get_pynative_lazy_scheduler_window_size(),
             runtime_conf.get_pynative_lazy_scheduler_verbose(),
         )
 
     @staticmethod
     def _write(runtime_conf, state):
-        runtime_conf.set_pynative_lazy_scheduler_window_size(state[0])
-        runtime_conf.set_pynative_lazy_scheduler_verbose(state[1])
+        runtime_conf.set_pynative_lazy_scheduler_enabled(state[0])
+        runtime_conf.set_pynative_lazy_scheduler_window_size(state[1])
+        runtime_conf.set_pynative_lazy_scheduler_verbose(state[2])
 
     @classmethod
     def enter(cls, window_size, verbose):
@@ -72,12 +72,12 @@ class _LazySchedulerRuntimeConfigManager:
             token = object()
             cls._active.append((token, window_size, verbose))
             try:
-                cls._write(runtime_conf, (window_size, verbose))
+                cls._write(runtime_conf, (True, window_size, verbose))
             except BaseException:
                 cls._active.pop()
                 if cls._active:
                     _, previous_window_size, previous_verbose = cls._active[-1]
-                    cls._write(runtime_conf, (previous_window_size, previous_verbose))
+                    cls._write(runtime_conf, (True, previous_window_size, previous_verbose))
                 else:
                     restore = cls._baseline
                     cls._baseline = None
@@ -98,7 +98,7 @@ class _LazySchedulerRuntimeConfigManager:
             cls._active.pop(index)
             if cls._active:
                 _, window_size, verbose = cls._active[-1]
-                cls._write(runtime_conf, (window_size, verbose))
+                cls._write(runtime_conf, (True, window_size, verbose))
                 return
             baseline = cls._baseline
             cls._baseline = None
@@ -125,6 +125,53 @@ def _lazy_scheduler_value_signature(value):
     return (type(value).__module__, type(value).__qualname__, id(value))
 
 
+def _lazy_scheduler_compatibility_signature(value):
+    """Build a signature for safely probing a different-shape plan."""
+    if hasattr(value, "shape") and hasattr(value, "dtype"):
+        try:
+            rank = len(tuple(value.shape))
+        except TypeError:
+            rank = -1
+        return ("tensor", id(value), rank, str(value.dtype))
+    if isinstance(value, dict):
+        items = ((_lazy_scheduler_compatibility_signature(key), _lazy_scheduler_compatibility_signature(item))
+                 for key, item in value.items())
+        return ("dict", tuple(sorted(items, key=lambda item: repr(item[0]))))
+    if isinstance(value, (tuple, list)):
+        return (type(value).__name__, tuple(_lazy_scheduler_compatibility_signature(item) for item in value))
+    if isinstance(value, (str, bytes, int, float, bool, type(None))):
+        return (type(value).__name__, value)
+    return (type(value).__module__, type(value).__qualname__, id(value))
+
+
+def _lazy_scheduler_value_nbytes(value):
+    """Conservatively estimate live Tensor payload bytes retained by a plan."""
+    if hasattr(value, "shape") and hasattr(value, "dtype"):
+        try:
+            elements = 1
+            for dim in tuple(value.shape):
+                if dim is None or int(dim) < 0:
+                    return 0
+                elements *= int(dim)
+            dtype_text = str(value.dtype).lower()
+            if "64" in dtype_text:
+                item_size = 8
+            elif "16" in dtype_text:
+                item_size = 2
+            elif "8" in dtype_text or "bool" in dtype_text:
+                item_size = 1
+            else:
+                item_size = 4
+            return elements * item_size
+        except (TypeError, ValueError, OverflowError):
+            return 0
+    if isinstance(value, dict):
+        return sum(_lazy_scheduler_value_nbytes(item) for item in value.values())
+    if isinstance(value, (tuple, list)):
+        return sum(_lazy_scheduler_value_nbytes(item) for item in value)
+    return 0
+
+
 def _lazy_scheduler_callable_scope_key(workload):
     """Build a process-local scope key that distinguishes explicit workloads."""
     target = getattr(workload, "__func__", workload)
@@ -143,9 +190,23 @@ def _lazy_scheduler_callable_scope_key(workload):
 class _LazySchedulerCtx:
     """Context manager for lazy scheduler scope."""
 
-    def __init__(self, window_size, verbose):
+    def __init__(self, window_size, verbose, enable_aclgraph, enable_reorder, plan_cache_size,
+                 plan_cache_budget_mb, dynamic_shape_policy, replay_level="auto", enable_symint=False,
+                 reorder_order=None, retain_device_buffers=False, device_dispatch="queued"):
+        _require_lazy_scheduler()
         self._window_size = window_size
         self._verbose = verbose
+        self._enable_aclgraph = enable_aclgraph
+        self._enable_reorder = enable_reorder
+        self._reorder_order = reorder_order
+        self._retain_device_buffers = retain_device_buffers
+        self._device_dispatch = device_dispatch
+        self._effective_window_size = 1 if enable_reorder is False else window_size
+        self._plan_cache_limit = plan_cache_size
+        self._plan_cache_budget_bytes = int(plan_cache_budget_mb * 1024 * 1024)
+        self._dynamic_shape_policy = dynamic_shape_policy
+        self._replay_level = replay_level
+        self._enable_symint = enable_symint
         self._scope_state = threading.local()
         self._plan_lock = threading.RLock()
         self._capture_in_progress = False
@@ -164,7 +225,14 @@ class _LazySchedulerCtx:
             "fallback_calls": 0,
             "replanning_ns": 0,
             "replanning_calls": 0,
+            "cache_evictions": 0,
+            "cache_budget_rejections": 0,
+            "plan_cache_peak_bytes": 0,
+            "compatible_cache_probes": 0,
+            "compatible_cache_hits": 0,
+            "compatible_cache_failures": 0,
         }
+        self._retired_replay_stats = {}
         self._replay_handle = None
 
     def _thread_scope_stacks(self):
@@ -184,29 +252,29 @@ class _LazySchedulerCtx:
         config_token = None
         tracking_entered = False
         cxx_scope_entered = False
-        # RuntimeConf is process-global, whereas the C++ scheduler snapshots it
-        # into a thread-local session. Keep configuration publication and that
-        # snapshot atomic with respect to scopes entering on other threads.
-        with _LazySchedulerRuntimeConfigManager._lock:
-            try:
-                config_token = _LazySchedulerRuntimeConfigManager.enter(self._window_size, self._verbose)
-                _lazy_scheduler_state.enter_mint_scope_tracking()
-                tracking_entered = True
-                PyNativeExecutor_.get_instance().lazy_scheduler_scope_enter(scope_key)
-                cxx_scope_entered = True
-                state_stack.append(config_token)
-                scope_key_stack.append(scope_key)
-            except BaseException:
-                if cxx_scope_entered:
-                    try:
-                        PyNativeExecutor_.get_instance().lazy_scheduler_scope_exit(scope_key)
-                    except BaseException as cleanup_error:  # pylint: disable=broad-except
-                        logger.warning("LazyScheduler failed to clean up an interrupted scope entry: %s", cleanup_error)
-                if tracking_entered:
-                    _lazy_scheduler_state.exit_mint_scope_tracking()
-                if config_token is not None:
-                    _LazySchedulerRuntimeConfigManager.exit(config_token)
-                raise
+        try:
+            # Explicit capture records the source order. Apply the requested
+            # replay schedule only when compiling the captured backend queue;
+            # ordinary context-manager scopes retain their online window.
+            capture_window = 1 if self._capture_in_progress else self._effective_window_size
+            config_token = _LazySchedulerRuntimeConfigManager.enter(capture_window, self._verbose)
+            _lazy_scheduler_state.enter_mint_scope_tracking()
+            tracking_entered = True
+            PyNativeExecutor_.get_instance().lazy_scheduler_scope_enter(scope_key)
+            cxx_scope_entered = True
+            state_stack.append(config_token)
+            scope_key_stack.append(scope_key)
+        except BaseException:
+            if cxx_scope_entered:
+                try:
+                    PyNativeExecutor_.get_instance().lazy_scheduler_scope_exit(scope_key)
+                except BaseException as cleanup_error:  # pylint: disable=broad-except
+                    logger.warning("LazyScheduler failed to clean up an interrupted scope entry: %s", cleanup_error)
+            if tracking_entered:
+                _lazy_scheduler_state.exit_mint_scope_tracking()
+            if config_token is not None:
+                _LazySchedulerRuntimeConfigManager.exit(config_token)
+            raise
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
@@ -226,24 +294,132 @@ class _LazySchedulerCtx:
 
     @staticmethod
     def _plan_cache_key(workload, static_args, static_kwargs):
+        # Subclasses must retain the recursive signature path and their custom behavior.
+        # pylint: disable-next=unidiomatic-typecheck
+        if type(static_args) is tuple and not static_args and type(static_kwargs) is dict and not static_kwargs:
+            return (id(workload), ("tuple", ()), ("dict", ()))
         return (
             id(workload),
             _lazy_scheduler_value_signature(static_args),
             _lazy_scheduler_value_signature(static_kwargs),
         )
 
+    @staticmethod
+    def _plan_compatibility_key(workload, static_args, static_kwargs):
+        return (
+            id(workload),
+            _lazy_scheduler_compatibility_signature(static_args),
+            _lazy_scheduler_compatibility_signature(static_kwargs),
+        )
+
+    def _footprint_is_stable(self):
+        """Report whether the active plan's Device footprint can no longer change.
+
+        Retention and regional lowering both settle their Device ownership by
+        the end of the first replay, after which re-walking the whole plan
+        structure on every replay only adds host time to the critical path.
+        """
+        if not self._retain_device_buffers or self._replay_handle is None:
+            return False
+        from mindspore.common.tensor import Tensor
+        # Mutable output containers can be edited by callers. Cache only a
+        # single Tensor whose descriptor is republished by Device replay.
+        if not isinstance(self._captured_output, Tensor):
+            return False
+        # A lowered plan pins its regional Device buffers instead of using the
+        # retention table, so it reports a settled footprint separately.
+        return (self._replay_handle.has_stable_replay_footprint() or
+                self._replay_handle.has_stable_aclgraph_footprint())
+
     def _store_active_plan(self, cache_key):
+        """Cache the current plan after checking its footprint, then evict older plans."""
+        footprint = self._active_plan_footprint()
+        if footprint["total_bytes"] > self._plan_cache_budget_bytes:
+            self._timing_counters["cache_budget_rejections"] += 1
+            return False
+        footprint_stable = self._footprint_is_stable()
         plan = {
             "workload": self._captured_workload,
             "args": self._captured_args,
             "kwargs": self._captured_kwargs,
             "output": self._captured_output,
             "handle": self._replay_handle,
+            "footprint": footprint,
+            "footprint_stable": footprint_stable,
+            "compatibility_key": self._plan_compatibility_key(
+                self._captured_workload, self._captured_args, self._captured_kwargs
+            ),
         }
-        self._plan_cache.pop(cache_key, None)
+        previous = self._plan_cache.pop(cache_key, None)
+        if previous is not None and previous["handle"] is not self._replay_handle:
+            self._retire_handle_stats(previous["handle"])
         self._plan_cache[cache_key] = plan
-        while len(self._plan_cache) > _LAZY_SCHEDULER_PLAN_CACHE_LIMIT:
-            self._plan_cache.popitem(last=False)
+        self._enforce_cache_limits(cache_key)
+        self._timing_counters["plan_cache_peak_bytes"] = max(
+            self._timing_counters["plan_cache_peak_bytes"], self._plan_cache_total_bytes()
+        )
+        return True
+
+    def _active_plan_footprint(self):
+        if self._replay_handle is None:
+            return {"host_bytes": 0, "device_bytes": 0, "output_bytes": 0, "total_bytes": 0}
+        host_bytes = int(self._replay_handle.estimated_plan_bytes())
+        device_bytes = int(self._replay_handle.estimated_pinned_device_bytes())
+        output_bytes = _lazy_scheduler_value_nbytes(self._captured_output)
+        return {
+            "host_bytes": host_bytes,
+            "device_bytes": device_bytes,
+            "output_bytes": output_bytes,
+            "total_bytes": host_bytes + device_bytes + output_bytes,
+        }
+
+    def _plan_cache_total_bytes(self):
+        return sum(plan["footprint"]["total_bytes"] for plan in self._plan_cache.values())
+
+    def _retire_handle_stats(self, handle):
+        if handle is None:
+            return
+        for key, value in dict(handle.timing_stats(False)).items():
+            if "_avg_" in key or key.endswith("_avg_us"):
+                continue
+            self._retired_replay_stats[key] = self._retired_replay_stats.get(key, 0) + value
+
+    def _enforce_cache_limits(self, protected_key=None):
+        """Evict least recently used plans while preserving the active cache entry."""
+        while len(self._plan_cache) > 1 and (
+                len(self._plan_cache) > self._plan_cache_limit or
+                self._plan_cache_total_bytes() > self._plan_cache_budget_bytes):
+            oldest_key = next(iter(self._plan_cache))
+            if oldest_key == protected_key:
+                self._plan_cache.move_to_end(oldest_key)
+                oldest_key = next(iter(self._plan_cache))
+            evicted = self._plan_cache.pop(oldest_key)
+            self._retire_handle_stats(evicted["handle"])
+            self._timing_counters["cache_evictions"] += 1
+
+    def _refresh_plan_footprint(self, cache_key):
+        """Account for newly retained buffers before treating a plan footprint as stable."""
+        plan = self._plan_cache.get(cache_key)
+        if plan is None or plan["handle"] is not self._replay_handle:
+            return False
+        if plan.get("footprint_stable", False):
+            return True
+        # First account for allocations materialized since capture, then promote
+        # the plan. Promoting before this walk could freeze its smaller capture
+        # estimate and bypass the budget check for newly recorded graph buffers.
+        footprint_stable = self._footprint_is_stable()
+        footprint = self._active_plan_footprint()
+        if footprint["total_bytes"] > self._plan_cache_budget_bytes:
+            self._timing_counters["cache_budget_rejections"] += 1
+            self._drop_cached_plan(cache_key)
+            return False
+        plan["footprint"] = footprint
+        plan["footprint_stable"] = footprint_stable
+        self._enforce_cache_limits(cache_key)
+        self._timing_counters["plan_cache_peak_bytes"] = max(
+            self._timing_counters["plan_cache_peak_bytes"], self._plan_cache_total_bytes()
+        )
+        return True
 
     def _activate_plan(self, plan):
         self._captured_workload = plan["workload"]
@@ -252,19 +428,57 @@ class _LazySchedulerCtx:
         self._captured_output = plan["output"]
         self._replay_handle = plan["handle"]
 
-    def _retire_active_plan(self):
-        """Drop scheduler-owned replay resources before capturing another shape."""
-        self._plan_cache.clear()
+    def _deactivate_plan(self):
+        """Drop duplicate active references while retaining cached plan ownership."""
         self._captured_output = None
         self._replay_handle = None
 
+    def _retire_active_plan(self):
+        """Drop all scheduler-owned replay resources and accumulate their counters."""
+        handles = {id(plan["handle"]): plan["handle"] for plan in self._plan_cache.values()}
+        if self._replay_handle is not None:
+            handles[id(self._replay_handle)] = self._replay_handle
+        for handle in handles.values():
+            self._retire_handle_stats(handle)
+        self._plan_cache.clear()
+        self._deactivate_plan()
+
+    def _drop_cached_plan(self, cache_key):
+        plan = self._plan_cache.pop(cache_key, None)
+        if plan is None:
+            return
+        self._retire_handle_stats(plan["handle"])
+        if self._replay_handle is plan["handle"]:
+            self._deactivate_plan()
+
     def _abandon_capture(self, forget_workload):
         """Release a failed plan and optionally restore the never-captured state."""
-        self._retire_active_plan()
+        self._deactivate_plan()
         if forget_workload:
             self._captured_workload = None
             self._captured_args = ()
             self._captured_kwargs = {}
+
+    def _run_capture_workload(self, workload, static_args, static_kwargs):
+        """Run Python capture with thread-local guards and restore the enclosing shape environment."""
+        _lazy_scheduler_state.enter_python_shape_guard_capture()
+        previous_symint_env = _lazy_scheduler_state.current_symint_env()
+        try:
+            if self._enable_symint:
+                from mindspore.common._symint import ShapeEnv, SymInt
+                from mindspore._c_expression import register_replay_symint_type
+                register_replay_symint_type(SymInt)
+                _lazy_scheduler_state.set_symint_env(ShapeEnv(self._replay_handle))
+            self._scope_state.scope_key_hint = _lazy_scheduler_callable_scope_key(workload)
+            try:
+                with self:
+                    output = workload(*static_args, **static_kwargs)
+            finally:
+                self._scope_state.scope_key_hint = None
+        finally:
+            _lazy_scheduler_state.set_symint_env(previous_symint_env)
+            _lazy_scheduler_state.exit_python_shape_guard_capture()
+        return output
 
     def _capture_plan(self, workload, static_args, static_kwargs, cache_key, strict, is_replanning):
         """Execute once under capture, resolve replay levels, and cache the resulting plan."""
@@ -272,33 +486,40 @@ class _LazySchedulerCtx:
             raise TypeError(
                 f"For 'lazy_scheduler.capture', 'workload' should be callable, but got {type(workload)}."
             )
-        # A replay handle strongly owns output allocations and task
-        # descriptors. Drain in-flight work and release the previous plan
-        # before the next eager capture so shape switching never overlaps two
-        # model-sized plans in device memory.
+        # Drain in-flight work before mutating plan-owned Tensor descriptors.
+        # Other shape plans remain in the bounded cache and can be activated
+        # again after their guards validate.
         PyNativeExecutor_.get_instance().sync()
-        self._retire_active_plan()
+        self._deactivate_plan()
         self._captured_workload = workload
         self._captured_args = static_args
         self._captured_kwargs = dict(static_kwargs)
         self._captured_output = None
         self._replay_handle = PyNativeExecutor_.get_instance().create_lazy_scheduler_replay_handle()
+        self._replay_handle.set_aclgraph_lowering_enabled(self._enable_aclgraph)
+        self._replay_handle.set_compatible_frontend_replay_enabled(self._dynamic_shape_policy == "frontend")
+        self._replay_handle.set_frontend_replay_only(self._replay_level == "frontend")
+        self._replay_handle.set_symint_enabled(self._enable_symint)
+        if self._enable_reorder is True:
+            self._replay_handle.set_replay_reorder_enabled(True, self._effective_window_size)
+        if self._reorder_order is not None:
+            self._replay_handle.set_replay_order_override(self._reorder_order)
+        if self._retain_device_buffers:
+            self._replay_handle.set_retain_device_buffers(True)
+        if self._device_dispatch == "inline":
+            self._replay_handle.set_inline_device_dispatch(True)
+        elif self._device_dispatch == "streamed":
+            self._replay_handle.set_streamed_device_dispatch(True)
         capture_start = time.perf_counter_ns()
         capture_started = False
         try:
             self._replay_handle.begin_capture(static_args, static_kwargs)
             capture_started = True
-            _lazy_scheduler_state.enter_python_shape_guard_capture()
-            try:
-                self._scope_state.scope_key_hint = _lazy_scheduler_callable_scope_key(workload)
-                try:
-                    with self:
-                        output = workload(*static_args, **static_kwargs)
-                finally:
-                    self._scope_state.scope_key_hint = None
-            finally:
-                _lazy_scheduler_state.exit_python_shape_guard_capture()
+            output = self._run_capture_workload(workload, static_args, static_kwargs)
             self._captured_output = output
+            self._replay_handle.set_plan_cache_budget(
+                self._plan_cache_budget_bytes, _lazy_scheduler_value_nbytes(output)
+            )
             self._replay_handle.finish_capture(output)
             capture_started = False
         except BaseException:
@@ -326,20 +547,27 @@ class _LazySchedulerCtx:
                     + (f": {reason}" if reason else ".")
                 )
             return captured_output
-        self._store_active_plan(cache_key)
+        if not self._store_active_plan(cache_key):
+            footprint = self._active_plan_footprint()["total_bytes"]
+            captured_output = self._captured_output
+            self._abandon_capture(forget_workload=strict)
+            if strict:
+                raise RuntimeError(
+                    "LazyScheduler captured plan footprint exceeds 'plan_cache_budget_mb': "
+                    f"estimated {footprint} bytes, budget {self._plan_cache_budget_bytes} bytes."
+                )
+            return captured_output
         return self._captured_output
 
     def capture(self, workload, *static_args, **static_kwargs):
         """Capture a replayable lazy-scheduler queue for one callable invocation."""
         with self._plan_lock:
-            if _lazy_scheduler_state.is_mint_scope_tracking_enabled():
-                raise RuntimeError(
-                    "LazyScheduler explicit capture cannot run inside a lazy_scheduler context scope."
-                )
             if self._capture_in_progress:
                 raise RuntimeError("Recursive LazyScheduler capture is not supported.")
             self._capture_in_progress = True
             try:
+                PyNativeExecutor_.get_instance().sync()
+                self._retire_active_plan()
                 cache_key = self._plan_cache_key(workload, static_args, static_kwargs)
                 return self._capture_plan(
                     workload, static_args, static_kwargs, cache_key, strict=True, is_replanning=False
@@ -348,18 +576,32 @@ class _LazySchedulerCtx:
                 self._capture_in_progress = False
 
     def _lookup_plan(self, workload, static_args, static_kwargs):
+        """Find an exact or compatible plan and record cache lookup timing."""
         lookup_start = time.perf_counter_ns()
         cache_key = self._plan_cache_key(workload, static_args, static_kwargs)
+        matched_key = cache_key
         plan = self._plan_cache.get(cache_key)
+        compatible = False
+        if plan is None and self._dynamic_shape_policy == "frontend":
+            self._timing_counters["compatible_cache_probes"] += 1
+            compatibility_key = self._plan_compatibility_key(workload, static_args, static_kwargs)
+            for candidate_key in reversed(self._plan_cache):
+                candidate = self._plan_cache[candidate_key]
+                if candidate["compatibility_key"] == compatibility_key:
+                    matched_key = candidate_key
+                    plan = candidate
+                    compatible = True
+                    self._timing_counters["compatible_cache_hits"] += 1
+                    break
         if plan is not None:
-            self._plan_cache.move_to_end(cache_key)
+            self._plan_cache.move_to_end(matched_key)
         self._timing_counters["cache_lookup_ns"] += time.perf_counter_ns() - lookup_start
         self._timing_counters["cache_lookup_calls"] += 1
         if plan is None:
             self._timing_counters["cache_misses"] += 1
         else:
             self._timing_counters["cache_hits"] += 1
-        return cache_key, plan
+        return cache_key, matched_key, plan, compatible
 
     def _replan(self, cache_key, static_args, static_kwargs, reason):
         """Use the eager capture execution as fallback and install its newly resolved plan."""
@@ -370,6 +612,7 @@ class _LazySchedulerCtx:
         self._timing_counters["replanning_calls"] += 1
         self._capture_in_progress = True
         try:
+            self._drop_cached_plan(cache_key)
             return self._capture_plan(
                 self._captured_workload,
                 static_args,
@@ -382,15 +625,11 @@ class _LazySchedulerCtx:
             self._capture_in_progress = False
             self._timing_counters["replanning_ns"] += time.perf_counter_ns() - replanning_start
             if self._verbose:
-                logger.info("[LazySchedulerReplay] replanning reason=%s", reason)
+                logger.info("[DyGEOverhead] replanning reason=%s", reason)
 
     def replay(self, *static_args, **static_kwargs):
         """Query the plan cache, replay a valid plan, or eagerly recapture on a miss."""
         with self._plan_lock:
-            if _lazy_scheduler_state.is_mint_scope_tracking_enabled():
-                raise RuntimeError(
-                    "LazyScheduler explicit replay cannot run inside a lazy_scheduler context scope."
-                )
             if self._capture_in_progress:
                 raise RuntimeError("LazyScheduler replay is not available during capture.")
             if self._captured_workload is None:
@@ -398,13 +637,19 @@ class _LazySchedulerCtx:
             if not static_args and not static_kwargs:
                 static_args = self._captured_args
                 static_kwargs = self._captured_kwargs
-            cache_key, plan = self._lookup_plan(self._captured_workload, static_args, static_kwargs)
+            cache_key, matched_key, plan, compatible = self._lookup_plan(
+                self._captured_workload, static_args, static_kwargs
+            )
             if plan is None:
                 return self._replan(cache_key, static_args, static_kwargs, "plan cache miss")
             self._activate_plan(plan)
             if self._replay_handle.is_replayable() and self._replay_handle.replay():
-                return self._captured_output
+                captured_output = self._captured_output
+                self._refresh_plan_footprint(matched_key)
+                return captured_output
             reason = self._replay_handle.last_invalid_reason() or "guard validation or replay failed"
+            if compatible:
+                self._timing_counters["compatible_cache_failures"] += 1
             return self._replan(cache_key, static_args, static_kwargs, reason)
 
     def clear_plan_cache(self):
@@ -416,7 +661,7 @@ class _LazySchedulerCtx:
             self._retire_active_plan()
 
     def timing_stats(self, log_summary=False):
-        """Return accumulated profiling-independent LazyScheduler overhead counters."""
+        """Return accumulated profiling-independent DyGE overhead counters."""
         with self._plan_lock:
             return self._timing_stats(log_summary)
 
@@ -429,7 +674,7 @@ class _LazySchedulerCtx:
         if self._replay_handle is not None:
             handles[id(self._replay_handle)] = self._replay_handle
 
-        replay_stats = {}
+        replay_stats = dict(self._retired_replay_stats)
         for handle in handles.values():
             current = dict(handle.timing_stats(False))
             for key, value in current.items():
@@ -470,6 +715,18 @@ class _LazySchedulerCtx:
         replanning_total_us = self._timing_counters["replanning_ns"] / 1000.0
         result = {
             "plan_cache_size": len(self._plan_cache),
+            "plan_cache_capacity": self._plan_cache_limit,
+            "plan_cache_budget_bytes": self._plan_cache_budget_bytes,
+            "plan_cache_estimated_bytes": self._plan_cache_total_bytes(),
+            "plan_cache_peak_bytes": self._timing_counters["plan_cache_peak_bytes"],
+            "cache_evictions": self._timing_counters["cache_evictions"],
+            "cache_budget_rejections": self._timing_counters["cache_budget_rejections"],
+            "dynamic_shape_policy": self._dynamic_shape_policy,
+            "replay_level": self._replay_level,
+            "enable_symint": self._enable_symint,
+            "compatible_cache_probes": self._timing_counters["compatible_cache_probes"],
+            "compatible_cache_hits": self._timing_counters["compatible_cache_hits"],
+            "compatible_cache_failures": self._timing_counters["compatible_cache_failures"],
             "cache_lookup_total_us": lookup_total_us,
             "cache_lookup_avg_us": lookup_total_us / lookup_calls if lookup_calls else 0.0,
             "cache_lookup_calls": lookup_calls,
@@ -485,7 +742,7 @@ class _LazySchedulerCtx:
         result.update(replay_stats)
         if log_summary:
             logger.info(
-                "[LazySchedulerReplay] timing cache_lookup_avg_us=%.3f, hits=%d, misses=%d, "
+                "[DyGEOverhead] cache_lookup_avg_us=%.3f, hits=%d, misses=%d, "
                 "planning_avg_us=%.3f, guard_avg_per_replay_us=%.3f, replanning_avg_us=%.3f",
                 result["cache_lookup_avg_us"], result["cache_hits"], result["cache_misses"],
                 result.get("planning_avg_us", 0.0), result.get("guard_validation_avg_per_replay_us", 0.0),
@@ -504,11 +761,52 @@ class _LazySchedulerCtx:
         """Reset timing counters while the controller lock is held."""
         for key in self._timing_counters:
             self._timing_counters[key] = 0
+        self._retired_replay_stats.clear()
         handles = {id(plan["handle"]): plan["handle"] for plan in self._plan_cache.values()}
         if self._replay_handle is not None:
             handles[id(self._replay_handle)] = self._replay_handle
         for handle in handles.values():
             handle.reset_timing_stats()
+
+    def capture_report(self):
+        """Return the active plan, cache footprint, boundary counts, and ACLGraph decisions."""
+        with self._plan_lock:
+            active_plan = dict(self._replay_handle.plan_stats()) if self._replay_handle is not None else {}
+            aclgraph = dict(self._replay_handle.aclgraph_stats()) if self._replay_handle is not None else {}
+            return {
+                "configuration": {
+                    "enable_reorder": self._enable_reorder,
+                    "effective_window_size": self._effective_window_size,
+                    "explicit_capture_window_size": 1,
+                    "enable_aclgraph": self._enable_aclgraph,
+                    "replay_level": self._replay_level,
+                    "enable_symint": self._enable_symint,
+                    "reorder_order": self._reorder_order,
+                    "retain_device_buffers": self._retain_device_buffers,
+                    "device_dispatch": self._device_dispatch,
+                    "dynamic_shape_policy": self._dynamic_shape_policy,
+                },
+                "plan": active_plan,
+                "replay": {
+                    "is_replayable": self._replay_handle is not None and self._replay_handle.is_replayable(),
+                    "requires_backend_replay": (
+                        self._replay_handle is not None and self._replay_handle.requires_backend_replay()
+                    ),
+                    "last_invalid_reason": (
+                        self._replay_handle.last_invalid_reason() if self._replay_handle is not None else ""
+                    ),
+                },
+                "aclgraph": aclgraph,
+                "cache": {
+                    "size": len(self._plan_cache),
+                    "capacity": self._plan_cache_limit,
+                    "budget_bytes": self._plan_cache_budget_bytes,
+                    "estimated_bytes": self._plan_cache_total_bytes(),
+                    "budget_rejections": self._timing_counters["cache_budget_rejections"],
+                    "dynamic_shape_policy": self._dynamic_shape_policy,
+                    "entries": [dict(plan["footprint"]) for plan in self._plan_cache.values()],
+                },
+            }
 
 
 def _build_lazy_scheduler_scope_key():
@@ -524,26 +822,116 @@ def _build_lazy_scheduler_scope_key():
         del frame
 
 
-def lazy_scheduler(window_size=64, verbose=False):
+def _validate_lazy_scheduler_replay(dynamic_shape_policy, replay_level, enable_aclgraph,
+                                    enable_symint, enable_reorder):
+    """Check replay modes before validating schedule overrides or dispatch policies."""
+    if not isinstance(dynamic_shape_policy, str):
+        raise TypeError(f"For 'lazy_scheduler', 'dynamic_shape_policy' should be str, "
+                        f"but got {type(dynamic_shape_policy)}.")
+    if dynamic_shape_policy not in ("frontend", "specialize"):
+        raise ValueError("For 'lazy_scheduler', 'dynamic_shape_policy' should be 'frontend' or 'specialize'.")
+    if not isinstance(replay_level, str):
+        raise TypeError(f"For 'lazy_scheduler', 'replay_level' should be str, but got {type(replay_level)}.")
+    if replay_level not in ("auto", "frontend"):
+        raise ValueError("For 'lazy_scheduler', 'replay_level' should be 'auto' or 'frontend'.")
+    if replay_level == "frontend" and enable_aclgraph:
+        raise ValueError("Frontend-only replay cannot enable ACLGraph lowering.")
+    if not isinstance(enable_symint, bool):
+        raise TypeError("enable_symint must be bool")
+    if enable_symint and (enable_reorder is not False or enable_aclgraph):
+        raise ValueError("SymInt replay currently requires enable_reorder=False and enable_aclgraph=False")
+
+
+def _normalize_lazy_scheduler_order(reorder_order, enable_reorder, dynamic_shape_policy,
+                                    replay_level, enable_symint):
+    """Validate an explicit source-index permutation without changing the policy error order."""
+    if reorder_order is not None:
+        if not isinstance(reorder_order, (list, tuple)) or any(
+                isinstance(index, bool) or not isinstance(index, int) for index in reorder_order):
+            raise TypeError("reorder_order must be a list or tuple of integer operator indices")
+        if not reorder_order or sorted(reorder_order) != list(range(len(reorder_order))):
+            raise ValueError("reorder_order must be a nonempty permutation of consecutive zero-based indices")
+        if (enable_reorder is not True or dynamic_shape_policy != "specialize" or
+                replay_level != "auto" or enable_symint):
+            raise ValueError("reorder_order requires reorder enabled, specialize policy and non-SymInt auto replay")
+        reorder_order = tuple(reorder_order)
+    return reorder_order
+
+
+def _validate_lazy_scheduler_dispatch(retain_device_buffers, dynamic_shape_policy, replay_level,
+                                      enable_symint, device_dispatch):
+    """Validate buffer retention and the dependent dispatch mode."""
+    if not isinstance(retain_device_buffers, bool):
+        raise TypeError("retain_device_buffers must be bool")
+    if retain_device_buffers and (dynamic_shape_policy != "specialize" or replay_level != "auto" or enable_symint):
+        raise ValueError("retain_device_buffers requires specialize policy and non-SymInt auto replay")
+    if not isinstance(device_dispatch, str):
+        raise TypeError("device_dispatch must be str")
+    if device_dispatch not in ("queued", "inline", "streamed") or (
+            device_dispatch != "queued" and not retain_device_buffers):
+        raise ValueError("device_dispatch must be queued, inline or streamed; inline/streamed require retained buffers")
+
+
+def lazy_scheduler(window_size=64, verbose=False, enable_aclgraph=False, enable_reorder=None,
+                   plan_cache_size=_LAZY_SCHEDULER_DEFAULT_PLAN_CACHE_SIZE,
+                   plan_cache_budget_mb=_LAZY_SCHEDULER_DEFAULT_PLAN_CACHE_BUDGET_MB,
+                   dynamic_shape_policy="frontend", replay_level="auto", enable_symint=False, reorder_order=None,
+                   retain_device_buffers=False, device_dispatch="queued"):
     """
     Create a LazyScheduler controller for legacy scope scheduling or explicit queue replay.
 
     Note:
-        LazyScheduler is applied only to mint-tagged PyBoost ops (``mindspore.mint.*`` path). Legacy
-        ``run_op_async`` path keeps eager submission behavior.
+        This API requires MindSpore to be built with the CMake option ``ENABLE_DYGE=ON`` (default: ``OFF``).
+        Context-manager scheduling applies to mint-tagged PyBoost ops (``mindspore.mint.*`` path).
+        Explicit capture also records supported legacy operators and selects guarded Frontend or Backend replay.
         ``with ms.runtime.lazy_scheduler(...):`` keeps the existing metadata scheduling behavior.
         ``lazy_scheduler.capture(workload, *static_args, **static_kwargs)`` captures a replayable C++ queue,
         and ``lazy_scheduler.replay()`` replays that queue directly from runtime when the captured workload
         remains valid.
+        A PyNative training step can include the forward call, parameter gradients, and eager optimizer
+        updates such as ``mint.optim.AdamW``. Capture executes the first update. Copy new minibatch values
+        into the captured input tensors before each replay and read the current loss before the next step.
         Explicit arguments and Tensor shapes observed by Python are guarded. Non-Tensor values read only from
         a closure are assumed to remain unchanged; pass changing scalars or configuration as explicit arguments
-        so a different value triggers replanning. A closure-owned Tensor must retain its Python object identity
-        and be updated in place; pass a Tensor that may be rebound as an explicit argument. Python side effects
-        run during capture only and are not replayed, so the captured workload must not rely on them per invocation.
+        so a different value triggers replanning.
+        ACLGraph lowering is disabled unless both ``enable_aclgraph=True`` and a representative cost model has
+        been registered with :func:`mindspore.runtime.register_lazy_scheduler_aclgraph_cost`.
 
     Args:
         window_size (int, optional): Sliding window size for op reorder. Default: ``64``.
         verbose (bool, optional): Print runtime LazyScheduler stage logs. Default: ``False``.
+        enable_aclgraph (bool, optional): Enable profile-guided ACLGraph lowering for profitable Device regions.
+            Default: ``False``.
+        enable_reorder (Union[bool, None], optional): ``False`` forces source-order replay, ``True`` enables the
+            configured window, and ``None`` preserves the legacy window-size behavior. Default: ``None``.
+        plan_cache_size (int, optional): Maximum number of guarded replay plans retained by the controller.
+            Default: ``4``.
+        plan_cache_budget_mb (float, optional): Hard estimated host, fixed-address Device, and output footprint budget
+            for cached plans. Profitable ACLGraph regions that would exceed the budget remain per-operator Device
+            replay; a plan whose non-graph footprint alone exceeds the budget is not retained. Default: ``512``.
+        dynamic_shape_policy (str, optional): ``"frontend"`` first probes a compatible rank/dtype plan and lets
+            per-operator guards select Frontend inference when extents change. ``"specialize"`` directly captures a
+            concrete plan for each new shape. Default: ``"frontend"``.
+        replay_level (str, optional): ``"auto"`` selects the deepest guarded boundary. ``"frontend"`` reruns
+            Frontend inference for every operator, retaining Python shape guards and rejecting captures with
+            backend-only operators. Frontend-only replay cannot use ACLGraph. Default: ``"auto"``.
+        enable_symint (bool, optional): Return symbolic Python shape extents during explicit capture and resolve
+            supported integer operator arguments at the Frontend replay boundary. Experimental inference-only
+            support; requires reordering and ACLGraph disabled. Unsupported escapes remain guarded. Default: ``False``.
+        reorder_order (Union[list[int], tuple[int], None], optional): Experimental explicit permutation of capture
+            operator indices for offline schedule search. Requires ``enable_reorder=True``, exact-shape inference,
+            ``replay_level="auto"`` and SymInt disabled. Every capture validates all dependencies and effect fences.
+            This order replaces cost ranking and its window, but never changes the executor path. Default: ``None``.
+        retain_device_buffers (bool, optional): Keep intermediate allocations for eligible static PyBoost Device
+            inference plans within the estimated cache budget. Requires ``dynamic_shape_policy="specialize"``,
+            auto replay and SymInt disabled. Ineligible/oversized plans keep ordinary lifetime management;
+            ACLGraph regions keep their existing allocation ownership. Default: ``False``.
+        device_dispatch (str, optional): ``"queued"`` uses the Backend worker. Experimental ``"inline"`` runs
+            eligible retained Device closures on the caller while preserving the asynchronous Launch worker.
+            Experimental ``"streamed"`` submits the first operator promptly to the Backend worker and continues
+            in batches of eight tasks, overlapping later binding preparation with earlier device execution.
+            Requires buffer retention; unsupported plans retain queued dispatch. This is a Replay optimization,
+            independent of ``enable_reorder``. Default: ``"queued"``.
 
     Returns:
         Context manager object.
@@ -553,24 +941,57 @@ def lazy_scheduler(window_size=64, verbose=False):
         >>> with ms.runtime.lazy_scheduler(window_size=64, verbose=True):
         ...     # your pynative workload
         ...     pass
-        >>> scheduler = ms.runtime.lazy_scheduler(window_size=64, verbose=True)
+        >>> scheduler = ms.runtime.lazy_scheduler(window_size=64, verbose=True, plan_cache_size=4)
         >>> static_output = scheduler.capture(workload, static_input, static_target)
         >>> static_input.copy_(next_input)
         >>> static_target.copy_(next_target)
         >>> static_output = scheduler.replay()
     """
-    _check_lazy_scheduler_available("lazy_scheduler")
     if isinstance(window_size, bool) or not isinstance(window_size, int):
         raise TypeError(f"For 'lazy_scheduler', 'window_size' should be int, but got {type(window_size)}.")
     window_size = Validator.check_positive_int(window_size, "window_size")
     if not isinstance(verbose, bool):
         raise TypeError(f"For 'lazy_scheduler', 'verbose' should be bool, but got {type(verbose)}.")
-    return _LazySchedulerCtx(window_size=window_size, verbose=verbose)
+    if not isinstance(enable_aclgraph, bool):
+        raise TypeError(f"For 'lazy_scheduler', 'enable_aclgraph' should be bool, but got {type(enable_aclgraph)}.")
+    if enable_reorder is not None and not isinstance(enable_reorder, bool):
+        raise TypeError(f"For 'lazy_scheduler', 'enable_reorder' should be bool or None, "
+                        f"but got {type(enable_reorder)}.")
+    if isinstance(plan_cache_size, bool) or not isinstance(plan_cache_size, int):
+        raise TypeError(f"For 'lazy_scheduler', 'plan_cache_size' should be int, but got {type(plan_cache_size)}.")
+    plan_cache_size = Validator.check_positive_int(plan_cache_size, "plan_cache_size")
+    if isinstance(plan_cache_budget_mb, bool) or not isinstance(plan_cache_budget_mb, (int, float)):
+        raise TypeError(f"For 'lazy_scheduler', 'plan_cache_budget_mb' should be number, "
+                        f"but got {type(plan_cache_budget_mb)}.")
+    plan_cache_budget_mb = Validator.check_positive_float(float(plan_cache_budget_mb), "plan_cache_budget_mb")
+    _validate_lazy_scheduler_replay(dynamic_shape_policy, replay_level, enable_aclgraph,
+                                    enable_symint, enable_reorder)
+    reorder_order = _normalize_lazy_scheduler_order(reorder_order, enable_reorder, dynamic_shape_policy,
+                                                    replay_level, enable_symint)
+    _validate_lazy_scheduler_dispatch(retain_device_buffers, dynamic_shape_policy, replay_level,
+                                      enable_symint, device_dispatch)
+    return _LazySchedulerCtx(
+        window_size=window_size,
+        verbose=verbose,
+        enable_aclgraph=enable_aclgraph,
+        enable_reorder=enable_reorder,
+        plan_cache_size=plan_cache_size,
+        plan_cache_budget_mb=plan_cache_budget_mb,
+        dynamic_shape_policy=dynamic_shape_policy,
+        replay_level=replay_level,
+        enable_symint=enable_symint,
+        reorder_order=reorder_order,
+        retain_device_buffers=retain_device_buffers,
+        device_dispatch=device_dispatch,
+    )
 
 
 def _normalize_lazy_scheduler_shapes(input_shapes):
+    """Validate registered tensor shapes and normalize their dimensions."""
     if not isinstance(input_shapes, (list, tuple)):
-        raise TypeError(f"For lazy scheduler registration, 'input_shapes' should be list/tuple, got {type(input_shapes)}.")
+        raise TypeError(
+            f"For lazy scheduler registration, 'input_shapes' should be list/tuple, got {type(input_shapes)}."
+        )
     normalized_shapes = []
     for shape in input_shapes:
         if not isinstance(shape, (list, tuple)):
@@ -579,46 +1000,27 @@ def _normalize_lazy_scheduler_shapes(input_shapes):
         for dim in shape:
             if isinstance(dim, bool) or not isinstance(dim, int):
                 raise TypeError(f"For lazy scheduler registration, each dim should be int, got {type(dim)}.")
-            if dim < _LAZY_SCHEDULER_MIN_DIM or dim > _LAZY_SCHEDULER_MAX_DIM:
-                raise ValueError(f"For lazy scheduler registration, shape dim {dim} exceeds the int64 range.")
             normalized_shape.append(int(dim))
         normalized_shapes.append(normalized_shape)
     return normalized_shapes
 
 
 def _normalize_lazy_scheduler_dtypes(input_dtypes):
+    """Normalize registered dtypes to nonempty strings."""
     if not isinstance(input_dtypes, (list, tuple)):
-        raise TypeError(f"For lazy scheduler registration, 'input_dtypes' should be list/tuple, got {type(input_dtypes)}.")
+        raise TypeError(
+            f"For lazy scheduler registration, 'input_dtypes' should be list/tuple, got {type(input_dtypes)}."
+        )
     normalized_dtypes = []
     for dtype in input_dtypes:
         if isinstance(dtype, str):
-            dtype_str = dtype.strip()
+            dtype_str = dtype
         else:
-            dtype_str = str(dtype).strip()
+            dtype_str = str(dtype)
         if not dtype_str:
             raise ValueError("For lazy scheduler registration, dtype string should not be empty.")
         normalized_dtypes.append(dtype_str)
     return normalized_dtypes
-
-
-def _normalize_lazy_scheduler_op_cost(op_name, input_shapes, input_dtypes, cpu_us, npu_us):
-    """Validate and normalize one LazyScheduler cost record without mutating the registry."""
-    if not isinstance(op_name, str):
-        raise TypeError(f"For 'register_lazy_scheduler_op_cost', 'op_name' should be str, got {type(op_name)}.")
-    op_name = op_name.strip()
-    if not op_name:
-        raise ValueError("For 'register_lazy_scheduler_op_cost', 'op_name' should not be empty.")
-    shapes = _normalize_lazy_scheduler_shapes(input_shapes)
-    dtypes = _normalize_lazy_scheduler_dtypes(input_dtypes)
-    if len(shapes) != len(dtypes):
-        raise ValueError("For 'register_lazy_scheduler_op_cost', shape and dtype counts should be equal.")
-    if isinstance(cpu_us, bool) or not isinstance(cpu_us, (int, float)):
-        raise TypeError(f"For 'register_lazy_scheduler_op_cost', 'cpu_us' should be number, got {type(cpu_us)}.")
-    if isinstance(npu_us, bool) or not isinstance(npu_us, (int, float)):
-        raise TypeError(f"For 'register_lazy_scheduler_op_cost', 'npu_us' should be number, got {type(npu_us)}.")
-    cpu_us = Validator.check_positive_float(float(cpu_us), "cpu_us")
-    npu_us = Validator.check_positive_float(float(npu_us), "npu_us")
-    return op_name, shapes, dtypes, cpu_us, npu_us
 
 
 def register_lazy_scheduler_op_cost(op_name, input_shapes, input_dtypes, cpu_us, npu_us):
@@ -632,9 +1034,25 @@ def register_lazy_scheduler_op_cost(op_name, input_shapes, input_dtypes, cpu_us,
         cpu_us (float): CPU stage duration in microseconds.
         npu_us (float): NPU stage duration in microseconds.
     """
-    _check_lazy_scheduler_available("register_lazy_scheduler_op_cost")
-    op_name, shapes, dtypes, cpu_us, npu_us = _normalize_lazy_scheduler_op_cost(
-        op_name, input_shapes, input_dtypes, cpu_us, npu_us)
+    _require_lazy_scheduler()
+    if not isinstance(op_name, str):
+        raise TypeError(f"For 'register_lazy_scheduler_op_cost', 'op_name' should be str, got {type(op_name)}.")
+    if not op_name:
+        raise ValueError("For 'register_lazy_scheduler_op_cost', 'op_name' should not be empty.")
+    shapes = _normalize_lazy_scheduler_shapes(input_shapes)
+    dtypes = _normalize_lazy_scheduler_dtypes(input_dtypes)
+    if len(shapes) != len(dtypes):
+        raise ValueError("For 'register_lazy_scheduler_op_cost', shape and dtype counts should be equal.")
+    if isinstance(cpu_us, bool) or not isinstance(cpu_us, (int, float)):
+        raise TypeError(f"For 'register_lazy_scheduler_op_cost', 'cpu_us' should be number, got {type(cpu_us)}.")
+    if isinstance(npu_us, bool) or not isinstance(npu_us, (int, float)):
+        raise TypeError(f"For 'register_lazy_scheduler_op_cost', 'npu_us' should be number, got {type(npu_us)}.")
+    cpu_us = float(cpu_us)
+    npu_us = float(npu_us)
+    if not math.isfinite(cpu_us) or cpu_us < 0.0:
+        raise ValueError("For 'register_lazy_scheduler_op_cost', 'cpu_us' should be finite and >= 0.")
+    if not math.isfinite(npu_us) or npu_us < 0.0:
+        raise ValueError("For 'register_lazy_scheduler_op_cost', 'npu_us' should be finite and >= 0.")
     return PyNativeExecutor_.get_instance().register_lazy_scheduler_op_cost(op_name, shapes, dtypes, cpu_us, npu_us)
 
 
@@ -647,33 +1065,67 @@ def register_lazy_scheduler_op_costs(records, clear=False):
             ``op_name``, ``input_shapes``, ``input_dtypes``, ``cpu_us``, ``npu_us``.
         clear (bool): Clear old records before registering.
     """
-    _check_lazy_scheduler_available("register_lazy_scheduler_op_costs")
+    _require_lazy_scheduler()
     if not isinstance(clear, bool):
         raise TypeError(f"For 'register_lazy_scheduler_op_costs', 'clear' should be bool, got {type(clear)}.")
-    if not isinstance(records, (list, tuple)):
-        raise TypeError(f"For 'register_lazy_scheduler_op_costs', 'records' should be list/tuple, got {type(records)}.")
-    normalized_records = []
-    for idx, record in enumerate(records):
-        if not isinstance(record, dict):
-            raise TypeError(f"For 'register_lazy_scheduler_op_costs', record[{idx}] should be dict, got {type(record)}.")
-        normalized_records.append(_normalize_lazy_scheduler_op_cost(
-            record.get("op_name"), record.get("input_shapes"), record.get("input_dtypes"),
-            record.get("cpu_us"), record.get("npu_us")))
-
-    # Validate the complete batch before clearing or updating the live registry. A bad
-    # record must not discard a previously working cost table or leave a partial batch.
     if clear:
         clear_lazy_scheduler_op_costs()
-    executor = PyNativeExecutor_.get_instance()
-    for normalized_record in normalized_records:
-        if not executor.register_lazy_scheduler_op_cost(*normalized_record):
-            raise RuntimeError("Failed to register a validated LazyScheduler op cost record.")
+    if not isinstance(records, (list, tuple)):
+        raise TypeError(f"For 'register_lazy_scheduler_op_costs', 'records' should be list/tuple, got {type(records)}.")
+    for idx, record in enumerate(records):
+        if not isinstance(record, dict):
+            raise TypeError(
+                f"For 'register_lazy_scheduler_op_costs', record[{idx}] should be dict, got {type(record)}."
+            )
+        register_lazy_scheduler_op_cost(record.get("op_name"), record.get("input_shapes"), record.get("input_dtypes"),
+                                        record.get("cpu_us"), record.get("npu_us"))
 
 
 def clear_lazy_scheduler_op_costs():
     """Clear all LazyScheduler op cost records."""
-    _check_lazy_scheduler_available("clear_lazy_scheduler_op_costs")
+    _require_lazy_scheduler()
     return PyNativeExecutor_.get_instance().clear_lazy_scheduler_op_costs()
+
+
+def register_lazy_scheduler_aclgraph_cost(launch_us, prepare_us_per_op=0.0, min_ops=2, min_savings_us=0.0):
+    """Register a representative ACLGraph regional replay cost model.
+
+    ``launch_us`` is the fixed host cost of one ACLGraph replay and
+    ``prepare_us_per_op`` is any residual preparation cost that scales with
+    the number of captured backend tasks. A legal region is lowered only when
+    its profiled per-operator Device replay cost exceeds this graph cost by at
+    least ``min_savings_us``.
+    """
+    _require_lazy_scheduler()
+    values = {
+        "launch_us": launch_us,
+        "prepare_us_per_op": prepare_us_per_op,
+        "min_savings_us": min_savings_us,
+    }
+    normalized = {}
+    for name, value in values.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise TypeError(f"For 'register_lazy_scheduler_aclgraph_cost', '{name}' should be number, "
+                            f"but got {type(value)}.")
+        value = float(value)
+        if not math.isfinite(value) or value < 0.0:
+            raise ValueError(
+                f"For 'register_lazy_scheduler_aclgraph_cost', '{name}' should be finite and >= 0."
+            )
+        normalized[name] = value
+    if isinstance(min_ops, bool) or not isinstance(min_ops, int):
+        raise TypeError(f"For 'register_lazy_scheduler_aclgraph_cost', 'min_ops' should be int, "
+                        f"but got {type(min_ops)}.")
+    min_ops = Validator.check_positive_int(min_ops, "min_ops")
+    return PyNativeExecutor_.get_instance().register_lazy_scheduler_aclgraph_cost(
+        normalized["launch_us"], normalized["prepare_us_per_op"], min_ops, normalized["min_savings_us"]
+    )
+
+
+def clear_lazy_scheduler_aclgraph_cost():
+    """Clear the representative ACLGraph regional replay cost model."""
+    _require_lazy_scheduler()
+    return PyNativeExecutor_.get_instance().clear_lazy_scheduler_aclgraph_cost()
 
 
 def launch_blocking():

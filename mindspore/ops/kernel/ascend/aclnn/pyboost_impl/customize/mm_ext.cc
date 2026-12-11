@@ -19,6 +19,7 @@
 #include "plugin/ascend/res_manager/stream_manager/ascend_stream_manager.h"
 #include "include/pynative/utils/pyboost/op_register.h"
 #include "include/pynative/utils/pyboost/pyboost_utils.h"
+#include "include/pynative/utils/pyboost/replay_device_task.h"
 #include "kernel/ascend/aclnn/pyboost_impl/aclnn_utils.h"
 
 namespace mindspore {
@@ -33,19 +34,22 @@ tensor::TensorPtr MmAscendCustomize(const std::shared_ptr<OpRunner> &op, const T
   PyBoostUtils::PrepareOpOutputs(op->device_context(), op->stream_id(), op->outputs());
 
   // Async
-  PyBoostUtils::DispatchRun(std::make_shared<runtime::PyBoostDeviceTask>([op, input_tensor, mat2_tensor]() {
-    MS_LOG(DEBUG) << "Run device task Mm start";
-    auto device_context = op->device_context();
-    const auto &outputs = op->outputs();
-    // Malloc for input tensors
-    PyBoostUtils::MallocOpInputs(device_context, input_tensor, mat2_tensor);
-    // Malloc for output tensors
-    PyBoostUtils::MallocOpOutputs(device_context, outputs);
-    // cubeMathType: 0 - KEEP_DTYPE, 1 - ALLOW_FP32_DOWN_PRECISION
-    auto cube_math_type = GetCubeMathType();
-    LAUNCH_ACLNN(aclnnMm, device_context, op->stream_id(), input_tensor, mat2_tensor, outputs[0], cube_math_type);
-    MS_LOG(DEBUG) << "Run device task Mm end";
-  }));
+  DispatchOpTask(
+    op,
+    [](const auto &op, const auto &input_tensor, const auto &mat2_tensor) {
+      MS_LOG(DEBUG) << "Run device task Mm start";
+      auto device_context = op->device_context();
+      const auto &outputs = op->outputs();
+      // Malloc for input tensors
+      PyBoostUtils::MallocOpInputs(device_context, input_tensor, mat2_tensor);
+      // Malloc for output tensors
+      PyBoostUtils::MallocOpOutputs(device_context, outputs);
+      // cubeMathType: 0 - KEEP_DTYPE, 1 - ALLOW_FP32_DOWN_PRECISION
+      auto cube_math_type = GetCubeMathType();
+      LAUNCH_ACLNN(aclnnMm, device_context, op->stream_id(), input_tensor, mat2_tensor, outputs[0], cube_math_type);
+      MS_LOG(DEBUG) << "Run device task Mm end";
+    },
+    input_tensor, mat2_tensor);
   return op->output(0);
 }
 }  // namespace pyboost

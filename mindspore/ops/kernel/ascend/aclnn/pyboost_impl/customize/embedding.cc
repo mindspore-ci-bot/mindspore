@@ -63,6 +63,11 @@ tensor::TensorPtr EmbeddingAscendCustomize(const std::shared_ptr<OpRunner> &op, 
 
   OpRunner::InferOpOutput(op, input, weight, padding_idx, max_norm, norm_type, scale_grad_by_freq);
 
+#ifdef ENABLE_DYGE
+  if (!max_norm.has_value()) {
+    PyBoostUtils::MarkCurrentReplayScopeReadOnly(op->primitive());
+  }
+#endif
   InplaceEmbeddingRenormCall(op, input, weight, max_norm, norm_type);
 
   PyBoostUtils::PrepareOpInputs(op->device_context(), op->stream_id(), input, weight);

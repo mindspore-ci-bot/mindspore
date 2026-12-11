@@ -18,6 +18,9 @@
 #include "include/pynative/utils/pynative_execute.h"
 #include "pynative/backward/grad_utils.h"
 #include "include/pynative/utils/pynative_utils.h"
+#ifdef ENABLE_DYGE
+#include "pynative/lazy_scheduler_specialization.h"
+#endif
 #include "include/pynative/forward/pyboost/converter.h"
 #include "include/utils/tensor_py.h"
 #include "include/utils/tensor_utils.h"

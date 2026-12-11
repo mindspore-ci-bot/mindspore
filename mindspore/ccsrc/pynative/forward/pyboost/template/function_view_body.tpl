@@ -19,7 +19,7 @@ inline static ${return_type} ${op_name}_inner(${call_args_with_type}) {
   // Create device address for input tensors
   PyBoostUtils::PrepareOpInputs(device_context, cur_stream_id, ${call_tensors});
   PyBoostUtils::CreateOutputTensor(device_context, ${input}, view_info, &outputs);
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
   PyBoostUtils::ReplayDispatchContextGuard replay_dispatch_context_guard(
     prim::kPrim${class_name}, outputs, device_context, cur_stream_id,
     [device_context](size_t stream_id) {
@@ -29,8 +29,8 @@ inline static ${return_type} ${op_name}_inner(${call_args_with_type}) {
       CurrentStream::set_id(static_cast<uint32_t>(stream_id));
     },
     ${call_tensors});
-#endif
 
+#endif
   // Async
   PyBoostUtils::DispatchRun(
     std::make_shared<runtime::PyBoostDeviceTask>(

@@ -19,6 +19,7 @@
 #include "plugin/ascend/res_manager/stream_manager/ascend_stream_manager.h"
 #include "include/pynative/utils/pyboost/op_register.h"
 #include "include/pynative/utils/pyboost/pyboost_utils.h"
+#include "include/pynative/utils/pyboost/replay_device_task.h"
 #include "kernel/ascend/aclnn/pyboost_impl/aclnn_utils.h"
 #include "mindspore/ops/ops_utils/op_utils.h"
 
@@ -38,8 +39,9 @@ tensor::TensorPtr AddScalarAscendCustomize(const std::shared_ptr<OpRunner> &op, 
   auto other_scalar_real = ops::FetchRealScalar(other_scalar);
   auto alpha_scalar_real = ops::FetchRealScalar(alpha_scalar);
   // Async
-  PyBoostUtils::DispatchRun(
-    std::make_shared<runtime::PyBoostDeviceTask>([op, input_tensor, other_scalar_real, alpha_scalar_real]() {
+  DispatchOpTask(
+    op,
+    [](const auto &op, const auto &input_tensor, const auto &other_scalar_real, const auto &alpha_scalar_real) {
       MS_LOG(DEBUG) << "Run device task AddScalar start";
       auto device_context = op->device_context();
       const auto &outputs = op->outputs();
@@ -50,7 +52,8 @@ tensor::TensorPtr AddScalarAscendCustomize(const std::shared_ptr<OpRunner> &op, 
       LAUNCH_ACLNN(aclnnAdds, device_context, op->stream_id(), input_tensor, other_scalar_real, alpha_scalar_real,
                    outputs[0]);
       MS_LOG(DEBUG) << "Run device task AddScalar end";
-    }));
+    },
+    input_tensor, other_scalar_real, alpha_scalar_real);
   return op->output(0);
 }
 }  // namespace pyboost

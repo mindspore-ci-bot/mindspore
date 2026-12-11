@@ -77,6 +77,18 @@ ValuePtr ConvertSingleElementToSequence(const py::object &obj) {
   return std::make_shared<T>(std::move(value_list));
 }
 
+// Register under the GIL. The caller preserves symbolic expressions at operator
+// boundaries; conversion elsewhere must guard concretization. A callback keeps
+// this common parser independent of the scheduler implementation.
+#ifdef ENABLE_DYGE
+using SymIntConverter = int64_t (*)(PyObject *);
+COMMON_EXPORT void RegisterSymIntParser(PyTypeObject *type, SymIntConverter converter);
+COMMON_EXPORT bool IsSymInt(PyObject *obj);
+
+#else
+inline bool IsSymInt(PyObject *) { return false; }
+#endif
+
 // convert PyObject to c++ type
 COMMON_EXPORT bool ParseUtilsCheckInt(PyObject *obj, bool allow_scalar_tensor = true);
 COMMON_EXPORT bool ParseUtilsCheckFloat(PyObject *obj, bool allow_scalar_tensor = true);

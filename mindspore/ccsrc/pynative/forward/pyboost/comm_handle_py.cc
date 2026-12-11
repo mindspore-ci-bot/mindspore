@@ -15,11 +15,16 @@
  */
 
 #include "pynative/forward/pyboost/comm_handle_py.h"
+
+#include <memory>
 #include "include/pynative/utils/runtime/task/device_task.h"
+#include "include/pynative/utils/runtime/op_executor.h"
 #include "include/runtime/hardware_abstract/device_context/device_context_manager.h"
 #include "utils/ms_context.h"
 #include "include/pynative/forward/pyboost/forward_task.h"
 #include "include/pynative/utils/pynative_utils.h"
+#include "include/pynative/utils/pynative_execute.h"
+#include "include/pynative/utils/pyboost/replay_capture.h"
 #include "pybind_api/runtime/runtime_api.h"
 
 namespace mindspore {
@@ -40,6 +45,23 @@ void CommHandlePy::Wait() {
     return;
   }
 
+#ifdef ENABLE_DYGE
+  auto task = kernel::pyboost::CaptureCommWaitTask(comm_handle_, cur_stream_id);
+  if (task != nullptr) {
+    // Record on the Python caller thread, before it can submit the consumer.
+    // Recording from the asynchronous frontend queue would append the wait
+    // after consumers already captured by the caller.
+    pynative::DispatchOp(std::make_shared<pynative::PassthroughFrontendTask>([task]() {
+      if (runtime::OpExecutor::NeedSync()) {
+        task->Run();
+      } else {
+        runtime::OpExecutor::GetInstance().PushSimpleOpRunTask(task);
+      }
+    }));
+    return;
+  }
+
+#endif
   // Wait event async.
   pynative::DispatchOp(
     std::make_shared<pynative::PassthroughFrontendTask>([comm_handle = comm_handle_]() { WaitTaskFunc(comm_handle); }));

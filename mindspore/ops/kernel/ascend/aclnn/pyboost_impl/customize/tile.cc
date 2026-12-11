@@ -20,6 +20,7 @@
 #include <vector>
 #include "plugin/ascend/res_manager/stream_manager/ascend_stream_manager.h"
 #include "include/pynative/utils/pyboost/pyboost_utils.h"
+#include "include/pynative/utils/pyboost/replay_device_task.h"
 #include "kernel/ascend/aclnn/pyboost_impl/aclnn_utils.h"
 #include "utils/log_adapter.h"
 
@@ -43,15 +44,18 @@ void TileAscendCustomize(const std::shared_ptr<OpRunner> &op, const TensorPtr &i
   PyBoostUtils::PrepareOpOutputs(op->device_context(), op->stream_id(), op->outputs());
 
   // Async
-  PyBoostUtils::DispatchRun(std::make_shared<runtime::PyBoostDeviceTask>([op, input_x_tensor, multiples_vector]() {
-    MS_LOG(DEBUG) << "Run device task Tile start";
-    auto device_context = op->device_context();
-    const auto &outputs = op->outputs();
-    PyBoostUtils::MallocOpInputs(device_context, input_x_tensor);
-    PyBoostUtils::MallocOpOutputs(device_context, outputs);
+  DispatchOpTask(
+    op,
+    [](const auto &op, const auto &input_x_tensor, const auto &multiples_vector) {
+      MS_LOG(DEBUG) << "Run device task Tile start";
+      auto device_context = op->device_context();
+      const auto &outputs = op->outputs();
+      PyBoostUtils::MallocOpInputs(device_context, input_x_tensor);
+      PyBoostUtils::MallocOpOutputs(device_context, outputs);
 
-    LAUNCH_ACLNN(aclnnRepeat, device_context, op->stream_id(), input_x_tensor, multiples_vector, outputs[0]);
-    MS_LOG(DEBUG) << "Run device task Tile end";
-  }));
+      LAUNCH_ACLNN(aclnnRepeat, device_context, op->stream_id(), input_x_tensor, multiples_vector, outputs[0]);
+      MS_LOG(DEBUG) << "Run device task Tile end";
+    },
+    input_x_tensor, multiples_vector);
 }
 }  // namespace mindspore::kernel::pyboost

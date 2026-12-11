@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 #include "include/pynative/utils/pyboost/pyboost_utils.h"
+#include "include/pynative/utils/pyboost/replay_capture.h"
 #include "primitive/framework_ops.h"
 #include "include/runtime/hardware_abstract/collective/collective_manager.h"
 #include "include/backend/common/exec_order/execute_order_tracker.h"
@@ -68,6 +69,19 @@ void SimuExecSetOutput(const tensor::TensorPtr &output_tensor, const std::string
 }
 
 void CommonCommRunTask(const std::function<void(void)> &run_func) {
+#ifdef ENABLE_DYGE
+  if (IsBackendReplayCaptureActive()) {
+    // All communication kernels enter capture through this shared boundary.
+    // This is ordinary backend-task capture, including forward/backward. Do
+    // not use IsReplayCaptureActive(), whose inference-only checks protect
+    // compact custom-forward recording from mutating an active autograd tape.
+    // DispatchRun attaches the active op's resource/effect metadata and records
+    // a persistent backend task; incomplete metadata retains the normal replay
+    // validation/fallback behavior instead of bypassing it with passthrough work.
+    PyBoostUtils::DispatchRun(std::make_shared<runtime::PyBoostDeviceTask>(run_func));
+    return;
+  }
+#endif
   if (runtime::OpExecutor::NeedSync()) {
     run_func();
   } else {

@@ -29,9 +29,7 @@
 #include "include/runtime/pipeline/pipeline.h"
 #include "pybind_api/gil_scoped_long_running.h"
 #include "include/runtime/memory/mem_pool/mem_tracker.h"
-#ifdef ENABLE_LAZY_SCHEDULER
 #include "include/pynative/utils/pynative_execute.h"
-#endif
 #include "ir/tensor_new.h"
 #include "ir/dtype/tensor_type.h"
 #include "utils/stream_guard.h"
@@ -65,7 +63,7 @@ void WaitTasksFinish() {
   runtime::Pipeline::Get().launch_stage()->Wait();
 }
 
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
 class PyNativeInferFlagGuard {
  public:
   explicit PyNativeInferFlagGuard(bool infer_flag) : ms_context_(MsContext::GetInstance()) {
@@ -87,28 +85,21 @@ void RebindStaticOutputDeviceAddress(const OpCompilerInfoPtr &op_compiler_info,
   MS_EXCEPTION_IF_NULL(op_run_info);
   const auto &output_nodes = op_compiler_info->graph_output_nodes_;
   const auto &output_tensors = op_run_info->base_op_run_info.output_tensors;
-  const auto output_count =
-    static_cast<size_t>(std::count_if(output_nodes.begin(), output_nodes.end(), [](const auto &output) {
-      MS_EXCEPTION_IF_NULL(output.first);
-      return AnfAlgo::GetOutputTensorNum(output.first) != 0;
-    }));
-  if (output_count != output_tensors.size()) {
-    MS_LOG(EXCEPTION) << "Cannot rebind LazyScheduler replay outputs for " << op_run_info->base_op_run_info.op_name
-                      << ": compiled graph has " << output_count << " tensor outputs, but capture retained "
-                      << output_tensors.size();
+  if (output_nodes.size() != output_tensors.size()) {
+    return;
   }
-  size_t tensor_index = 0;
-  for (const auto &output : output_nodes) {
-    const auto &output_node = output.first;
-    MS_EXCEPTION_IF_NULL(output_node);
-    if (AnfAlgo::GetOutputTensorNum(output_node) == 0) {
+  for (size_t i = 0; i < output_nodes.size(); ++i) {
+    const auto &output_tensor = output_tensors[i];
+    if (output_tensor == nullptr) {
       continue;
     }
-    const auto &output_tensor = output_tensors[tensor_index++];
-    MS_EXCEPTION_IF_NULL(output_tensor);
     auto device_address = std::dynamic_pointer_cast<device::DeviceAddress>(output_tensor->device_address());
-    MS_EXCEPTION_IF_NULL(device_address);
-    const auto output_index = output.second;
+    if (device_address == nullptr) {
+      continue;
+    }
+    const auto &output_node = output_nodes[i].first;
+    const auto output_index = output_nodes[i].second;
+    MS_EXCEPTION_IF_NULL(output_node);
     device_address->SetNodeIndex(output_node, output_index);
     AnfAlgo::SetOutputAddr(device_address, output_index, output_node);
   }
@@ -118,33 +109,21 @@ void RebindDynamicOutputDeviceAddress(const OpCompilerInfoPtr &op_compiler_info,
                                       const session::BackendOpRunInfoPtr &op_run_info) {
   MS_EXCEPTION_IF_NULL(op_compiler_info);
   MS_EXCEPTION_IF_NULL(op_run_info);
-  MS_EXCEPTION_IF_NULL(op_compiler_info->simple_graph_);
   const auto &output_edges = op_compiler_info->simple_graph_->outputs_;
-  const auto &output_tensor_counts = op_compiler_info->graph_outputs_tensor_num_;
   const auto &output_tensors = op_run_info->base_op_run_info.output_tensors;
-  if (output_edges.size() != output_tensor_counts.size()) {
-    MS_LOG(EXCEPTION) << "Cannot rebind LazyScheduler replay outputs for " << op_run_info->base_op_run_info.op_name
-                      << ": compiled output metadata has " << output_tensor_counts.size() << " entries for "
-                      << output_edges.size() << " graph outputs";
+  if (output_edges.size() != output_tensors.size()) {
+    return;
   }
-  const auto output_count = static_cast<size_t>(std::count_if(output_tensor_counts.begin(), output_tensor_counts.end(),
-                                                              [](size_t tensor_count) { return tensor_count != 0; }));
-  if (output_count != output_tensors.size()) {
-    MS_LOG(EXCEPTION) << "Cannot rebind LazyScheduler replay outputs for " << op_run_info->base_op_run_info.op_name
-                      << ": compiled graph has " << output_count << " tensor outputs, but capture retained "
-                      << output_tensors.size();
-  }
-  size_t tensor_index = 0;
   for (size_t i = 0; i < output_edges.size(); ++i) {
-    if (output_tensor_counts[i] == 0) {
+    const auto &edge = output_edges[i];
+    const auto &output_tensor = output_tensors[i];
+    if (edge == nullptr || output_tensor == nullptr) {
       continue;
     }
-    const auto &edge = output_edges[i];
-    const auto &output_tensor = output_tensors[tensor_index++];
-    MS_EXCEPTION_IF_NULL(edge);
-    MS_EXCEPTION_IF_NULL(output_tensor);
     auto output_address = std::dynamic_pointer_cast<device::DeviceAddress>(output_tensor->device_address());
-    MS_EXCEPTION_IF_NULL(output_address);
+    if (output_address == nullptr) {
+      continue;
+    }
     const auto &origin_kernel_tensor = edge->origin_kernel_tensor_;
     MS_EXCEPTION_IF_NULL(origin_kernel_tensor);
     auto rebound_kernel_tensor = origin_kernel_tensor->CloneKernelTensor();
@@ -172,8 +151,8 @@ void PrepareDeviceOpRunTaskForReplay(const std::shared_ptr<runtime::OpTaskContex
   runtime::OpRunner::UpdateDeviceAddress(context->graph(), input_tensors, context->device_context(), false, stream_id);
   RebindStaticOutputDeviceAddress(op_compiler_info, op_run_info);
 }
-#endif
 
+#endif
 std::vector<KernelTensorPtr> CreateGraphOutputKernelTensor(const OpCompilerInfoPtr &op_compiler_info,
                                                            const abstract::AbstractBasePtr &out_abstract,
                                                            size_t stream_id) {
@@ -233,20 +212,19 @@ std::vector<KernelTensorPtr> CreateGraphOutputKernelTensor(const OpCompilerInfoP
   return output_kernel_tensor_list;
 }
 
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
 void UpdateRunInfoOutputTensors(const VectorRef &outputs, const session::BackendOpRunInfoPtr &op_run_info) {
   MS_EXCEPTION_IF_NULL(op_run_info);
   auto &output_tensors = op_run_info->base_op_run_info.output_tensors;
   output_tensors.clear();
-  output_tensors.reserve(outputs.size());
   for (const auto &output : outputs) {
     if (!utils::isa<tensor::TensorPtr>(output)) {
-      MS_LOG(EXCEPTION) << "LazyScheduler backend capture for " << op_run_info->base_op_run_info.op_name
-                        << " encountered a non-Tensor graph output";
+      continue;
     }
     const auto &output_tensor = utils::cast<tensor::TensorPtr>(output);
-    MS_EXCEPTION_IF_NULL(output_tensor);
-    output_tensors.emplace_back(output_tensor);
+    if (output_tensor != nullptr) {
+      output_tensors.emplace_back(output_tensor);
+    }
   }
 }
 #endif
@@ -395,16 +373,18 @@ void OpBackend::DispatchOpTask(bool single_op_cache_hit, VectorRef *outputs, con
                                          op_run_info->base_op_run_info.stream_id);
   // Create output tensor
   post_run_.UpdateOutput(op_compiler_info->graph_output_nodes_, outputs);
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
   const bool replay_capture_active = pynative::PyNativeExecutor::IsCurrentThreadLazySchedulerReplayCapturing();
   if (replay_capture_active) {
     UpdateRunInfoOutputTensors(*outputs, op_run_info);
   }
 #endif
 
-  auto ms_context = MsContext::GetInstance();
-  MS_EXCEPTION_IF_NULL(ms_context);
-  auto infer_flag = ms_context->get_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER);
+  // BackendOpRunInfo records the inference mode at the Frontend boundary.
+  // Reading the process-global context here races with asynchronous Device
+  // callbacks, which temporarily install their own mode and can make an
+  // otherwise identical cached operator appear to be a training task.
+  const bool infer_flag = op_run_info->is_infer;
   auto run_op_context =
     std::make_shared<runtime::OpTaskContext>(graph->graph_id(), graph, op_run_info, op_compiler_info, infer_flag);
 
@@ -415,7 +395,7 @@ void OpBackend::DispatchOpTask(bool single_op_cache_hit, VectorRef *outputs, con
 
   auto run_task = std::make_shared<runtime::DeviceOpRunTask>(
     run_op_context, [this](const std::shared_ptr<runtime::OpTaskContext> &ctx) { OpRunCallback(ctx); });
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
   if (replay_capture_active) {
     run_task->SetReplayPrepareFunc(PrepareDeviceOpRunTaskForReplay);
     run_task->SetReplayRunFunc([](const std::shared_ptr<runtime::OpTaskContext> &ctx) {
@@ -423,15 +403,11 @@ void OpBackend::DispatchOpTask(bool single_op_cache_hit, VectorRef *outputs, con
       PyNativeInferFlagGuard infer_flag_guard(ctx->is_pynative_infer());
       runtime::OpRunner::RunSingleOpGraph(ctx->op_run_info(), ctx->op_compiler_info(),
                                           runtime::OpRunner::GetTensorWithoutValueMask(ctx->op_run_info()));
-      PostRunOp post_run;
-      post_run.ClearGraphDeviceAddress(ctx->graph(), ctx->device_context(), ctx->op_run_info()->is_gradient_out);
-      post_run.ClearInputDeviceAddress(ctx->graph(), ctx->device_context());
-      post_run.ClearOpInputOutput(ctx->op_compiler_info());
     });
   }
 #endif
   runtime::ProfilerAnalyzer::GetInstance().RecordFlowData(run_task->task_id());
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
   if (replay_capture_active) {
     pynative::PyNativeExecutor::GetInstance()->MaybeCaptureLazySchedulerReplayBackendTask(run_task);
   }
@@ -443,8 +419,8 @@ void OpBackend::OpRunCallback(const std::shared_ptr<runtime::OpTaskContext> &con
   MS_LOG(DEBUG) << "OpRunCallback start";
   auto ms_context = MsContext::GetInstance();
   MS_EXCEPTION_IF_NULL(ms_context);
-  auto infer_flag = ms_context->get_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER);
   MS_EXCEPTION_IF_NULL(context);
+  auto infer_flag = ms_context->get_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER);
   ms_context->set_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER, context->is_pynative_infer());
   runtime::OpRunner::RunSingleOpGraph(context->op_run_info(), context->op_compiler_info(),
                                       runtime::OpRunner::GetTensorWithoutValueMask(context->op_run_info()));
@@ -466,23 +442,23 @@ void OpBackend::DispatchOpTaskDynamic(VectorRef *outputs, const OpCompilerInfoPt
   MS_EXCEPTION_IF_NULL(op_compiler_info);
   const auto &graph = op_compiler_info->graph_;
   MS_EXCEPTION_IF_NULL(graph);
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
   const bool replay_capture_active = pynative::PyNativeExecutor::IsCurrentThreadLazySchedulerReplayCapturing();
   if (replay_capture_active) {
     UpdateRunInfoOutputTensors(*outputs, op_run_info);
   }
 #endif
 
-  auto ms_context = MsContext::GetInstance();
-  MS_EXCEPTION_IF_NULL(ms_context);
-  auto infer_flag = ms_context->get_param<bool>(MS_CTX_ENABLE_PYNATIVE_INFER);
+  // Use the mode captured by this operator rather than the process-global
+  // flag, which asynchronous Device callbacks temporarily mutate.
+  const bool infer_flag = op_run_info->is_infer;
   auto run_op_context =
     std::make_shared<runtime::OpTaskContext>(graph->graph_id(), graph, op_run_info, op_compiler_info, infer_flag);
 
   auto &op_executor = runtime::OpExecutor::GetInstance();
   auto task = std::make_shared<runtime::DeviceOpRunTask>(
     run_op_context, [this](const std::shared_ptr<runtime::OpTaskContext> &ctx) { OpRunCallbackDynamic(ctx); });
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
   if (replay_capture_active) {
     task->SetReplayPrepareFunc(PrepareDeviceOpRunTaskForReplay);
     task->SetReplayRunFunc([](const std::shared_ptr<runtime::OpTaskContext> &ctx) {
@@ -490,13 +466,11 @@ void OpBackend::DispatchOpTaskDynamic(VectorRef *outputs, const OpCompilerInfoPt
       PyNativeInferFlagGuard infer_flag_guard(ctx->is_pynative_infer());
       runtime::DynamicOpRunner::RunSingleOpGraph(ctx->op_run_info(), ctx->op_compiler_info(),
                                                  runtime::OpRunner::GetTensorWithoutValueMask(ctx->op_run_info()));
-      PostRunOp post_run;
-      post_run.ClearOpInputOutput(ctx->op_compiler_info());
     });
   }
 #endif
   runtime::ProfilerAnalyzer::GetInstance().RecordFlowData(task->task_id());
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
   if (replay_capture_active) {
     pynative::PyNativeExecutor::GetInstance()->MaybeCaptureLazySchedulerReplayBackendTask(task);
   }

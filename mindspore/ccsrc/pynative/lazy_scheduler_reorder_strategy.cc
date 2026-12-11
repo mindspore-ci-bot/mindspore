@@ -14,24 +14,237 @@
  * limitations under the License.
  */
 
-#include "pynative/mint_lazy_scheduler.h"
-#include "pynative/mint_lazy_scheduler_reorder_strategy.h"
+#include "pynative/lazy_scheduler_reorder_strategy.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <deque>
+#include <memory>
+#include <numeric>
 #include <sstream>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 #include "include/pynative/forward/pyboost/forward_task.h"
-#include "include/pynative/utils/pynative_execute.h"
 #include "include/runtime/pipeline/pipeline.h"
-#include "include/pynative/utils/runtime/lazy_scheduler_cost_registry.h"
 #include "include/runtime/utils/runtime_conf/runtime_conf.h"
+#include "pynative/lazy_scheduler.h"
+#include "pynative/utils/runtime/lazy_scheduler_cost_registry.h"
 #include "utils/flags.h"
 #include "utils/ms_context.h"
 
-namespace mindspore {
-namespace pynative {
+namespace mindspore::pynative {
+bool PreferLeftReorderCandidate(const ReorderCandidateMetrics &lhs, const ReorderCandidateMetrics &rhs) {
+  if (lhs.cost_known != rhs.cost_known) {
+    return lhs.cost_known;
+  }
+  if (!lhs.cost_known) {
+    if (lhs.source_index != rhs.source_index) {
+      return lhs.source_index < rhs.source_index;
+    }
+    return lhs.stable_index < rhs.stable_index;
+  }
+  if (lhs.predicted_gap_us != rhs.predicted_gap_us) {
+    return lhs.predicted_gap_us < rhs.predicted_gap_us;
+  }
+  if (lhs.residual_host_pressure_us != rhs.residual_host_pressure_us) {
+    return lhs.residual_host_pressure_us > rhs.residual_host_pressure_us;
+  }
+  if (lhs.device_us != rhs.device_us) {
+    return lhs.device_us > rhs.device_us;
+  }
+  if (lhs.source_index != rhs.source_index) {
+    return lhs.source_index < rhs.source_index;
+  }
+  return lhs.stable_index < rhs.stable_index;
+}
+
+size_t SelectBestReorderCandidateIndex(const std::vector<ReorderCandidateMetrics> &candidates) {
+  if (candidates.empty()) {
+    return 0;
+  }
+  size_t best_index = 0;
+  for (size_t i = 1; i < candidates.size(); ++i) {
+    if (PreferLeftReorderCandidate(candidates[i], candidates[best_index])) {
+      best_index = i;
+    }
+  }
+  return best_index;
+}
+
+namespace {
+bool HasValidCost(const ReplayScheduleNode &node) {
+  return node.cost_known && std::isfinite(node.device_us) && node.device_us >= 0.0 &&
+         std::all_of(node.host_us.begin(), node.host_us.end(),
+                     [](double value) { return std::isfinite(value) && value >= 0.0; });
+}
+
+struct ScheduleClock {
+  std::array<double, 3> host{};
+  double device{0.0};
+  double idle{0.0};
+
+  double LaunchTime(const ReplayScheduleNode &node) const {
+    double completion = 0.0;
+    for (size_t lane = 0; lane < host.size(); ++lane) {
+      completion = std::max(completion, host[lane]) + node.host_us[lane];
+    }
+    return completion;
+  }
+
+  void Advance(const ReplayScheduleNode &node) {
+    if (!HasValidCost(node)) {
+      // Unknown service times invalidate the numerical backlog, not legality.
+      host.fill(0.0);
+      device = 0.0;
+      return;
+    }
+    double completion = 0.0;
+    for (size_t lane = 0; lane < host.size(); ++lane) {
+      completion = std::max(completion, host[lane]) + node.host_us[lane];
+      host[lane] = completion;
+    }
+    idle += std::max(0.0, completion - device);
+    device = std::max(device, completion) + node.device_us;
+  }
+};
+
+std::vector<size_t> ReplayRegions(const std::vector<ReplayScheduleNode> &nodes) {
+  std::vector<size_t> regions;
+  regions.reserve(nodes.size());
+  size_t region = 0;
+  for (const auto &node : nodes) {
+    if (node.fence) ++region;
+    regions.push_back(region);
+    if (node.fence) ++region;
+  }
+  return regions;
+}
+
+ScheduleClock SimulateReplayOrder(const std::vector<ReplayScheduleNode> &nodes, const std::vector<size_t> &order) {
+  ScheduleClock clock;
+  for (const auto index : order) clock.Advance(nodes[index]);
+  return clock;
+}
+std::vector<double> BuildResidualHostPressure(const std::vector<ReplayScheduleNode> &nodes,
+                                              const std::vector<size_t> &regions, ReplayScheduleResult *result) {
+  std::vector<std::vector<size_t>> successors(nodes.size());
+  for (size_t node = 0; node < nodes.size(); ++node) {
+    result->dependency_edges += nodes[node].predecessors.size();
+    result->fence_nodes += nodes[node].fence ? 1 : 0;
+    for (const auto predecessor : nodes[node].predecessors) successors[predecessor].push_back(node);
+  }
+  std::vector<double> pressure(nodes.size(), 0.0);
+  for (size_t node = nodes.size(); node-- > 0;) {
+    if (!HasValidCost(nodes[node])) continue;
+    double child_pressure = 0.0;
+    for (const auto child : successors[node]) {
+      if (regions[node] == regions[child]) child_pressure = std::max(child_pressure, pressure[child]);
+    }
+    pressure[node] = std::accumulate(nodes[node].host_us.begin(), nodes[node].host_us.end(), child_pressure);
+  }
+  return pressure;
+}
+
+std::vector<ReorderCandidateMetrics> BuildReadyCandidates(const std::vector<ReplayScheduleNode> &nodes,
+                                                          const std::vector<size_t> &regions,
+                                                          const std::vector<bool> &issued,
+                                                          const std::vector<double> &pressure,
+                                                          const ScheduleClock &clock, size_t begin, size_t end) {
+  std::vector<ReorderCandidateMetrics> candidates;
+  for (size_t node = begin; node < end && regions[node] == regions[begin]; ++node) {
+    if (issued[node] || std::any_of(nodes[node].predecessors.begin(), nodes[node].predecessors.end(),
+                                    [&issued](size_t predecessor) { return !issued[predecessor]; })) {
+      continue;
+    }
+    const bool known = HasValidCost(nodes[node]);
+    const double gap = known ? std::max(0.0, clock.LaunchTime(nodes[node]) - clock.device) : 0.0;
+    candidates.push_back(ReorderCandidateMetrics{node, gap, pressure[node], nodes[node].device_us, known, node});
+  }
+  return candidates;
+}
+
+}  // namespace
+
+bool IsLegalReplayOrder(const std::vector<ReplayScheduleNode> &nodes, const std::vector<size_t> &order) {
+  if (nodes.size() != order.size()) return false;
+  std::vector<size_t> position(nodes.size(), nodes.size());
+  const auto regions = ReplayRegions(nodes);
+  size_t previous_region = 0;
+  for (size_t index = 0; index < order.size(); ++index) {
+    const auto node = order[index];
+    if (node >= nodes.size() || position[node] != nodes.size() || regions[node] < previous_region) return false;
+    previous_region = regions[node];
+    position[node] = index;
+  }
+  for (size_t node = 0; node < nodes.size(); ++node) {
+    for (const auto predecessor : nodes[node].predecessors) {
+      if (predecessor >= nodes.size() || position[predecessor] >= position[node]) return false;
+    }
+  }
+  return true;
+}
+
+ReplayScheduleResult BuildReplaySchedule(const std::vector<ReplayScheduleNode> &nodes, size_t window_size,
+                                         const std::vector<size_t> &explicit_order) {
+  if (window_size == 0) throw std::invalid_argument("Replay reorder window must be positive");
+  ReplayScheduleResult result;
+  std::vector<size_t> original(nodes.size());
+  std::iota(original.begin(), original.end(), 0);
+  if (!IsLegalReplayOrder(nodes, original)) {
+    throw std::invalid_argument("Captured source order is not a legal dependency DAG");
+  }
+  result.all_costs_known = std::all_of(nodes.begin(), nodes.end(), HasValidCost);
+  if (!explicit_order.empty() && !IsLegalReplayOrder(nodes, explicit_order)) {
+    throw std::invalid_argument("Explicit replay order violates the captured dependency DAG or an effect fence");
+  }
+  const auto regions = ReplayRegions(nodes);
+  const auto pressure = BuildResidualHostPressure(nodes, regions, &result);
+  ScheduleClock clock;
+  std::vector<bool> issued(nodes.size(), false);
+  size_t first_pending = 0;
+  while (result.order.size() < nodes.size()) {
+    while (first_pending < nodes.size() && issued[first_pending]) ++first_pending;
+    const size_t end =
+      explicit_order.empty() ? first_pending + std::min(window_size, nodes.size() - first_pending) : nodes.size();
+    const auto candidates = BuildReadyCandidates(nodes, regions, issued, pressure, clock, first_pending, end);
+    if (candidates.empty()) throw std::logic_error("A legal captured DAG has no ready replay node");
+    result.maximum_frontier = std::max(result.maximum_frontier, candidates.size());
+    const auto selected = explicit_order.empty() ? candidates[SelectBestReorderCandidateIndex(candidates)].source_index
+                                                 : explicit_order[result.order.size()];
+    result.order.push_back(selected);
+    issued[selected] = true;
+    clock.Advance(nodes[selected]);
+  }
+  if (!IsLegalReplayOrder(nodes, result.order)) {
+    throw std::logic_error("Replay scheduler violated a dependency or fence");
+  }
+  // A greedy ranking is not a global optimality proof. With fully known costs,
+  // retain the original schedule whenever the completed prediction is worse.
+  if (result.all_costs_known) {
+    const auto baseline = SimulateReplayOrder(nodes, original);
+    result.original_makespan_us = baseline.device;
+    result.original_idle_us = baseline.idle;
+    // An explicit legal candidate is measured by an external search. Preserve
+    // it even if this approximate model predicts a loss; never override the
+    // candidate being benchmarked with a different execution order.
+    if (explicit_order.empty() && clock.device > baseline.device) {
+      result.order = original;
+      clock = baseline;
+    }
+    result.scheduled_makespan_us = clock.device;
+    result.scheduled_idle_us = clock.idle;
+  }
+  for (size_t index = 0; index < result.order.size(); ++index) {
+    result.moved_nodes += result.order[index] != index ? 1 : 0;
+  }
+  return result;
+}
+
 namespace {
 std::string NormalizeText(const std::string &text) {
   std::string normalized;
@@ -62,16 +275,16 @@ bool HasStaticOutputStructure(const AbstractBasePtr &output_abs) {
 
 }  // namespace
 
-MintLazyScheduler::ReplaySession &MintLazyScheduler::Session() const {
+LazyScheduler::ReplaySession &LazyScheduler::Session() const {
   static thread_local ReplaySession session;
   return session;
 }
 
-bool MintLazyScheduler::Verbose() const { return Session().verbose; }
+bool LazyScheduler::Verbose() const { return Session().verbose; }
 
-size_t MintLazyScheduler::WindowSize() const { return std::max<size_t>(1, Session().window_size); }
+size_t LazyScheduler::WindowSize() const { return std::max<size_t>(1, Session().window_size); }
 
-device::DeviceType MintLazyScheduler::CurrentScopeDeviceTarget() const {
+device::DeviceType LazyScheduler::CurrentScopeDeviceTarget() const {
   auto ms_context = MsContext::GetInstance();
   if (ms_context == nullptr) {
     return device::DeviceType::kUnknown;
@@ -79,7 +292,7 @@ device::DeviceType MintLazyScheduler::CurrentScopeDeviceTarget() const {
   return device::GetDeviceTypeByName(ms_context->get_param<std::string>(MS_CTX_DEVICE_TARGET));
 }
 
-std::string MintLazyScheduler::BuildPrimitiveAttrSignature(const PrimitivePtr &prim) {
+std::string LazyScheduler::BuildPrimitiveAttrSignature(const PrimitivePtr &prim) {
   std::ostringstream oss;
   if (prim == nullptr) {
     oss << "null_prim";
@@ -101,14 +314,14 @@ std::string MintLazyScheduler::BuildPrimitiveAttrSignature(const PrimitivePtr &p
   return oss.str();
 }
 
-std::string MintLazyScheduler::BuildCacheKey(const std::string &scope_key) const {
+std::string LazyScheduler::BuildCacheKey(const std::string &scope_key) const {
   std::ostringstream oss;
   oss << (scope_key.empty() ? "<anonymous>" : scope_key) << "|device=" << static_cast<int>(CurrentScopeDeviceTarget())
       << "|window=" << WindowSize() << "|epoch=" << runtime::LazySchedulerCostRegistry::GetInstance().GetEpoch();
   return oss.str();
 }
 
-void MintLazyScheduler::EnterScope(const std::string &scope_key) {
+void LazyScheduler::EnterScope(const std::string &scope_key) {
   auto &session = Session();
   session = ReplaySession{};
   const auto runtime_conf = runtime::RuntimeConf::GetInstance();
@@ -121,26 +334,26 @@ void MintLazyScheduler::EnterScope(const std::string &scope_key) {
   session.mode = session.selected_plan == nullptr ? SessionMode::kCapture : SessionMode::kReplay;
   if (Verbose()) {
     if (session.mode == SessionMode::kReplay) {
-      MS_LOG(INFO) << "[MintLazyScheduler] enter scope with replay plan, scope_key=" << session.scope_key
+      MS_LOG(INFO) << "[LazyScheduler] enter scope with replay plan, scope_key=" << session.scope_key
                    << ", cache_key=" << session.cache_key << ", nodes=" << session.selected_plan->nodes.size()
                    << ", segments=" << session.selected_plan->segments.size();
     } else {
-      MS_LOG(INFO) << "[MintLazyScheduler] enter scope in capture mode, scope_key=" << session.scope_key
+      MS_LOG(INFO) << "[LazyScheduler] enter scope in capture mode, scope_key=" << session.scope_key
                    << ", cache_key=" << session.cache_key;
     }
   }
 }
 
-void MintLazyScheduler::ExitScope(const std::string &scope_key) {
+void LazyScheduler::ExitScope(const std::string &scope_key) {
   (void)scope_key;
   FlushAll();
   const auto &session = Session();
   if (Verbose()) {
-    MS_LOG(INFO) << "[MintLazyScheduler] exit scope, scope_key=" << session.scope_key
+    MS_LOG(INFO) << "[LazyScheduler] exit scope, scope_key=" << session.scope_key
                  << ", mode=" << static_cast<int>(session.mode)
                  << ", captured_nodes=" << session.new_capture_nodes.size();
     if (!session.mismatch_reason.empty()) {
-      MS_LOG(INFO) << "[MintLazyScheduler] exit scope mismatch detail, scope_key=" << session.scope_key
+      MS_LOG(INFO) << "[LazyScheduler] exit scope mismatch detail, scope_key=" << session.scope_key
                    << ", reason=" << session.mismatch_reason;
     }
   }
@@ -148,18 +361,9 @@ void MintLazyScheduler::ExitScope(const std::string &scope_key) {
   Session() = ReplaySession{};
 }
 
-void MintLazyScheduler::VerboseLog(const std::string &tag, const PendingTaskStatePtr &state) const {
-  if (!Verbose() || state == nullptr || state->op_run_info == nullptr || state->op_run_info->op_prim == nullptr) {
-    return;
-  }
-  MS_LOG(INFO) << "[MintLazyScheduler] " << tag << ", submit_index=" << state->submit_index
-               << ", source_index=" << state->source_index << ", op_name=" << state->op_run_info->op_prim->name();
-}
-
-bool MintLazyScheduler::IsSafetyCandidate(const PyboostOpRunInfoPtr &op_run_info) const {
+bool LazyScheduler::IsSafetyCandidate(const PyboostOpRunInfoPtr &op_run_info) const {
   const auto *lazy_metadata = op_run_info == nullptr ? nullptr : op_run_info->lazy_scheduler_metadata.get();
-  if (lazy_metadata == nullptr || op_run_info->op_prim == nullptr || !op_run_info->is_mint_api ||
-      op_run_info->lazy_is_communication_op) {
+  if (lazy_metadata == nullptr || op_run_info->op_prim == nullptr) {
     return false;
   }
   const auto &prim = op_run_info->op_prim;
@@ -188,8 +392,8 @@ bool MintLazyScheduler::IsSafetyCandidate(const PyboostOpRunInfoPtr &op_run_info
   return true;
 }
 
-bool MintLazyScheduler::ClassifyNode(const PyboostOpRunInfoPtr &op_run_info, double *cpu_us, double *npu_us,
-                                     bool *cost_known) const {
+bool LazyScheduler::ClassifyNode(const PyboostOpRunInfoPtr &op_run_info, double *cpu_us, double *npu_us,
+                                 bool *cost_known) const {
   if (op_run_info == nullptr || op_run_info->op_prim == nullptr || cpu_us == nullptr || npu_us == nullptr ||
       cost_known == nullptr) {
     return false;
@@ -212,8 +416,8 @@ bool MintLazyScheduler::ClassifyNode(const PyboostOpRunInfoPtr &op_run_info, dou
   return true;
 }
 
-bool MintLazyScheduler::TensorSignaturesEqual(const std::vector<TensorSignature> &lhs,
-                                              const std::vector<TensorSignature> &rhs) const {
+bool LazyScheduler::TensorSignaturesEqual(const std::vector<TensorSignature> &lhs,
+                                          const std::vector<TensorSignature> &rhs) const {
   if (lhs.size() != rhs.size()) {
     return false;
   }
@@ -225,8 +429,8 @@ bool MintLazyScheduler::TensorSignaturesEqual(const std::vector<TensorSignature>
   return true;
 }
 
-bool MintLazyScheduler::ValidateReplayNode(const PyboostOpRunInfoPtr &op_run_info, bool is_candidate, bool cost_known,
-                                           double cpu_us, double npu_us) const {
+bool LazyScheduler::ValidateReplayNode(const PyboostOpRunInfoPtr &op_run_info, bool is_candidate,
+                                       bool cost_known) const {
   auto &session = Session();
   const auto *lazy_metadata = op_run_info == nullptr ? nullptr : op_run_info->lazy_scheduler_metadata.get();
   if (lazy_metadata == nullptr) {
@@ -292,15 +496,10 @@ bool MintLazyScheduler::ValidateReplayNode(const PyboostOpRunInfoPtr &op_run_inf
     return false;
   }
 
-  if (current_kind == NodeKind::kCandidate && cost_known &&
-      (cpu_us != plan_node.cpu_us || npu_us != plan_node.npu_us)) {
-    MS_LOG(DEBUG) << "Lazy scheduler replay keeps cached order although runtime op cost changed for "
-                  << op_run_info->op_prim->name();
-  }
   return true;
 }
 
-void MintLazyScheduler::RegisterOutputProducer(const PyboostOpRunInfoPtr &op_run_info, size_t source_index) const {
+void LazyScheduler::RegisterOutputProducer(const PyboostOpRunInfoPtr &op_run_info, size_t source_index) const {
   const auto *lazy_metadata = op_run_info == nullptr ? nullptr : op_run_info->lazy_scheduler_metadata.get();
   if (lazy_metadata == nullptr) {
     return;
@@ -311,7 +510,7 @@ void MintLazyScheduler::RegisterOutputProducer(const PyboostOpRunInfoPtr &op_run
   }
 }
 
-std::vector<size_t> MintLazyScheduler::BuildProducerNodeIndices(const PyboostOpRunInfoPtr &op_run_info) const {
+std::vector<size_t> LazyScheduler::BuildProducerNodeIndices(const PyboostOpRunInfoPtr &op_run_info) const {
   std::vector<size_t> producer_node_indices;
   const auto *lazy_metadata = op_run_info == nullptr ? nullptr : op_run_info->lazy_scheduler_metadata.get();
   if (lazy_metadata == nullptr) {
@@ -330,8 +529,8 @@ std::vector<size_t> MintLazyScheduler::BuildProducerNodeIndices(const PyboostOpR
   return producer_node_indices;
 }
 
-MintLazyScheduler::PlanNode MintLazyScheduler::BuildPlanNode(const PyboostOpRunInfoPtr &op_run_info, bool is_candidate,
-                                                             bool cost_known, double cpu_us, double npu_us) const {
+LazyScheduler::PlanNode LazyScheduler::BuildPlanNode(const PyboostOpRunInfoPtr &op_run_info, bool is_candidate,
+                                                     bool cost_known, double cpu_us, double npu_us) const {
   auto &session = Session();
   const auto *lazy_metadata = op_run_info == nullptr ? nullptr : op_run_info->lazy_scheduler_metadata.get();
   PlanNode node;
@@ -354,14 +553,14 @@ MintLazyScheduler::PlanNode MintLazyScheduler::BuildPlanNode(const PyboostOpRunI
   return node;
 }
 
-void MintLazyScheduler::SwitchToRecapture(const std::string &reason) const {
+void LazyScheduler::SwitchToRecapture(const std::string &reason) const {
   auto &session = Session();
   if (session.mode != SessionMode::kReplay) {
     return;
   }
   session.mismatch_reason = reason;
   if (Verbose()) {
-    MS_LOG(INFO) << "[MintLazyScheduler] replay mismatch, switch to recapture, scope_key=" << session.scope_key
+    MS_LOG(INFO) << "[LazyScheduler] replay mismatch, switch to recapture, scope_key=" << session.scope_key
                  << ", cache_key=" << session.cache_key << ", matched_prefix=" << session.next_source_index
                  << ", reason=" << reason;
   }
@@ -380,7 +579,7 @@ void MintLazyScheduler::SwitchToRecapture(const std::string &reason) const {
     session.new_capture_nodes.back().dispatch_fence_after = true;
   }
   if (Verbose() && source_order_fallback_count != 0) {
-    MS_LOG(INFO) << "[MintLazyScheduler] replay mismatch dispatched buffered prefix in source order, scope_key="
+    MS_LOG(INFO) << "[LazyScheduler] replay mismatch dispatched buffered prefix in source order, scope_key="
                  << session.scope_key << ", task_count=" << source_order_fallback_count;
   }
   session.arrived_tasks.clear();
@@ -388,12 +587,11 @@ void MintLazyScheduler::SwitchToRecapture(const std::string &reason) const {
   session.next_dispatch_index = 0;
   session.host_backlog_us = 0.0;
   session.device_busy_until_us = 0.0;
-  ErasePlanIfMatch(session.cache_key, session.selected_plan);
   session.selected_plan = nullptr;
   session.mode = SessionMode::kRecapture;
 }
 
-void MintLazyScheduler::PrepareNode(const PyboostOpRunInfoPtr &op_run_info) {
+void LazyScheduler::PrepareNode(const PyboostOpRunInfoPtr &op_run_info) {
   if (op_run_info == nullptr) {
     return;
   }
@@ -420,8 +618,7 @@ void MintLazyScheduler::PrepareNode(const PyboostOpRunInfoPtr &op_run_info) {
   lazy_metadata.lazy_cpu_us = cpu_us;
   lazy_metadata.lazy_npu_us = npu_us;
 
-  if (session.mode == SessionMode::kReplay &&
-      !ValidateReplayNode(op_run_info, is_candidate, cost_known, cpu_us, npu_us)) {
+  if (session.mode == SessionMode::kReplay && !ValidateReplayNode(op_run_info, is_candidate, cost_known)) {
     SwitchToRecapture(session.mismatch_reason);
   }
 
@@ -431,11 +628,6 @@ void MintLazyScheduler::PrepareNode(const PyboostOpRunInfoPtr &op_run_info) {
     lazy_metadata.lazy_plan_node_id = source_index;
     lazy_metadata.lazy_plan_segment_id = plan_node.segment_id;
     lazy_metadata.lazy_replay_enabled = is_candidate;
-    if (Verbose()) {
-      MS_LOG(INFO) << "[MintLazyScheduler] replay bind node, scope_key=" << session.scope_key
-                   << ", source_index=" << source_index << ", segment_id=" << plan_node.segment_id
-                   << ", kind=" << (is_candidate ? "candidate" : "barrier") << ", op_name=" << plan_node.op_name;
-    }
     RegisterOutputProducer(op_run_info, source_index);
     ++session.next_source_index;
     return;
@@ -445,19 +637,13 @@ void MintLazyScheduler::PrepareNode(const PyboostOpRunInfoPtr &op_run_info) {
     auto plan_node = BuildPlanNode(op_run_info, is_candidate, cost_known, cpu_us, npu_us);
     lazy_metadata.lazy_plan_node_id = plan_node.source_index;
     session.new_capture_nodes.push_back(plan_node);
-    if (Verbose()) {
-      MS_LOG(INFO) << "[MintLazyScheduler] capture node, scope_key=" << session.scope_key
-                   << ", source_index=" << plan_node.source_index
-                   << ", kind=" << (is_candidate ? "candidate" : "barrier") << ", op_name=" << plan_node.op_name
-                   << ", cpu_us=" << cpu_us << ", npu_us=" << npu_us << ", cost_known=" << cost_known;
-    }
     RegisterOutputProducer(op_run_info, plan_node.source_index);
     ++session.next_source_index;
   }
 }
 
-bool MintLazyScheduler::IsBlockedByDependency(const PendingTaskStatePtr &state,
-                                              const std::deque<PendingTaskStatePtr> &queue, size_t state_index) const {
+bool LazyScheduler::IsBlockedByDependency(const PendingTaskStatePtr &state,
+                                          const std::deque<PendingTaskStatePtr> &queue, size_t state_index) const {
   const auto *lazy_metadata =
     state == nullptr || state->op_run_info == nullptr ? nullptr : state->op_run_info->lazy_scheduler_metadata.get();
   if (lazy_metadata == nullptr || lazy_metadata->lazy_input_stub_ids.empty()) {
@@ -486,8 +672,8 @@ bool MintLazyScheduler::IsBlockedByDependency(const PendingTaskStatePtr &state,
   return false;
 }
 
-bool MintLazyScheduler::IsPlanNodeBlocked(const std::deque<size_t> &queue, const std::vector<PlanNode> &nodes,
-                                          size_t state_index) const {
+bool LazyScheduler::IsPlanNodeBlocked(const std::deque<size_t> &queue, const std::vector<PlanNode> &nodes,
+                                      size_t state_index) const {
   const auto &state = nodes[queue[state_index]];
   if (state.producer_node_indices.empty()) {
     return false;
@@ -502,17 +688,20 @@ bool MintLazyScheduler::IsPlanNodeBlocked(const std::deque<size_t> &queue, const
   return false;
 }
 
-std::vector<double> MintLazyScheduler::BuildCaptureResidualHostPressure(
+const PyboostLazySchedulerMetadata *LazyScheduler::GetTaskMetadata(const PendingTaskStatePtr &state) {
+  if (state == nullptr || state->op_run_info == nullptr) {
+    return nullptr;
+  }
+  return state->op_run_info->lazy_scheduler_metadata.get();
+}
+
+std::vector<double> LazyScheduler::BuildCaptureResidualHostPressure(
   const std::deque<PendingTaskStatePtr> &queue) const {
   std::vector<double> residual_host_pressure(queue.size(), 0.0);
   std::vector<std::vector<size_t>> consumers(queue.size());
   std::unordered_map<StubId, size_t> stub_producers;
   for (size_t i = 0; i < queue.size(); ++i) {
-    const auto &state = queue[i];
-    if (state == nullptr || state->op_run_info == nullptr) {
-      continue;
-    }
-    const auto *lazy_metadata = state->op_run_info->lazy_scheduler_metadata.get();
+    const auto *lazy_metadata = GetTaskMetadata(queue[i]);
     if (lazy_metadata == nullptr) {
       continue;
     }
@@ -521,11 +710,7 @@ std::vector<double> MintLazyScheduler::BuildCaptureResidualHostPressure(
     }
   }
   for (size_t i = 0; i < queue.size(); ++i) {
-    const auto &state = queue[i];
-    if (state == nullptr || state->op_run_info == nullptr) {
-      continue;
-    }
-    const auto *lazy_metadata = state->op_run_info->lazy_scheduler_metadata.get();
+    const auto *lazy_metadata = GetTaskMetadata(queue[i]);
     if (lazy_metadata == nullptr) {
       continue;
     }
@@ -557,8 +742,8 @@ std::vector<double> MintLazyScheduler::BuildCaptureResidualHostPressure(
   return residual_host_pressure;
 }
 
-std::vector<double> MintLazyScheduler::BuildPlanResidualHostPressure(const std::vector<PlanNode> &nodes, size_t begin,
-                                                                     size_t end) const {
+std::vector<double> LazyScheduler::BuildPlanResidualHostPressure(const std::vector<PlanNode> &nodes, size_t begin,
+                                                                 size_t end) const {
   std::vector<double> residual_host_pressure(nodes.size(), 0.0);
   if (begin >= end || end > nodes.size()) {
     return residual_host_pressure;
@@ -591,8 +776,8 @@ std::vector<double> MintLazyScheduler::BuildPlanResidualHostPressure(const std::
   return residual_host_pressure;
 }
 
-size_t MintLazyScheduler::SelectDispatchIndex(const std::deque<PendingTaskStatePtr> &queue, size_t window_size,
-                                              double host_backlog_us, double device_busy_until_us) const {
+size_t LazyScheduler::SelectDispatchIndex(const std::deque<PendingTaskStatePtr> &queue, size_t window_size,
+                                          double host_backlog_us, double device_busy_until_us) const {
   if (queue.empty()) {
     return 0;
   }
@@ -634,9 +819,9 @@ size_t MintLazyScheduler::SelectDispatchIndex(const std::deque<PendingTaskStateP
   return candidate_ready_indices[SelectBestReorderCandidateIndex(candidates)];
 }
 
-size_t MintLazyScheduler::SelectPlanDispatchIndex(const std::deque<size_t> &queue, const std::vector<PlanNode> &nodes,
-                                                  const std::vector<double> &residual_host_pressure, size_t window_size,
-                                                  double host_backlog_us, double device_busy_until_us) const {
+size_t LazyScheduler::SelectPlanDispatchIndex(const std::deque<size_t> &queue, const std::vector<PlanNode> &nodes,
+                                              const std::vector<double> &residual_host_pressure, size_t window_size,
+                                              double host_backlog_us, double device_busy_until_us) const {
   if (queue.empty()) {
     return 0;
   }
@@ -672,8 +857,8 @@ size_t MintLazyScheduler::SelectPlanDispatchIndex(const std::deque<size_t> &queu
   return ready_indices[SelectBestReorderCandidateIndex(candidates)];
 }
 
-void MintLazyScheduler::AdvancePipelineModel(bool cost_known, double cpu_us, double npu_us, double *host_backlog_us,
-                                             double *device_busy_until_us) {
+void LazyScheduler::AdvancePipelineModel(bool cost_known, double cpu_us, double npu_us, double *host_backlog_us,
+                                         double *device_busy_until_us) {
   MS_EXCEPTION_IF_NULL(host_backlog_us);
   MS_EXCEPTION_IF_NULL(device_busy_until_us);
   if (!cost_known) {
@@ -689,8 +874,7 @@ void MintLazyScheduler::AdvancePipelineModel(bool cost_known, double cpu_us, dou
   *device_busy_until_us = std::max(*device_busy_until_us, launch_time_us) + npu_us;
 }
 
-MintLazyScheduler::PendingTaskStatePtr MintLazyScheduler::PopOneForDispatchLocked(
-  std::deque<PendingTaskStatePtr> *queue) const {
+LazyScheduler::PendingTaskStatePtr LazyScheduler::PopNextCaptureTask(std::deque<PendingTaskStatePtr> *queue) const {
   MS_EXCEPTION_IF_NULL(queue);
   if (queue->empty()) {
     return nullptr;
@@ -707,8 +891,8 @@ MintLazyScheduler::PendingTaskStatePtr MintLazyScheduler::PopOneForDispatchLocke
   return selected_state;
 }
 
-void MintLazyScheduler::SetExceptionForTasks(const std::vector<PendingTaskStatePtr> &states,
-                                             const std::exception_ptr &e_ptr) const {
+void LazyScheduler::SetExceptionForTasks(const std::vector<PendingTaskStatePtr> &states,
+                                         const std::exception_ptr &e_ptr) const {
   for (const auto &state : states) {
     if (state == nullptr || state->task == nullptr) {
       continue;
@@ -717,41 +901,40 @@ void MintLazyScheduler::SetExceptionForTasks(const std::vector<PendingTaskStateP
   }
 }
 
-void MintLazyScheduler::DispatchStates(const std::vector<PendingTaskStatePtr> &states) const {
+void LazyScheduler::DispatchStates(const std::vector<PendingTaskStatePtr> &states) const {
   for (size_t i = 0; i < states.size(); ++i) {
     const auto &state = states[i];
     if (state == nullptr || state->task == nullptr) {
       continue;
     }
-    VerboseLog("DISPATCH", state);
     try {
       runtime::Pipeline::Get().frontend_stage()->Push(state->task);
     } catch (...) {
       const auto e_ptr = std::current_exception();
-      std::vector<PendingTaskStatePtr> failed_tasks;
-      failed_tasks.reserve(states.size() - i);
-      for (size_t j = i; j < states.size(); ++j) {
-        failed_tasks.push_back(states[j]);
+      std::vector<PendingTaskStatePtr> remaining_tasks;
+      remaining_tasks.reserve(states.size() - i - 1);
+      for (size_t j = i + 1; j < states.size(); ++j) {
+        remaining_tasks.push_back(states[j]);
       }
-      SetExceptionForTasks(failed_tasks, e_ptr);
+      SetExceptionForTasks(remaining_tasks, e_ptr);
       throw;
     }
   }
 }
 
-void MintLazyScheduler::DispatchCaptureReady(std::vector<PendingTaskStatePtr> *dispatch_tasks) const {
+void LazyScheduler::DispatchCaptureReady(std::vector<PendingTaskStatePtr> *dispatch_tasks) const {
   MS_EXCEPTION_IF_NULL(dispatch_tasks);
   auto &session = Session();
   const auto window_size = WindowSize();
   while (session.pending_capture_tasks.size() > window_size) {
-    auto selected_state = PopOneForDispatchLocked(&session.pending_capture_tasks);
+    auto selected_state = PopNextCaptureTask(&session.pending_capture_tasks);
     if (selected_state != nullptr) {
       dispatch_tasks->push_back(selected_state);
     }
   }
 }
 
-void MintLazyScheduler::DispatchReplayReady() const {
+void LazyScheduler::DispatchReplayReady() const {
   auto &session = Session();
   if (session.selected_plan == nullptr) {
     return;
@@ -774,16 +957,11 @@ void MintLazyScheduler::DispatchReplayReady() const {
   }
 dispatch_ready:
   if (!dispatch_tasks.empty()) {
-    if (Verbose()) {
-      MS_LOG(INFO) << "[MintLazyScheduler] replay dispatch ready tasks, scope_key=" << session.scope_key
-                   << ", task_count=" << dispatch_tasks.size() << ", segment_index=" << session.next_segment_index
-                   << ", dispatch_cursor=" << session.next_dispatch_index;
-    }
     DispatchStates(dispatch_tasks);
   }
 }
 
-void MintLazyScheduler::DispatchReplayAll() const {
+void LazyScheduler::DispatchReplayAll() const {
   auto &session = Session();
   if (session.selected_plan == nullptr) {
     return;
@@ -808,15 +986,11 @@ void MintLazyScheduler::DispatchReplayAll() const {
     session.next_dispatch_index = 0;
   }
   if (!dispatch_tasks.empty()) {
-    if (Verbose()) {
-      MS_LOG(INFO) << "[MintLazyScheduler] replay flush tasks, scope_key=" << session.scope_key
-                   << ", task_count=" << dispatch_tasks.size();
-    }
     DispatchStates(dispatch_tasks);
   }
 }
 
-size_t MintLazyScheduler::DispatchArrivedTasksInSourceOrder() const {
+size_t LazyScheduler::DispatchArrivedTasksInSourceOrder() const {
   auto &session = Session();
   if (session.arrived_tasks.empty()) {
     return 0;
@@ -835,7 +1009,7 @@ size_t MintLazyScheduler::DispatchArrivedTasksInSourceOrder() const {
   return dispatch_tasks.size();
 }
 
-bool MintLazyScheduler::HandleTask(const std::shared_ptr<runtime::AsyncTask> &task) {
+bool LazyScheduler::HandleTask(const std::shared_ptr<runtime::AsyncTask> &task) {
   auto pyboost_task = std::dynamic_pointer_cast<PyboostTask>(task);
   if (pyboost_task == nullptr) {
     return false;
@@ -859,20 +1033,11 @@ bool MintLazyScheduler::HandleTask(const std::shared_ptr<runtime::AsyncTask> &ta
   try {
     if (session.mode == SessionMode::kReplay && lazy_metadata->lazy_replay_enabled) {
       session.arrived_tasks[state->source_index] = state;
-      if (Verbose()) {
-        MS_LOG(INFO) << "[MintLazyScheduler] replay enqueue task, scope_key=" << session.scope_key
-                     << ", source_index=" << state->source_index << ", op_name=" << op_run_info->op_prim->name();
-      }
       DispatchReplayReady();
       return true;
     }
     if (session.mode == SessionMode::kCapture || session.mode == SessionMode::kRecapture) {
       session.pending_capture_tasks.push_back(state);
-      if (Verbose()) {
-        MS_LOG(INFO) << "[MintLazyScheduler] capture enqueue task, scope_key=" << session.scope_key
-                     << ", source_index=" << state->source_index << ", pending=" << session.pending_capture_tasks.size()
-                     << ", op_name=" << op_run_info->op_prim->name();
-      }
       std::vector<PendingTaskStatePtr> dispatch_tasks;
       DispatchCaptureReady(&dispatch_tasks);
       if (!dispatch_tasks.empty()) {
@@ -887,14 +1052,10 @@ bool MintLazyScheduler::HandleTask(const std::shared_ptr<runtime::AsyncTask> &ta
   return false;
 }
 
-void MintLazyScheduler::FlushAll() {
+void LazyScheduler::FlushAll() {
   auto &session = Session();
   try {
     if (session.mode == SessionMode::kReplay) {
-      if (Verbose()) {
-        MS_LOG(INFO) << "[MintLazyScheduler] flush replay scope, scope_key=" << session.scope_key
-                     << ", buffered_tasks=" << session.arrived_tasks.size();
-      }
       DispatchReplayAll();
       if (!session.arrived_tasks.empty()) {
         SwitchToRecapture("forced flush reached a cached dispatch dependency that has not arrived");
@@ -911,16 +1072,12 @@ void MintLazyScheduler::FlushAll() {
 
     std::vector<PendingTaskStatePtr> dispatch_tasks;
     while (!session.pending_capture_tasks.empty()) {
-      auto selected_state = PopOneForDispatchLocked(&session.pending_capture_tasks);
+      auto selected_state = PopNextCaptureTask(&session.pending_capture_tasks);
       if (selected_state != nullptr) {
         dispatch_tasks.push_back(selected_state);
       }
     }
     if (!dispatch_tasks.empty()) {
-      if (Verbose()) {
-        MS_LOG(INFO) << "[MintLazyScheduler] flush capture scope, scope_key=" << session.scope_key
-                     << ", task_count=" << dispatch_tasks.size();
-      }
       DispatchStates(dispatch_tasks);
     }
     session.host_backlog_us = 0.0;
@@ -931,8 +1088,8 @@ void MintLazyScheduler::FlushAll() {
   }
 }
 
-std::vector<size_t> MintLazyScheduler::BuildDispatchOrder(const std::vector<PlanNode> &nodes, size_t begin,
-                                                          size_t end) const {
+std::vector<size_t> LazyScheduler::BuildDispatchOrder(const std::vector<PlanNode> &nodes, size_t begin,
+                                                      size_t end) const {
   std::deque<size_t> queue;
   for (size_t i = begin; i < end; ++i) {
     queue.push_back(i);
@@ -955,9 +1112,8 @@ std::vector<size_t> MintLazyScheduler::BuildDispatchOrder(const std::vector<Plan
   return dispatch_order;
 }
 
-std::shared_ptr<MintLazyScheduler::LazySchedulerPlan> MintLazyScheduler::CompilePlan(
-  const std::vector<PlanNode> &nodes) const {
-  auto plan = std::make_shared<LazySchedulerPlan>();
+std::shared_ptr<LazyScheduler::LazySchedulePlan> LazyScheduler::CompilePlan(const std::vector<PlanNode> &nodes) const {
+  auto plan = std::make_shared<LazySchedulePlan>();
   plan->device_target = CurrentScopeDeviceTarget();
   plan->window_size = WindowSize();
   plan->cost_registry_epoch = runtime::LazySchedulerCostRegistry::GetInstance().GetEpoch();
@@ -995,14 +1151,10 @@ std::shared_ptr<MintLazyScheduler::LazySchedulerPlan> MintLazyScheduler::Compile
   return plan;
 }
 
-std::shared_ptr<MintLazyScheduler::LazySchedulerPlan> MintLazyScheduler::LookupPlan(
-  const std::string &cache_key) const {
+std::shared_ptr<LazyScheduler::LazySchedulePlan> LazyScheduler::LookupPlan(const std::string &cache_key) const {
   std::lock_guard<std::mutex> lock(cache_mutex_);
   auto iter = plan_cache_.find(cache_key);
   if (iter == plan_cache_.end() || iter->second == nullptr) {
-    if (Verbose()) {
-      MS_LOG(INFO) << "[MintLazyScheduler] replay cache miss, cache_key=" << cache_key;
-    }
     return nullptr;
   }
   auto order_iter = std::find(plan_cache_order_.begin(), plan_cache_order_.end(), cache_key);
@@ -1010,14 +1162,10 @@ std::shared_ptr<MintLazyScheduler::LazySchedulerPlan> MintLazyScheduler::LookupP
     plan_cache_order_.erase(order_iter);
   }
   plan_cache_order_.push_front(cache_key);
-  if (Verbose()) {
-    MS_LOG(INFO) << "[MintLazyScheduler] replay cache hit, cache_key=" << cache_key
-                 << ", nodes=" << iter->second->nodes.size();
-  }
   return iter->second;
 }
 
-void MintLazyScheduler::StorePlan(const std::string &cache_key, const std::shared_ptr<LazySchedulerPlan> &plan) const {
+void LazyScheduler::StorePlan(const std::string &cache_key, const std::shared_ptr<LazySchedulePlan> &plan) const {
   if (plan == nullptr) {
     return;
   }
@@ -1034,30 +1182,9 @@ void MintLazyScheduler::StorePlan(const std::string &cache_key, const std::share
     plan_cache_order_.pop_back();
     (void)plan_cache_.erase(expired_key);
   }
-  if (Verbose()) {
-    MS_LOG(INFO) << "[MintLazyScheduler] store replay plan, cache_key=" << cache_key << ", nodes=" << plan->nodes.size()
-                 << ", segments=" << plan->segments.size();
-  }
 }
 
-void MintLazyScheduler::ErasePlanIfMatch(const std::string &cache_key,
-                                         const std::shared_ptr<LazySchedulerPlan> &plan) const {
-  if (plan == nullptr) {
-    return;
-  }
-  std::lock_guard<std::mutex> lock(cache_mutex_);
-  const auto iter = plan_cache_.find(cache_key);
-  if (iter == plan_cache_.end() || iter->second != plan) {
-    return;
-  }
-  plan_cache_.erase(iter);
-  const auto order_iter = std::find(plan_cache_order_.begin(), plan_cache_order_.end(), cache_key);
-  if (order_iter != plan_cache_order_.end()) {
-    plan_cache_order_.erase(order_iter);
-  }
-}
-
-void MintLazyScheduler::FinalizeScope() const {
+void LazyScheduler::FinalizeScope() const {
   auto &session = Session();
   if (session.mode == SessionMode::kDisabled) {
     return;
@@ -1072,31 +1199,25 @@ void MintLazyScheduler::FinalizeScope() const {
     if (!session.new_capture_nodes.empty()) {
       session.new_capture_nodes.back().dispatch_fence_after = true;
     }
-    ErasePlanIfMatch(session.cache_key, session.selected_plan);
     session.selected_plan = nullptr;
     session.mode = SessionMode::kRecapture;
   }
 
   if (session.mode == SessionMode::kReplay && session.selected_plan != nullptr) {
-    if (Verbose()) {
-      MS_LOG(INFO) << "[MintLazyScheduler] replay scope finished successfully, scope_key=" << session.scope_key
-                   << ", replayed_nodes=" << session.next_source_index;
-    }
     StorePlan(session.cache_key, session.selected_plan);
     return;
   }
 
   if (session.new_capture_nodes.empty()) {
     if (Verbose()) {
-      MS_LOG(INFO) << "[MintLazyScheduler] skip plan store because no nodes were captured, scope_key="
-                   << session.scope_key;
+      MS_LOG(INFO) << "[LazyScheduler] skip plan store because no nodes were captured, scope_key=" << session.scope_key;
     }
     return;
   }
   auto plan = CompilePlan(session.new_capture_nodes);
   if (plan == nullptr) {
     if (Verbose()) {
-      MS_LOG(INFO) << "[MintLazyScheduler] skip plan store because plan compilation failed, scope_key="
+      MS_LOG(INFO) << "[LazyScheduler] skip plan store because plan compilation failed, scope_key="
                    << session.scope_key;
     }
     return;
@@ -1105,17 +1226,17 @@ void MintLazyScheduler::FinalizeScope() const {
                                                 [](const auto &segment) { return segment.node_indices.size() > 1; });
   if (has_parallel_segment) {
     if (Verbose()) {
-      MS_LOG(INFO) << "[MintLazyScheduler] capture scope compiled replay plan, scope_key=" << session.scope_key
+      MS_LOG(INFO) << "[LazyScheduler] capture scope compiled replay plan, scope_key=" << session.scope_key
                    << ", nodes=" << plan->nodes.size() << ", segments=" << plan->segments.size();
     }
     StorePlan(session.cache_key, plan);
   } else if (Verbose()) {
-    MS_LOG(INFO) << "[MintLazyScheduler] skip plan store because no parallel segment was found, scope_key="
+    MS_LOG(INFO) << "[LazyScheduler] skip plan store because no parallel segment was found, scope_key="
                  << session.scope_key << ", nodes=" << plan->nodes.size();
   }
 }
 
-void MintLazyScheduler::Reset(const std::exception_ptr &e_ptr) {
+void LazyScheduler::Reset(const std::exception_ptr &e_ptr) {
   auto &session = Session();
   std::vector<PendingTaskStatePtr> pending_states;
   pending_states.reserve(session.pending_capture_tasks.size() + session.arrived_tasks.size());
@@ -1128,16 +1249,15 @@ void MintLazyScheduler::Reset(const std::exception_ptr &e_ptr) {
     SetExceptionForTasks(pending_states, e_ptr);
   }
   if (Verbose()) {
-    MS_LOG(INFO) << "[MintLazyScheduler] reset scheduler session, scope_key=" << session.scope_key
+    MS_LOG(INFO) << "[LazyScheduler] reset scheduler session, scope_key=" << session.scope_key
                  << ", pending_capture=" << session.pending_capture_tasks.size()
                  << ", pending_replay=" << session.arrived_tasks.size();
   }
   session = ReplaySession{};
 }
 
-bool MintLazyScheduler::Empty() const {
+bool LazyScheduler::Empty() const {
   const auto &session = Session();
   return session.pending_capture_tasks.empty() && session.arrived_tasks.empty();
 }
-}  // namespace pynative
-}  // namespace mindspore
+}  // namespace mindspore::pynative

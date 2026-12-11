@@ -31,6 +31,7 @@ from mindspore.common.hook_handle import _TensorHookHandle
 
 from mindspore.common._register_for_tensor import tensor_operator_registry
 from mindspore._c_expression import TensorPy as TensorPy_, PyNativeExecutor_
+from mindspore import _lazy_scheduler_state
 from mindspore._c_expression import _rmod_instance
 from mindspore import _checkparam as validator
 from mindspore._checkparam import is_stub_tensor, check_hook_fn
@@ -443,6 +444,11 @@ class Tensor(TensorPy_, metaclass=_TensorMeta):
     def __len__(self):
         out = tensor_operator_registry.get('shape')(self)
         if out:
+            if (_lazy_scheduler_state.python_shape_guard_capture_enabled and
+                    _lazy_scheduler_state.is_python_shape_guard_capture_enabled()):
+                executor = PyNativeExecutor_.get_instance()
+                executor.record_lazy_scheduler_python_shape_guard(self, -1, len(out))
+                executor.record_lazy_scheduler_python_shape_guard(self, 0, out[0])
             return out[0]
         raise TypeError("Not support len of a 0-D tensor")
 
@@ -555,7 +561,17 @@ class Tensor(TensorPy_, metaclass=_TensorMeta):
             >>> print(x.shape)
             (2, 2)
         """
-        return self._shape
+        shape = self._shape
+        if (_lazy_scheduler_state.python_shape_guard_capture_enabled and
+                _lazy_scheduler_state.is_python_shape_guard_capture_enabled()):
+            executor = PyNativeExecutor_.get_instance()
+            executor.record_lazy_scheduler_python_shape_guard(self, -1, len(shape))
+            symint_env = _lazy_scheduler_state.current_symint_env()
+            if symint_env is not None:
+                return symint_env.tensor_shape(self, shape)
+            for dim, extent in enumerate(shape):
+                executor.record_lazy_scheduler_python_shape_guard(self, dim, extent)
+        return shape
 
     @shape.setter
     def shape(self, shape_value):
@@ -591,6 +607,17 @@ class Tensor(TensorPy_, metaclass=_TensorMeta):
             >>> print(output)
             4
         """
+        if (_lazy_scheduler_state.python_shape_guard_capture_enabled and
+                _lazy_scheduler_state.is_python_shape_guard_capture_enabled()):
+            if _lazy_scheduler_state.current_symint_env() is not None:
+                result = 1
+                for extent in self.shape:
+                    result = result * extent
+                return result
+            executor = PyNativeExecutor_.get_instance()
+            executor.record_lazy_scheduler_python_shape_guard(self, -1, len(self._shape))
+            for dim, extent in enumerate(self._shape):
+                executor.record_lazy_scheduler_python_shape_guard(self, dim, extent)
         return self._size
 
     @property
@@ -606,7 +633,11 @@ class Tensor(TensorPy_, metaclass=_TensorMeta):
             >>> print(output)
             2
         """
-        return len(self._shape)
+        rank = len(self._shape)
+        if (_lazy_scheduler_state.python_shape_guard_capture_enabled and
+                _lazy_scheduler_state.is_python_shape_guard_capture_enabled()):
+            PyNativeExecutor_.get_instance().record_lazy_scheduler_python_shape_guard(self, -1, rank)
+        return rank
 
     @property
     def H(self):
@@ -745,7 +776,7 @@ class Tensor(TensorPy_, metaclass=_TensorMeta):
         r"""
         Alias for :attr:`mindspore.Tensor.ndim`.
         """
-        return len(self._shape)
+        return self.ndim
 
     @jit_forbidden_register
     def set_const_arg(self, const_arg=True):
@@ -3871,194 +3902,6 @@ def _check_astype_and_convert(dtype):
             f"For Tensor.astype, the input type must be one of {list(mstype.number_type + (mstype.bool_,) + np_types)},"
             f" but got '{dtype}'.")
     return dtype
-
-
-if hasattr(PyNativeExecutor_, "record_lazy_scheduler_python_shape_guard"):
-    from mindspore import _lazy_scheduler_state
-
-    def _lazy_scheduler_mark_value_observation(operation):
-        """Reject replay when Python materializes Tensor data during capture."""
-        if (not _lazy_scheduler_state.python_shape_guard_capture_enabled or
-                not _lazy_scheduler_state.is_python_shape_guard_capture_enabled()):
-            return
-        PyNativeExecutor_.get_instance().mark_lazy_scheduler_replay_unsupported(
-            f"Python Tensor.{operation} value observation cannot be replayed"
-        )
-
-    def _lazy_scheduler_record_shape(tensor, shape):
-        """Record all Python-observed extents while explicit capture is active."""
-        if (not _lazy_scheduler_state.python_shape_guard_capture_enabled or
-                not _lazy_scheduler_state.is_python_shape_guard_capture_enabled()):
-            return
-        executor = PyNativeExecutor_.get_instance()
-        executor.record_lazy_scheduler_python_shape_guard(tensor, -1, len(shape))
-        for dim, extent in enumerate(shape):
-            executor.record_lazy_scheduler_python_shape_guard(tensor, dim, extent)
-
-    _lazy_scheduler_tensor_accessor_names = (
-        "__len__", "shape", "size", "ndim", "ndimension", "nbytes", "numel",
-        "_item", "asnumpy", "_tolist", "get_bytes", "strides", "is_contiguous",
-        "stride", "storage_offset", "__repr__", "__getstate__", "_data_ptr", "data_ptr"
-    )
-    _lazy_scheduler_default_tensor_accessors = tuple(
-        getattr(Tensor, name) for name in _lazy_scheduler_tensor_accessor_names
-    )
-    _lazy_scheduler_active_tensor_accessors = None
-    _lazy_scheduler_installed_tensor_accessors = None
-
-    def _lazy_scheduler_original_tensor_accessor(index):
-        accessors = _lazy_scheduler_active_tensor_accessors
-        if accessors is None:
-            accessors = _lazy_scheduler_default_tensor_accessors
-        return accessors[index]
-
-    def _lazy_scheduler_descriptor_value(descriptor, tensor):
-        return descriptor.__get__(tensor, type(tensor))
-
-    def _lazy_scheduler_tensor_len(tensor):
-        out = _lazy_scheduler_original_tensor_accessor(0)(tensor)
-        if (_lazy_scheduler_state.python_shape_guard_capture_enabled and
-                _lazy_scheduler_state.is_python_shape_guard_capture_enabled()):
-            shape = tensor._shape
-            executor = PyNativeExecutor_.get_instance()
-            executor.record_lazy_scheduler_python_shape_guard(tensor, -1, len(shape))
-            executor.record_lazy_scheduler_python_shape_guard(tensor, 0, out)
-        return out
-
-    def _lazy_scheduler_tensor_shape(tensor):
-        shape = _lazy_scheduler_descriptor_value(_lazy_scheduler_original_tensor_accessor(1), tensor)
-        _lazy_scheduler_record_shape(tensor, shape)
-        return shape
-
-    def _lazy_scheduler_tensor_size(tensor):
-        _lazy_scheduler_record_shape(tensor, tensor._shape)
-        return _lazy_scheduler_descriptor_value(_lazy_scheduler_original_tensor_accessor(2), tensor)
-
-    def _lazy_scheduler_tensor_ndim(tensor):
-        rank = _lazy_scheduler_descriptor_value(_lazy_scheduler_original_tensor_accessor(3), tensor)
-        if (_lazy_scheduler_state.python_shape_guard_capture_enabled and
-                _lazy_scheduler_state.is_python_shape_guard_capture_enabled()):
-            PyNativeExecutor_.get_instance().record_lazy_scheduler_python_shape_guard(tensor, -1, rank)
-        return rank
-
-    def _lazy_scheduler_tensor_ndimension(tensor):
-        rank = _lazy_scheduler_original_tensor_accessor(4)(tensor)
-        if (_lazy_scheduler_state.python_shape_guard_capture_enabled and
-                _lazy_scheduler_state.is_python_shape_guard_capture_enabled()):
-            PyNativeExecutor_.get_instance().record_lazy_scheduler_python_shape_guard(tensor, -1, rank)
-        return rank
-
-    def _lazy_scheduler_tensor_nbytes(tensor):
-        _lazy_scheduler_record_shape(tensor, tensor._shape)
-        return _lazy_scheduler_descriptor_value(_lazy_scheduler_original_tensor_accessor(5), tensor)
-
-    def _lazy_scheduler_tensor_numel(tensor):
-        _lazy_scheduler_record_shape(tensor, tensor._shape)
-        return _lazy_scheduler_original_tensor_accessor(6)(tensor)
-
-    def _lazy_scheduler_tensor_item_value(tensor, *args, **kwargs):
-        _lazy_scheduler_mark_value_observation("item")
-        return _lazy_scheduler_original_tensor_accessor(7)(tensor, *args, **kwargs)
-
-    def _lazy_scheduler_tensor_asnumpy(tensor, *args, **kwargs):
-        _lazy_scheduler_mark_value_observation("asnumpy")
-        return _lazy_scheduler_original_tensor_accessor(8)(tensor, *args, **kwargs)
-
-    def _lazy_scheduler_tensor_tolist(tensor, *args, **kwargs):
-        _lazy_scheduler_mark_value_observation("tolist")
-        return _lazy_scheduler_original_tensor_accessor(9)(tensor, *args, **kwargs)
-
-    def _lazy_scheduler_tensor_get_bytes(tensor, *args, **kwargs):
-        _lazy_scheduler_mark_value_observation("get_bytes")
-        return _lazy_scheduler_original_tensor_accessor(10)(tensor, *args, **kwargs)
-
-    def _lazy_scheduler_tensor_strides(tensor):
-        _lazy_scheduler_mark_value_observation("strides")
-        return _lazy_scheduler_descriptor_value(_lazy_scheduler_original_tensor_accessor(11), tensor)
-
-    def _lazy_scheduler_tensor_is_contiguous(tensor, *args, **kwargs):
-        _lazy_scheduler_mark_value_observation("is_contiguous")
-        return _lazy_scheduler_original_tensor_accessor(12)(tensor, *args, **kwargs)
-
-    def _lazy_scheduler_tensor_stride(tensor, *args, **kwargs):
-        _lazy_scheduler_mark_value_observation("stride")
-        return _lazy_scheduler_original_tensor_accessor(13)(tensor, *args, **kwargs)
-
-    def _lazy_scheduler_tensor_storage_offset(tensor, *args, **kwargs):
-        _lazy_scheduler_mark_value_observation("storage_offset")
-        return _lazy_scheduler_original_tensor_accessor(14)(tensor, *args, **kwargs)
-
-    def _lazy_scheduler_tensor_repr(tensor, *args, **kwargs):
-        _lazy_scheduler_mark_value_observation("__repr__")
-        return _lazy_scheduler_original_tensor_accessor(15)(tensor, *args, **kwargs)
-
-    def _lazy_scheduler_tensor_getstate(tensor, *args, **kwargs):
-        _lazy_scheduler_mark_value_observation("__getstate__")
-        return _lazy_scheduler_original_tensor_accessor(16)(tensor, *args, **kwargs)
-
-    def _lazy_scheduler_tensor_data_ptr(tensor, *args, **kwargs):
-        _lazy_scheduler_mark_value_observation("data_ptr")
-        return _lazy_scheduler_original_tensor_accessor(17)(tensor, *args, **kwargs)
-
-    def _lazy_scheduler_tensor_public_data_ptr(tensor, *args, **kwargs):
-        _lazy_scheduler_mark_value_observation("data_ptr")
-        return _lazy_scheduler_original_tensor_accessor(18)(tensor, *args, **kwargs)
-
-    def _enable_lazy_scheduler_shape_guards():
-        """Install capture-aware Tensor accessors for the duration of an explicit capture."""
-        global _lazy_scheduler_active_tensor_accessors
-        global _lazy_scheduler_installed_tensor_accessors
-        if _lazy_scheduler_active_tensor_accessors is not None:
-            return
-        originals = tuple(getattr(Tensor, name) for name in _lazy_scheduler_tensor_accessor_names)
-        installed = (
-            _lazy_scheduler_tensor_len,
-            property(_lazy_scheduler_tensor_shape,
-                     originals[1].fset if isinstance(originals[1], property) else None,
-                     originals[1].fdel if isinstance(originals[1], property) else None,
-                     doc=getattr(originals[1], "__doc__", None)),
-            property(_lazy_scheduler_tensor_size, doc=getattr(originals[2], "__doc__", None)),
-            property(_lazy_scheduler_tensor_ndim, doc=getattr(originals[3], "__doc__", None)),
-            _lazy_scheduler_tensor_ndimension,
-            property(_lazy_scheduler_tensor_nbytes, doc=getattr(originals[5], "__doc__", None)),
-            _lazy_scheduler_tensor_numel,
-            _lazy_scheduler_tensor_item_value,
-            _lazy_scheduler_tensor_asnumpy,
-            _lazy_scheduler_tensor_tolist,
-            _lazy_scheduler_tensor_get_bytes,
-            property(_lazy_scheduler_tensor_strides, doc=getattr(originals[11], "__doc__", None)),
-            _lazy_scheduler_tensor_is_contiguous,
-            _lazy_scheduler_tensor_stride,
-            _lazy_scheduler_tensor_storage_offset,
-            _lazy_scheduler_tensor_repr,
-            _lazy_scheduler_tensor_getstate,
-            _lazy_scheduler_tensor_data_ptr,
-            _lazy_scheduler_tensor_public_data_ptr,
-        )
-        _lazy_scheduler_active_tensor_accessors = originals
-        _lazy_scheduler_installed_tensor_accessors = installed
-        try:
-            for name, accessor in zip(_lazy_scheduler_tensor_accessor_names, installed):
-                setattr(Tensor, name, accessor)
-        except BaseException:
-            _disable_lazy_scheduler_shape_guards()
-            raise
-
-    def _disable_lazy_scheduler_shape_guards():
-        """Restore the original zero-overhead Tensor accessors after capture."""
-        global _lazy_scheduler_active_tensor_accessors
-        global _lazy_scheduler_installed_tensor_accessors
-        originals = _lazy_scheduler_active_tensor_accessors
-        installed = _lazy_scheduler_installed_tensor_accessors
-        if originals is None or installed is None:
-            return
-        try:
-            for name, original, guard in zip(_lazy_scheduler_tensor_accessor_names, originals, installed):
-                if getattr(Tensor, name) is guard:
-                    setattr(Tensor, name, original)
-        finally:
-            _lazy_scheduler_active_tensor_accessors = None
-            _lazy_scheduler_installed_tensor_accessors = None
 
 
 setattr(tensor_operator_registry, 'vm_compare', _vm_compare)

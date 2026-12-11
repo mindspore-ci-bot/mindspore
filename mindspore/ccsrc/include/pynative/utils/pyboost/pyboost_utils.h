@@ -18,24 +18,18 @@
 #define MINDSPORE_MINDSPORE_CCSRC_KERNEL_PYBOOST_PYBOOST_UTILS_H_
 
 #include <memory>
-#ifdef ENABLE_LAZY_SCHEDULER
 #include <functional>
 #include <optional>
-#endif
 #include <string>
 #include <utility>
 #include <vector>
 #include <set>
 #include <tuple>
-#include "utils/convert_utils.h"
-#ifdef ENABLE_LAZY_SCHEDULER
 #include <type_traits>
+#include "utils/convert_utils.h"
 #include "include/utils/tensor_future.h"
-#endif
 #include "include/pynative/utils/runtime/op_executor.h"
-#ifdef ENABLE_LAZY_SCHEDULER
 #include "include/pynative/utils/runtime/task/device_task.h"
-#endif
 #include "view/view_strides_calculator.h"
 #include "include/backend/common/device_address_utils.h"
 #include "include/utils/operator/primitive_utils.h"
@@ -52,13 +46,11 @@ namespace pyboost {
 using AbstractConverter = pynative::AbstractConverter;
 using AddressInfoPair = std::pair<std::vector<kernel::KernelTensor *>, std::vector<kernel::KernelTensorPtr>>;
 using Tensor = tensor::Tensor;
-#ifdef ENABLE_LAZY_SCHEDULER
 class OpRunner;
-#endif
 
 class PYBOOST_API PyBoostUtils {
  public:
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
   struct CompactReplayTaskFactoryState {
     std::function<void()> factory{nullptr};
     std::vector<std::shared_ptr<runtime::PyBoostDeviceTask>> recorded_tasks{};
@@ -76,6 +68,7 @@ class PYBOOST_API PyBoostUtils {
     std::function<void(size_t)> set_stream_id_func{nullptr};
     std::vector<ValuePtr> input_values{};
     std::shared_ptr<CompactReplayTaskFactoryState> compact_replay_factory_state{nullptr};
+    bool side_effect_free_branch{false};
   };
 
   class ReplayDispatchContextGuard {
@@ -129,22 +122,22 @@ class PYBOOST_API PyBoostUtils {
    private:
     bool active_{false};
   };
-#endif
 
+#endif
   static AbstractBasePtr InferByOpDef(const PrimitivePtr &prim, const std::vector<AbstractBasePtr> &input_abs);
-#ifdef ENABLE_LAZY_SCHEDULER
-  static bool IsMintInferCacheEnabled();
-  static bool TryGetInferCache(const PrimitivePtr &prim, const std::vector<AbstractBasePtr> &input_abs,
-                               AbstractBasePtr *output_abs);
-  static void UpdateInferCache(const PrimitivePtr &prim, const std::vector<AbstractBasePtr> &input_abs,
-                               const AbstractBasePtr &output_abs);
-  static void ClearMintInferCache();
-#endif
-
   static void DispatchRun(const std::shared_ptr<runtime::PyBoostDeviceTask> &task);
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
+  // An explicit, thread-local construction scope reuses the existing compact
+  // recorder. DispatchRun itself and the ordinary inference path are unchanged.
+  static void ConstructReplayTasks(const std::function<void()> &construct,
+                                   std::vector<std::shared_ptr<runtime::PyBoostDeviceTask>> *tasks);
   static bool NeedBuildDispatchMeta();
   static bool IsReplayCaptureActive();
+  // A kernel implementation may refine its own conditional effect only
+  // after selecting a branch proven not to mutate observable state.
+  static void MarkCurrentReplayScopeReadOnly(const PrimitivePtr &prim);
+  // Record only a selected identity branch that is independent of input shape.
+  static void MarkCurrentReplayScopeIdentity(const PrimitivePtr &prim, const tensor::TensorPtr &input);
   static bool NeedCompactReplayTask(const runtime::PyBoostDeviceTask::PyBoostDispatchMeta &dispatch_meta);
   static std::shared_ptr<OpRunner> CloneReplayOp(const std::shared_ptr<OpRunner> &op);
   static std::shared_ptr<OpRunner> CloneCustomReplayOp(const std::shared_ptr<OpRunner> &op);
@@ -239,8 +232,8 @@ class PYBOOST_API PyBoostUtils {
     (CollectDispatchInputValues(&input_values, args), ...);
     return BuildDispatchMeta(prim, input_values, outputs, device_context, set_stream_id_func);
   }
-#endif
 
+#endif
   static DeviceAddressPtr MakeContiguousDeviceAddress(const tensor::TensorPtr &input_tensor);
 
   // Create kernel tensors
@@ -249,7 +242,7 @@ class PYBOOST_API PyBoostUtils {
                                                                            const std::string &op_name);
 
  private:
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
   static void PrepareCustomReplayInputDescriptors(const device::DeviceContext *device_context, size_t stream_id,
                                                   const std::vector<ValuePtr> &input_values);
   static runtime::PyBoostDeviceTask::PyBoostDispatchMeta RebindReplayDispatchMeta(
@@ -570,8 +563,8 @@ class PYBOOST_API PyBoostUtils {
                                   device::DeviceType device_type, bool is_dynamic_shape,
                                   mindspore::HashSet<size_t> *input_to_attr_index);
 
-#ifdef ENABLE_LAZY_SCHEDULER
  private:
+#ifdef ENABLE_DYGE
   static void PushReplayDispatchContext(ReplayDispatchContext context);
   static void PopReplayDispatchContext();
   static void SetCurrentCompactReplayTaskFactory(std::function<void()> factory);

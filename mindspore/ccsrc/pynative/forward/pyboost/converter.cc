@@ -286,7 +286,11 @@ int64_t Converter::ToBasicInt(PyObject *python_args, size_t i) {
   PyObject *obj = PyList_GetItem(python_args, i);
   source_type_[i] = OP_DTYPE::DT_BEGIN;
   if (py_parse::ParseUtilsCheckInt(obj)) {
+#ifdef ENABLE_DYGE
+    return *py_parse::ParseUtilsConvertInt(obj);
+#else
     return PyLong_AsLongLong(obj);
+#endif
   }
   const auto &op_arg = op_def_->args_[i];
   return ConvertIntByCastDtype(python_args, op_arg, i);

@@ -1632,9 +1632,6 @@ def dropout_ext(input, p=0.5, training=True, inplace=False):
         >>> print(output.shape)
         (2, 2)
     """
-    if not training or p == 0:
-        return input
-
     seed, offset = default_generator._step(generator_step_)  # pylint: disable=protected-access
     return func_dropout_ext_op(input, p, training, inplace, seed, offset)
 

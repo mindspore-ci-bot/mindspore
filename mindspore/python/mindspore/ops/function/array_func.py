@@ -22,6 +22,7 @@ import numbers
 import numpy as np
 
 import mindspore as ms
+from mindspore import _lazy_scheduler_state
 import mindspore.common.dtype as mstype
 from mindspore.ops import operations as P
 from mindspore.ops import functional as F
@@ -728,6 +729,10 @@ def fill(type, shape, value):  # pylint: disable=redefined-outer-name
          [ 1.20000005e+00,  1.20000005e+00,  1.20000005e+00]])
     """
     value = cast_(value, type)
+    if _lazy_scheduler_state.current_symint_env() is not None and isinstance(shape, (tuple, list)):
+        # Preserve symbolic extents at the PyBoost Frontend boundary. FillV2's
+        # legacy Value conversion would otherwise erase/reject Python SymInt.
+        return fill_tensor_(tuple(shape), value, type)
     return fillv2_(shape, value)
 
 

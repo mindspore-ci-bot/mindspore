@@ -183,7 +183,7 @@ class PyboostFunctionsImplGenerator(BaseGenerator):
                                                                     call_args=call_args_str,
                                                                     same_type=same_type,
                                                                     class_name=op_proto.op_class.name)
-        return pyboost_core_body_tpl.replace(func_name=op_pyboost_func_name,
+        body = pyboost_core_body_tpl.replace(func_name=op_pyboost_func_name,
                                              op_def_name=op_def_name_str,
                                              input_args=op_input_args_str,
                                              parser_body=parser_body_str,
@@ -197,6 +197,39 @@ class PyboostFunctionsImplGenerator(BaseGenerator):
                                              output_num=output_num_str,
                                              has_side_effect=has_side_effect_str,
                                              operator_name=op_proto.op_name)
+        supported = [str(index) for index, arg in enumerate(op_proto.op_args)
+                     if arg.arg_dtype in ('int', 'number', 'tuple[int]', 'list[int]') and not arg.is_type_id]
+        if pyboost_core_body_tpl in (self.PYBOOST_CORE_BODY_TEMPLATE, self.PYBOOST_CORE_BODY_VIEW_TEMPLATE):
+            body = self._add_detached_factory(body, op_args_str)
+        return body.replace(
+            'op_run_info->source_type = source_type;',
+            'op_run_info->source_type = source_type;\n#ifdef ENABLE_DYGE\n'
+            '  if (op_run_info->symint_bindings != nullptr) {\n'
+            '    op_run_info->symint_bindings->ValidateIndices({' + ', '.join(supported) + '});\n  }\n#endif')
+
+    @staticmethod
+    def _add_detached_factory(body, arguments):
+        """Generate a separately instantiated closure; leave the inference closure unchanged."""
+        begin = body.index('  auto run_task = ')
+        marker = '  PyNativeAlgo::PyBoost::MaybeCaptureLazySchedulerReplayNode('
+        end = body.index(marker, begin)
+        closure = body[begin:end]
+        capture_end = body.index(';', end) + 1
+        args = ', '.join(arguments)
+        capture = ', '.join(arguments + ['prim', 'promises', 'op_run_info'])
+        params = ', '.join('const auto &' + name for name in arguments)
+        addition = (
+            '\n  if (DetachedFrontendCaptureEnabled()) {\n'
+            f'    CaptureDetachedFrontendFactory(op_run_info, [{capture}](DetachedFrontendFrame &frame) {{\n'
+            '      return std::apply(\n'
+            '        [prim, promises = frame.Clone(promises), op_run_info = frame.CloneInfo(op_run_info)]'
+            f'({params}) {{\n{closure}'
+            '          return DetachedFrontendNode{op_run_info, run_task, set_exception_task};\n'
+            f'        }}, frame.Clone(std::make_tuple({args})));\n'
+            f'    }}{", " + args if args else ""});\n  }}'
+        )
+        return (body[:end] + '#ifdef ENABLE_DYGE\n' + body[end:capture_end] + addition
+                + '\n#endif' + body[capture_end:])
 
     def _generate_parser_func(self, op_proto: OpProto) -> str:
         """
@@ -271,7 +304,7 @@ class PyboostFunctionsImplGenerator(BaseGenerator):
             is_inplace = 'true'
             convert_to_tensor_template = self.convert_to_tensor_inplace_template
             convert_to_tensor_list_template = self.convert_to_tensor_list_inplace_template
-        for op_arg in op_proto.op_args:
+        for index, op_arg in enumerate(op_proto.op_args):
             if pyboost_utils.is_tensor(op_arg):
                 convert_stub_output_name = op_arg.arg_name + '_optional' if is_optional_param(op_arg) \
                     else op_arg.arg_name + "_tensor"
@@ -287,6 +320,15 @@ class PyboostFunctionsImplGenerator(BaseGenerator):
                                                                             output=convert_stub_output_name,
                                                                             need_contiguous=need_contiguous,
                                                                             is_inplace=is_inplace)
+            elif (op_arg.arg_dtype in ('int', 'number', 'tuple[int]', 'list[int]') and not op_arg.is_type_id
+                  and self._get_pyboost_core_body_tpl(op_proto) is not self.PYBOOST_CORE_BODY_VIEW_SYNC_TEMPLATE):
+                convert_stub_str += (
+                    '#ifdef ENABLE_DYGE\n'
+                    f'auto symint_{op_arg.arg_name} = ResolveReplaySymIntArg('
+                    f'op_run_info->symint_bindings, {index}, {op_arg.arg_name});\n'
+                    '#else\n'
+                    f'const auto &symint_{op_arg.arg_name} = {op_arg.arg_name};\n'
+                    '#endif\n')
         return convert_stub_str
 
     def _get_call_args_str(self, op_proto: OpProto):
@@ -314,6 +356,9 @@ class PyboostFunctionsImplGenerator(BaseGenerator):
                 call_arg = convert_stub_output_name
             else:
                 call_arg = op_arg.arg_name
+                if (op_arg.arg_dtype in ('int', 'number', 'tuple[int]', 'list[int]') and not op_arg.is_type_id
+                        and self._get_pyboost_core_body_tpl(op_proto) is not self.PYBOOST_CORE_BODY_VIEW_SYNC_TEMPLATE):
+                    call_arg = 'symint_' + call_arg
             call_args_str.append(call_arg)
         return call_args_str
 

@@ -2,7 +2,7 @@ file(GLOB_RECURSE PYNATIVE_UTILS_SRC_LIST RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
         "*.cc"
         )
 
-if(NOT ENABLE_LAZY_SCHEDULER)
+if(NOT ENABLE_DYGE)
     list(REMOVE_ITEM PYNATIVE_UTILS_SRC_LIST "lazy_scheduler_cost_registry.cc")
 endif()
 

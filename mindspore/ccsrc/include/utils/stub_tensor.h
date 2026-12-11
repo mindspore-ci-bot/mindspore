@@ -18,9 +18,7 @@
 #define MINDSPORE_CCSRC_UTILS_STUB_TENSOR_PY_H_
 #include <memory>
 #include <atomic>
-#ifdef ENABLE_LAZY_SCHEDULER
 #include <functional>
-#endif
 #include <vector>
 #include <utility>
 #include <exception>
@@ -48,9 +46,7 @@ using abstract::AbstractBasePtr;
 
 class COMMON_EXPORT StubNode : public Value {
  public:
-#ifdef ENABLE_LAZY_SCHEDULER
   using PreWaitFlushCallback = std::function<void()>;
-#endif
 
   StubNode() = default;
   virtual ~StubNode() = default;
@@ -58,29 +54,23 @@ class COMMON_EXPORT StubNode : public Value {
 
   virtual bool SetAbstract(const AbstractBasePtr &abs);
   virtual void SetValue(const ValuePtr &val);
-#ifdef ENABLE_LAZY_SCHEDULER
   // Release a completed asynchronous value while retaining the reusable stub
   // descriptor. A later replay may populate the same stub again.
   void ClearValue();
-#endif
   virtual void SetException(const std::exception_ptr &e_ptr);
 
   ValuePtr WaitValue();
   virtual bool SetValueSimpleInfo(const ValueSimpleInfoPtr &output_value_simple_info);
   void WaitPipeline();
-#ifdef ENABLE_LAZY_SCHEDULER
   static void SetPreWaitFlushCallback(const PreWaitFlushCallback &callback);
   static void SetPreWaitFlushCallbackEnabled(bool enabled) { pre_wait_flush_callback_enabled_ = enabled; }
 
   AbstractBasePtr TryGetAbstract();
-#endif
   AbstractBasePtr ToAbstract() override;
   bool operator==(const Value &other) const override { return other.isa<StubNode>() && &other == this; }
 
  protected:
-#ifdef ENABLE_LAZY_SCHEDULER
   static void InvokePreWaitFlushCallback();
-#endif
 
   AbstractBasePtr abstract_;
   ValueSimpleInfoPtr output_value_simple_info_;
@@ -89,12 +79,10 @@ class COMMON_EXPORT StubNode : public Value {
   std::mutex mutex_;
   std::exception_ptr e_ptr_{};
 
-#ifdef ENABLE_LAZY_SCHEDULER
  private:
   inline static std::mutex pre_wait_callback_mutex_;
   inline static PreWaitFlushCallback pre_wait_flush_callback_{nullptr};
   inline static thread_local bool pre_wait_flush_callback_enabled_{false};
-#endif
 };
 
 class COMMON_EXPORT TensorNode : public StubNode {

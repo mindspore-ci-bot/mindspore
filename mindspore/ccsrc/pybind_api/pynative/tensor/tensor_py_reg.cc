@@ -49,6 +49,9 @@
 #include "mindspore/ops/include/view/view_strides_calculator.h"
 #include "include/pynative/utils/pyboost/pyboost_utils.h"
 #include "include/pynative/utils/runtime/op_runner.h"
+#ifdef ENABLE_DYGE
+#include "pynative/lazy_scheduler_replay.h"
+#endif
 
 namespace mindspore {
 namespace tensor {
@@ -1401,6 +1404,15 @@ extern PyObject *TensorPython_GetItem(PyObject *self, PyObject *args) {
   if (!PyArg_ParseTuple(args, "O", &py_index)) {
     return nullptr;
   }
+#ifdef ENABLE_DYGE
+  const auto replay = pynative::PyNativeExecutor::GetCurrentLazySchedulerReplayHandle();
+  if (replay != nullptr && replay->IsSymIntEnabled()) {
+    auto result =
+      py::module_::import("mindspore.common._symint")
+        .attr("tensor_getitem")(py::reinterpret_borrow<py::object>(self), py::reinterpret_borrow<py::object>(py_index));
+    return result.release().ptr();
+  }
+#endif
   if (MsContext::GetInstance()->get_param<std::string>(MS_CTX_DEVICE_TARGET) == kAscendDevice && !trace::IsTracing() &&
       !Tensor::CheckStub()) {
     PyType<TensorPy> *py_tensor = (PyType<TensorPy> *)self;
@@ -1426,6 +1438,16 @@ extern PyObject *TensorPython_SetItem(PyObject *self, PyObject *args) {
   if (!PyArg_ParseTuple(args, "|OO", &py_index, &py_value)) {
     return nullptr;
   }
+#ifdef ENABLE_DYGE
+  const auto replay = pynative::PyNativeExecutor::GetCurrentLazySchedulerReplayHandle();
+  if (replay != nullptr && replay->IsSymIntEnabled()) {
+    auto result =
+      py::module_::import("mindspore.common._symint")
+        .attr("tensor_setitem")(py::reinterpret_borrow<py::object>(self), py::reinterpret_borrow<py::object>(py_index),
+                                py::reinterpret_borrow<py::object>(py_value));
+    return result.release().ptr();
+  }
+#endif
   if (MsContext::GetInstance()->get_param<std::string>(MS_CTX_DEVICE_TARGET) == kAscendDevice && !trace::IsTracing() &&
       !Tensor::CheckStub()) {
     PyType<TensorPy> *py_tensor = (PyType<TensorPy> *)self;

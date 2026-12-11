@@ -17,6 +17,7 @@
 #include "kernel/ascend/aclnn/pyboost_impl/customize/log_softmax_grad.h"
 #include "plugin/ascend/res_manager/stream_manager/ascend_stream_manager.h"
 #include "include/pynative/utils/pyboost/pyboost_utils.h"
+#include "include/pynative/utils/pyboost/replay_device_task.h"
 #include "kernel/ascend/aclnn/pyboost_impl/aclnn_utils.h"
 
 namespace mindspore {
@@ -32,17 +33,20 @@ tensor::TensorPtr LogSoftmaxGradAscendCustomize(const std::shared_ptr<OpRunner> 
   PyBoostUtils::PrepareOpInputs(op->device_context(), op->stream_id(), grad_tensor, logits_tensor);
   PyBoostUtils::PrepareOpOutputs(op->device_context(), op->stream_id(), op->outputs());
 
-  PyBoostUtils::DispatchRun(std::make_shared<runtime::PyBoostDeviceTask>([op, grad_tensor, logits_tensor, axis_imm]() {
-    auto device_context = op->device_context();
+  DispatchOpTask(
+    op,
+    [](const auto &op, const auto &grad_tensor, const auto &logits_tensor, const auto &axis_imm) {
+      auto device_context = op->device_context();
 
-    PyBoostUtils::MallocOpInputs(device_context, grad_tensor, logits_tensor);
-    PyBoostUtils::MallocOpOutputs(device_context, op->outputs());
+      PyBoostUtils::MallocOpInputs(device_context, grad_tensor, logits_tensor);
+      PyBoostUtils::MallocOpOutputs(device_context, op->outputs());
 
-    MS_LOG(DEBUG) << op->primitive()->name() << " Call start";
-    LAUNCH_ACLNN(aclnnLogSoftmaxBackward, device_context, op->stream_id(), grad_tensor, logits_tensor, axis_imm,
-                 op->output(0));
-    MS_LOG(DEBUG) << op->primitive()->name() << " Launch end";
-  }));
+      MS_LOG(DEBUG) << op->primitive()->name() << " Call start";
+      LAUNCH_ACLNN(aclnnLogSoftmaxBackward, device_context, op->stream_id(), grad_tensor, logits_tensor, axis_imm,
+                   op->output(0));
+      MS_LOG(DEBUG) << op->primitive()->name() << " Launch end";
+    },
+    grad_tensor, logits_tensor, axis_imm);
   return op->output(0);
 }
 }  // namespace pyboost

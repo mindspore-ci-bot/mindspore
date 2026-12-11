@@ -39,6 +39,29 @@
 
 namespace mindspore {
 namespace py_parse {
+#ifdef ENABLE_DYGE
+namespace {
+PyTypeObject *g_symint_type = nullptr;
+SymIntConverter g_symint_converter = nullptr;
+}  // namespace
+
+void RegisterSymIntParser(PyTypeObject *type, SymIntConverter converter) {
+  if (type == nullptr || !PyType_Check(reinterpret_cast<PyObject *>(type)) || converter == nullptr) {
+    throw py::type_error("Expected a SymInt Python type and conversion callback");
+  }
+  if (g_symint_type != nullptr && (g_symint_type != type || g_symint_converter != converter)) {
+    throw py::value_error("The SymInt parser is already registered");
+  }
+  if (g_symint_type == nullptr) {
+    Py_INCREF(reinterpret_cast<PyObject *>(type));  // Process-lifetime Python type registry.
+    g_symint_type = type;
+    g_symint_converter = converter;
+  }
+}
+
+bool IsSymInt(PyObject *obj) { return obj != nullptr && Py_TYPE(obj) == g_symint_type; }
+
+#endif
 static std::string ReportPyBindType(const py::object &obj) {
   py::gil_scoped_acquire gil;
   return obj.get_type().attr("__name__").cast<std::string>();
@@ -869,13 +892,18 @@ OpDefConvertFunc GetConverterByType(int32_t dtype) {
 }
 
 bool ParseUtilsCheckInt(PyObject *obj, bool allow_scalar_tensor) {
-  if (IsPythonInt(obj) || IsNumpyInt(obj)) {
+  if (IsPythonInt(obj) || IsSymInt(obj) || IsNumpyInt(obj)) {
     return true;
   }
   return allow_scalar_tensor ? IsScalarTensor<int64_t, false>(obj) : false;
 }
 
 std::optional<int64_t> ParseUtilsConvertInt(PyObject *obj) {
+#ifdef ENABLE_DYGE
+  if (IsSymInt(obj)) {
+    return g_symint_converter(obj);
+  }
+#endif
   if (IsPythonInt(obj) || IsNumpyInt(obj)) {
     return static_cast<int64_t>(PyLong_AsLongLong(obj));
   }
@@ -911,7 +939,7 @@ std::optional<bool> ParseUtilsConvertBool(PyObject *obj) {
 }
 
 bool ParseUtilsCheckScalar(PyObject *obj, bool allow_scalar_tensor) {
-  if (PyFloat_Check(obj) || PyLong_Check(obj) || IsNumpyScalar(obj)) {
+  if (PyFloat_Check(obj) || PyLong_Check(obj) || IsSymInt(obj) || IsNumpyScalar(obj)) {
     return true;
   }
   return allow_scalar_tensor ? (IsScalarTensor<int64_t, false>(obj) || IsScalarTensor<double, false>(obj) ||
@@ -920,7 +948,8 @@ bool ParseUtilsCheckScalar(PyObject *obj, bool allow_scalar_tensor) {
 }
 
 bool IsGeneralizedInt(PyObject *obj) {
-  return IsPythonInt(obj) || IsNumpyInt(obj) || IsNumpyScalarIntArray(obj) || IsScalarTensor<int64_t, true>(obj);
+  return IsPythonInt(obj) || IsSymInt(obj) || IsNumpyInt(obj) || IsNumpyScalarIntArray(obj) ||
+         IsScalarTensor<int64_t, true>(obj);
 }
 
 // convert int, numpy int, numpy scalar int array or scalar int tensor to int

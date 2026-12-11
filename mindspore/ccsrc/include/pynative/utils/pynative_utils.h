@@ -24,10 +24,11 @@
 #include <algorithm>
 #include <tuple>
 #include <Python.h>
-#ifdef ENABLE_LAZY_SCHEDULER
 #include <type_traits>
-#endif
 #include "pynative/utils/base.h"
+#ifdef ENABLE_DYGE
+#include "pynative/lazy_scheduler_symint.h"
+#endif
 #include "include/pynative/utils/pynative_execute.h"
 #include "include/pynative/utils/pyboost/op_runner.h"
 #include "include/pynative/utils/pyboost/op_register.h"
@@ -137,24 +138,45 @@ struct DataConvert {
 };
 
 struct PyBoost {
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
+  class MintApiScopeGuard {
+   public:
+    explicit MintApiScopeGuard(const PyboostOpRunInfoPtr &op_run_info)
+        : old_state_(PyNativeExecutor::IsCurrentPyBoostMintApi()) {
+      const bool is_mint_api = (op_run_info != nullptr && op_run_info->is_mint_api);
+      if (is_mint_api && !old_state_) {
+        PyNativeExecutor::SetCurrentPyBoostMintApi(true);
+        changed_state_ = true;
+      }
+    }
+    ~MintApiScopeGuard() {
+      if (changed_state_) {
+        PyNativeExecutor::SetCurrentPyBoostMintApi(old_state_);
+      }
+    }
+
+   private:
+    bool old_state_{false};
+    bool changed_state_{false};
+  };
+
   class ExplicitReplayOpScopeGuard {
    public:
     explicit ExplicitReplayOpScopeGuard(const PyboostOpRunInfoPtr &op_run_info) {
       const auto *lazy_metadata = op_run_info == nullptr ? nullptr : op_run_info->lazy_scheduler_metadata.get();
       if (lazy_metadata == nullptr || !lazy_metadata->lazy_replay_supported ||
-          !PyNativeExecutor::IsCurrentThreadLazySchedulerReplayCapturing()) {
+          !PyNativeExecutor::IsLazySchedulerReplayCaptureActive()) {
         return;
       }
       const auto &pynative_executor = Common::GetPyNativeExecutor();
       if (pynative_executor == nullptr) {
         return;
       }
-      pynative_executor->EnterLazySchedulerReplayOp(op_run_info);
       active_ = true;
+      pynative_executor->EnterLazySchedulerReplayOp(op_run_info);
     }
 
-    ~ExplicitReplayOpScopeGuard() noexcept {
+    ~ExplicitReplayOpScopeGuard() {
       if (!active_) {
         return;
       }
@@ -167,11 +189,11 @@ struct PyBoost {
    private:
     bool active_{false};
   };
-#endif
 
+#endif
   static PyboostOpRunInfoPtr Init_Pyboost(const PrimitivePtr &prim);
   static FrontendOpRunInfoPtr Init(const PrimitivePtr &prim);
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
   template <typename... OutputArgs, typename... InputArgs>
   static void PrepareLazySchedulerNode(const PyboostOpRunInfoPtr &op_run_info,
                                        const std::tuple<OutputArgs...> &output_stubs, const InputArgs &...inputs) {
@@ -182,17 +204,10 @@ struct PyBoost {
     if (pynative_executor == nullptr || !pynative_executor->NeedPrepareLazySchedulerNode()) {
       return;
     }
-    if (op_run_info->lazy_is_communication_op && PyNativeExecutor::IsCurrentThreadLazySchedulerReplayCapturing()) {
-      pynative_executor->MarkLazySchedulerReplayUnsupported("communication operators are not replayable");
-    }
-    if (!op_run_info->is_mint_api && !PyNativeExecutor::IsCurrentThreadLazySchedulerReplayCapturing()) {
-      return;
-    }
     ResetLazySchedulerMetadata(op_run_info);
     auto &lazy_metadata = *op_run_info->lazy_scheduler_metadata;
     abstract::AbstractBasePtrList input_abs;
     (CollectLazySchedulerInput(op_run_info, inputs), ...);
-    (AppendLazySchedulerInputAbstract(&input_abs, inputs), ...);
     std::vector<stub::StubNodePtr> output_stub_nodes;
     std::apply(
       [&op_run_info, &output_stub_nodes](const auto &...stub_node) {
@@ -201,13 +216,16 @@ struct PyBoost {
       output_stubs);
     lazy_metadata.lazy_output_stubs = output_stub_nodes;
     lazy_metadata.lazy_output_stub_count = output_stub_nodes.size();
-    PrepareLazyOutputStubAbstracts(op_run_info, output_stub_nodes, input_abs);
-    pynative_executor->PrepareLazySchedulerNode(op_run_info);
+    if (NeedLazySchedulerShapeMetadata()) {
+      (AppendLazySchedulerInputAbstract(&input_abs, inputs), ...);
+      PrepareLazyOutputStubAbstracts(op_run_info, output_stub_nodes, input_abs);
+      pynative_executor->PrepareLazySchedulerNode(op_run_info);
+    }
   }
   template <typename RunFunc, typename SetExceptionFunc>
   static void MaybeCaptureLazySchedulerReplayNode(const PyboostOpRunInfoPtr &op_run_info, const RunFunc &run_func,
                                                   const SetExceptionFunc &set_exception_func) {
-    if (op_run_info == nullptr || !PyNativeExecutor::IsCurrentThreadLazySchedulerReplayCapturing()) {
+    if (op_run_info == nullptr || !PyNativeExecutor::IsLazySchedulerReplayCaptureActive()) {
       return;
     }
     const auto &pynative_executor = Common::GetPyNativeExecutor();
@@ -215,6 +233,13 @@ struct PyBoost {
       return;
     }
     pynative_executor->MaybeCaptureLazySchedulerReplayNode(op_run_info, run_func, set_exception_func);
+  }
+  static void MarkLazySchedulerBackendReplayUnsupported(const std::string &reason) {
+    const auto &pynative_executor = Common::GetPyNativeExecutor();
+    if (pynative_executor == nullptr) {
+      return;
+    }
+    pynative_executor->MarkLazySchedulerBackendReplayUnsupported(reason);
   }
 #endif
   static void DoGrad(const kernel::pyboost::OpPtr &op, const OpGradInfoPtr &grad_info, const AsyncStatus &async_status);
@@ -279,7 +304,8 @@ struct PyBoost {
   }
 
  private:
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
+  static bool NeedLazySchedulerShapeMetadata();
   static void ResetLazySchedulerMetadata(const PyboostOpRunInfoPtr &op_run_info);
   static void CollectLazySchedulerInputByAbstract(const PyboostOpRunInfoPtr &op_run_info,
                                                   const AbstractBasePtr &input_abs);

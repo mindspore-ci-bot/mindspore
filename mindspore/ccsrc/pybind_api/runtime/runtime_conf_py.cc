@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include <memory>
 #include "include/runtime/utils/runtime_conf/runtime_conf.h"
 #include "pybind_api/runtime/runtime_api.h"
 
@@ -34,7 +35,11 @@ void RegRuntimeConf(py::module *m) {
     .def("set_memory", &RuntimeConf::set_memory, "Set memory")
     .def("is_memory_configured", &RuntimeConf::IsMemoryConfigured, "Is memory configured")
     .def("is_launch_blocking", &RuntimeConf::IsSetLaunchBlocking, "Check whether launch blocking configured.")
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
+    .def("set_pynative_lazy_scheduler_enabled", &RuntimeConf::set_pynative_lazy_scheduler_enabled,
+         "Enable/disable lazy scheduler for mint-tagged PyBoost path")
+    .def("get_pynative_lazy_scheduler_enabled", &RuntimeConf::pynative_lazy_scheduler_enabled,
+         "Get lazy scheduler flag for mint-tagged PyBoost path")
     .def("set_pynative_lazy_scheduler_window_size", &RuntimeConf::set_pynative_lazy_scheduler_window_size,
          "Set window size for lazy scheduler op reordering")
     .def("get_pynative_lazy_scheduler_window_size", &RuntimeConf::pynative_lazy_scheduler_window_size,

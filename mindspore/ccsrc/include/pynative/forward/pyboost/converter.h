@@ -23,6 +23,9 @@
 #include <unordered_map>
 #include <Python.h>
 #include "pynative/utils/base.h"
+#ifdef ENABLE_DYGE
+#include "pynative/lazy_scheduler_symint.h"
+#endif
 #include "include/pynative/utils/pynative_execute.h"
 #include "include/utils/tensor_py.h"
 #include "ops/op_def.h"

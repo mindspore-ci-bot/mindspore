@@ -80,6 +80,7 @@ class PyboostOverloadFunctionsGenerator(BaseGenerator):
             '    return pynative::HandleFallback(args, kwargs, py::cast(op_call));\n'
             '  }\n'
             '  ${arg_handler_processor}\n'
+            '#ifdef ENABLE_DYGE\n  pynative::ReplaySymIntArgScope symint_scope(parse_args.arg_list_);\n#endif\n'
             '  MS_LOG(INFO) << "Call Tensor${class_name}";\n'
             '  auto res = ${pyboost_base_func_name}_OP(${prim_name}, parse_args.src_types_, ${convert_args});\n'
             '  trace::CapturePy(parse_args.arg_list_, mindspore::prim::kPrim${class_name}, &res);\n'

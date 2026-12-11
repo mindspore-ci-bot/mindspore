@@ -24,7 +24,17 @@ namespace kernel {
 namespace pyboost {
 OpStatus::OpStatus() { device_target = DeviceManagerConf::GetInstance()->device_type(); }
 
+#ifdef ENABLE_DYGE
+thread_local OpRunStatus *OpRunStatus::isolated_ = nullptr;
+
+IsolatedOpRunStatus::IsolatedOpRunStatus() : previous_(OpRunStatus::isolated_) { OpRunStatus::isolated_ = &status_; }
+IsolatedOpRunStatus::~IsolatedOpRunStatus() { OpRunStatus::isolated_ = previous_; }
+
+#endif
 OpRunStatus &OpRunStatus::Get() {
+#ifdef ENABLE_DYGE
+  if (isolated_ != nullptr) return *isolated_;
+#endif
   static OpRunStatus instance;
   return instance;
 }

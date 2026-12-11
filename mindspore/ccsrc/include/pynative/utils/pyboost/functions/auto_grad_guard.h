@@ -30,6 +30,7 @@ namespace mindspore {
 namespace kernel {
 namespace pyboost {
 class OpRunner;
+class IsolatedOpRunStatus;
 
 using OpPtr = std::shared_ptr<OpRunner>;
 
@@ -72,6 +73,10 @@ class PYBOOST_API OpRunStatus {
   void ResetIsSaveView(bool is_safe) { is_safe_view_ = is_safe; }
 
  private:
+#ifdef ENABLE_DYGE
+  friend class IsolatedOpRunStatus;
+  static thread_local OpRunStatus *isolated_;
+#endif
   OpRunStatus();
 
   ~OpRunStatus() = default;
@@ -85,6 +90,22 @@ class PYBOOST_API OpRunStatus {
   device::DeviceType cur_device_;
 };
 
+#ifdef ENABLE_DYGE
+// A detached constructor must not overwrite the foreground's status/last_op.
+// Ordinary inference retains the established shared status instance.
+class PYBOOST_API IsolatedOpRunStatus {
+ public:
+  IsolatedOpRunStatus();
+  ~IsolatedOpRunStatus();
+  IsolatedOpRunStatus(const IsolatedOpRunStatus &) = delete;
+  IsolatedOpRunStatus &operator=(const IsolatedOpRunStatus &) = delete;
+
+ private:
+  OpRunStatus status_;
+  OpRunStatus *previous_;
+};
+
+#endif
 class PYBOOST_API RequireGradGuard {
  public:
   explicit RequireGradGuard(bool require_grad) {

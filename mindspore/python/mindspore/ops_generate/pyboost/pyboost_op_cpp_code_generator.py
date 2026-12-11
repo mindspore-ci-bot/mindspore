@@ -570,6 +570,8 @@ class AclnnOpCppCodeGenerator:
             inplace_indices = get_inplace_indices(op_proto)
             inplace_indices_str = ', '.join(str(i) for i in inplace_indices)
             call_impl = self.PYBOOST_CALL_TEMPLATE.replace(aclnn_name=aclnn_name,
+                                                           launch_parameters=[f"const auto &{name}" for name in
+                                                                              call_args_after_convert],
                                                            call_args=call_args,
                                                            call_tensors=call_args_tensor,
                                                            value_tuple_convert=value_tuple_convert,

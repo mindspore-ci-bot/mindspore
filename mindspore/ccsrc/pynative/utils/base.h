@@ -17,16 +17,12 @@
 #ifndef MINDSPORE_CCSRC_PIPELINE_PYNATIVE_BASE_H_
 #define MINDSPORE_CCSRC_PIPELINE_PYNATIVE_BASE_H_
 
-#ifdef ENABLE_LAZY_SCHEDULER
 #include <cstddef>
-#endif
 #include <utility>
 #include <vector>
 #include <string>
 #include <memory>
-#ifdef ENABLE_LAZY_SCHEDULER
 #include <unordered_set>
-#endif
 
 #include "abstract/abstract_value.h"
 #include "include/utils/stub_tensor.h"
@@ -36,21 +32,22 @@
 #include "ops/op_def.h"
 #include "include/pynative/utils/pyboost/functions/base.h"
 #include "include/utils/utils.h"
-#ifdef ENABLE_LAZY_SCHEDULER
 #include "mindapi/base/shape_vector.h"
-#endif
 
 namespace mindspore {
 namespace pynative {
 namespace py = pybind11;
-#ifdef ENABLE_LAZY_SCHEDULER
 class LazySchedulerReplayHandle;
-#endif
+class ReplaySymIntBindings;
 
 constexpr size_t kDefaultContainerSize = 5000;
 enum class SensType { kNormal = 0, kTuple = 1, kDict = 2 };
 
 struct BaseOpRunInfo {
+#ifdef ENABLE_DYGE
+  // Associates a legacy backend dispatch with its captured Frontend call.
+  size_t lazy_replay_capture_id{SIZE_MAX};
+#endif
   uint64_t py_prim_id_{0};
   bool has_dynamic_output = false;
   bool is_mixed_precision_cast = false;
@@ -170,7 +167,7 @@ struct FrontendOpRunInfo {
 };
 using FrontendOpRunInfoPtr = std::shared_ptr<FrontendOpRunInfo>;
 
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
 struct PyboostLazySchedulerMetadata {
   bool lazy_is_candidate{false};
   bool lazy_replay_enabled{false};
@@ -194,9 +191,12 @@ struct PyboostLazySchedulerMetadata {
   size_t lazy_replay_capture_id{SIZE_MAX};
   std::weak_ptr<LazySchedulerReplayHandle> lazy_replay_handle{};
 };
-#endif
 
+#endif
 struct PyboostOpRunInfo {
+#ifdef ENABLE_DYGE
+  std::shared_ptr<ReplaySymIntBindings> symint_bindings{nullptr};
+#endif
   std::vector<ops::OP_DTYPE> source_type{};
   PrimitivePtr op_prim{nullptr};
   TypePtr mix_precision_type{nullptr};
@@ -207,9 +207,8 @@ struct PyboostOpRunInfo {
   size_t stream_id{kDefaultStreamIndex};
   int mix_type{0};
   bool requires_grad = false;
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
   bool is_mint_api{false};
-  bool lazy_is_communication_op{false};
   std::unique_ptr<PyboostLazySchedulerMetadata> lazy_scheduler_metadata{nullptr};
 
   PyboostLazySchedulerMetadata *EnsureLazySchedulerMetadata() {

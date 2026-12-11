@@ -15,12 +15,16 @@
  */
 #include "include/runtime/utils/runtime_conf/runtime_conf.h"
 #include <algorithm>
+#include <memory>
 #include "utils/ms_context.h"
 
 namespace mindspore {
 namespace runtime {
 constexpr uint32_t kDefaultDispatchThreadsNum = 5;
 constexpr uint32_t kDefaultOpThreadsNum = 25;
+#ifdef ENABLE_DYGE
+constexpr uint32_t kDefaultPyNativeLazySchedulerWindowSize = 64;
+#endif
 constexpr float kDefaultMemInitSize = 2.0;
 constexpr float kDefaultMemBlockIncreaseSize = 1.0;
 constexpr float kDefaultMemMaxSize = 1024.0;
@@ -28,16 +32,24 @@ constexpr float kDefaultMemMaxSize = 1024.0;
 std::shared_ptr<RuntimeConf> RuntimeConf::inst_context_ = nullptr;
 RuntimeConf::RuntimeConf()
     : launch_blocking_(false),
+#ifdef ENABLE_DYGE
+      pynative_lazy_scheduler_enabled_(false),
+      pynative_lazy_scheduler_verbose_(false),
+#endif
       dispatch_threads_num_(kDefaultDispatchThreadsNum),
       op_threads_num_(kDefaultOpThreadsNum),
       group_launch_thread_num_(0),
       kernel_group_num_(0),
+#ifdef ENABLE_DYGE
+      pynative_lazy_scheduler_window_size_(kDefaultPyNativeLazySchedulerWindowSize),
+#endif
       mem_init_size_(kDefaultMemInitSize),
       mem_block_increase_size_(kDefaultMemBlockIncreaseSize),
       mem_max_size_(kDefaultMemMaxSize),
       mem_optimize_level_(0),
       mem_huge_page_reserve_size_(0.0),
-      enable_capture_graph_(false) {}
+      enable_capture_graph_(false) {
+}
 
 RuntimeConf::~RuntimeConf() = default;
 

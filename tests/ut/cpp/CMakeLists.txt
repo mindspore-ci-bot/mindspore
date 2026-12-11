@@ -76,10 +76,8 @@ file(GLOB_RECURSE UT_MINDDATA_COMMON_SRCS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} .
 file(GLOB_RECURSE UT_FRONTEND_SRCS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} ./operator/*.cc ./optimizer/*.cc
         ./parallel/*.cc ./pipeline/*.cc ./func_graph_builder/*.cc  ./side_effect/*.cc ./utils/*.cc)
 file(GLOB_RECURSE UT_PYNATIVE_SRCS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} ./pynative/*.cc)
-if(NOT ENABLE_LAZY_SCHEDULER)
-    list(REMOVE_ITEM UT_PYNATIVE_SRCS
-        "pynative/lazy_scheduler_symbolic_shape_test.cc"
-        "pynative/mint_lazy_scheduler_reorder_strategy_test.cc")
+if(NOT ENABLE_DYGE)
+    list(FILTER UT_PYNATIVE_SRCS EXCLUDE REGEX "(^|/)lazy_scheduler[^/]*_test\\.cc$")
 endif()
 file(GLOB_RECURSE UT_OLD_BACKEND_SRCS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} ./device/*.cc ./kernel/*.cc ./kernel/*/*.cc
         ./pre_activate/common/*.cc  ./session/*.cc ./runtime/device/move_to_test.cc

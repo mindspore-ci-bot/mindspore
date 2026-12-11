@@ -17,9 +17,7 @@
 #ifndef MINDSPORE_CCSRC_INCLUDE_RUNTIME_UTILS_RUNTIME_CONF_RUNTIME_CONF_H_
 #define MINDSPORE_CCSRC_INCLUDE_RUNTIME_UTILS_RUNTIME_CONF_RUNTIME_CONF_H_
 
-#ifdef ENABLE_LAZY_SCHEDULER
 #include <atomic>
-#endif
 #include <memory>
 #include <string>
 #include <map>
@@ -39,6 +37,11 @@ const char kOpThreadsNumConf[] = "OpThreadsNumConf";
 const char kLaunchBlocking[] = "launch_blocking";
 const char kThreadBindCore[] = "thread_bind_core";
 const char kKernelLaunchGroupConf[] = "KernelLaunchGroupConf";
+#ifdef ENABLE_DYGE
+const char kPyNativeLazySchedulerConf[] = "PyNativeLazySchedulerConf";
+const char kPyNativeLazySchedulerWindowSizeConf[] = "PyNativeLazySchedulerWindowSizeConf";
+const char kPyNativeLazySchedulerVerboseConf[] = "PyNativeLazySchedulerVerboseConf";
+#endif
 const char kSimulationLevelKey[] = "MS_SIMULATION_LEVEL";
 constexpr auto kMsDevLaunchBlocking = "MS_DEV_LAUNCH_BLOCKING";
 
@@ -69,8 +72,17 @@ class RUNTIME_UTILS_EXPORT RuntimeConf {
   }
   bool IsSetLaunchBlocking() { return conf_status_.count(kLaunchBlocking); }
 
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
+  void set_pynative_lazy_scheduler_enabled(bool enabled) {
+    conf_status_[kPyNativeLazySchedulerConf] = true;
+    pynative_lazy_scheduler_enabled_.store(enabled, std::memory_order_relaxed);
+  }
+  bool pynative_lazy_scheduler_enabled() const {
+    return pynative_lazy_scheduler_enabled_.load(std::memory_order_relaxed);
+  }
+
   void set_pynative_lazy_scheduler_window_size(uint32_t window_size) {
+    conf_status_[kPyNativeLazySchedulerWindowSizeConf] = true;
     pynative_lazy_scheduler_window_size_.store(window_size == 0 ? 1 : window_size, std::memory_order_relaxed);
   }
   uint32_t pynative_lazy_scheduler_window_size() const {
@@ -78,13 +90,14 @@ class RUNTIME_UTILS_EXPORT RuntimeConf {
   }
 
   void set_pynative_lazy_scheduler_verbose(bool verbose) {
+    conf_status_[kPyNativeLazySchedulerVerboseConf] = true;
     pynative_lazy_scheduler_verbose_.store(verbose, std::memory_order_relaxed);
   }
   bool pynative_lazy_scheduler_verbose() const {
     return pynative_lazy_scheduler_verbose_.load(std::memory_order_relaxed);
   }
-#endif
 
+#endif
   void set_dispatch_threads_num(uint32_t threads_num) {
     dispatch_threads_num_ = threads_num;
     conf_status_[kDispatchThreadsNumConf] = true;
@@ -167,15 +180,16 @@ class RUNTIME_UTILS_EXPORT RuntimeConf {
 
   bool launch_blocking_;
   bool is_sim_level_three_ = (common::GetEnv(kSimulationLevelKey) == "3");
-#ifdef ENABLE_LAZY_SCHEDULER
-  std::atomic<bool> pynative_lazy_scheduler_verbose_{false};
+#ifdef ENABLE_DYGE
+  std::atomic<bool> pynative_lazy_scheduler_enabled_;
+  std::atomic<bool> pynative_lazy_scheduler_verbose_;
 #endif
   uint32_t dispatch_threads_num_;
   uint32_t op_threads_num_;
   uint32_t group_launch_thread_num_;
   uint32_t kernel_group_num_;
-#ifdef ENABLE_LAZY_SCHEDULER
-  std::atomic<uint32_t> pynative_lazy_scheduler_window_size_{64};
+#ifdef ENABLE_DYGE
+  std::atomic<uint32_t> pynative_lazy_scheduler_window_size_;
 #endif
 
   float mem_init_size_;

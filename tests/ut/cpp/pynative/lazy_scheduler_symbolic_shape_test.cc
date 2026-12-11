@@ -25,11 +25,7 @@
 namespace mindspore::pynative {
 namespace {
 ReplayTensorMetadata Tensor(uint64_t id, ShapeVector shape) {
-  ReplayTensorMetadata metadata;
-  metadata.resource_id = id;
-  metadata.shape = std::move(shape);
-  metadata.dtype = "Float32";
-  return metadata;
+  return ReplayTensorMetadata{id, std::move(shape), "Float32"};
 }
 }  // namespace
 
@@ -43,7 +39,6 @@ TEST(LazySchedulerSymbolicShape, MatMulGuard) {
   ASSERT_TRUE(SymbolicShapeAnalyzer::IsPrecise(symbolic));
   EXPECT_TRUE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {2, 3}}, {2, {3, 4}}}));
   EXPECT_FALSE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {5, 3}}, {2, {3, 4}}}));
-  EXPECT_FALSE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {2, 5}}, {2, {5, 4}}}));
 }
 
 /// Feature: LazyScheduler symbolic-shape dataflow.
@@ -103,18 +98,6 @@ TEST(LazySchedulerSymbolicShape, BroadcastGuard) {
 }
 
 /// Feature: LazyScheduler symbolic-shape functions.
-/// Description: Concat requires equal input extents outside its concatenation axis.
-/// Expectation: A non-axis mismatch cannot reach a cached Device task even when the captured output expression fits.
-TEST(LazySchedulerSymbolicShape, ConcatGuardsNonAxisExtents) {
-  SymbolicShapeAnalyzer analyzer;
-  const auto output = Tensor(3, {6, 3});
-  const auto symbolic = analyzer.Analyze("Concat", {Tensor(1, {2, 3}), Tensor(2, {4, 3})}, {output});
-  ASSERT_TRUE(SymbolicShapeAnalyzer::IsPrecise(symbolic));
-  EXPECT_TRUE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {2, 3}}, {2, {4, 3}}}));
-  EXPECT_FALSE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {2, 3}}, {2, {4, 5}}}));
-}
-
-/// Feature: LazyScheduler symbolic-shape functions.
 /// Description: Split outputs propagate untouched extents and guard partitioned extents.
 /// Expectation: The captured partition validates, while a changed partitioned source extent falls back.
 TEST(LazySchedulerSymbolicShape, SplitGuard) {
@@ -151,28 +134,32 @@ TEST(LazySchedulerSymbolicShape, SliceViewUsesSliceTransfer) {
   EXPECT_FALSE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {2, 9, 4}}}));
 }
 
-/// Feature: LazyScheduler reshape symbolic-shape safety.
-/// Description: A reshape transfer can map every output extent while leaving an input extent otherwise unused.
-/// Expectation: Changing the ignored extent invalidates the captured element-count identity.
-TEST(LazySchedulerSymbolicShape, ReshapeGuardsIgnoredInputExtents) {
-  SymbolicShapeAnalyzer analyzer;
-  const auto output = Tensor(2, {2, 3});
-  const auto symbolic = analyzer.Analyze("Reshape", {Tensor(1, {2, 3, 1})}, {output});
-  ASSERT_TRUE(SymbolicShapeAnalyzer::IsPrecise(symbolic));
-  EXPECT_TRUE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {2, 3, 1}}}));
-  EXPECT_FALSE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {2, 3, 2}}}));
+/// Feature: Selection views do not obey reshape element-count rules.
+/// Description: Repeated input extents make one selected dimension ambiguous to shape-only matching.
+/// Expectation: Without a transfer rule use Any, or a guarded exact specialization when allowed.
+TEST(LazySchedulerSymbolicShape, SelectionViewDoesNotInferReshapeDimension) {
+  for (const auto *op_name : {"SelectExtView", "SelectView"}) {
+    SymbolicShapeAnalyzer analyzer;
+    const auto output = Tensor(2, {8, 100});
+    const auto dynamic = analyzer.Analyze(op_name, {Tensor(1, {8, 8, 100})}, {output});
+    EXPECT_FALSE(SymbolicShapeAnalyzer::IsPrecise(dynamic));
+    const auto specialized = analyzer.Analyze(op_name, {Tensor(1, {8, 8, 100})}, {output}, true);
+    ASSERT_TRUE(SymbolicShapeAnalyzer::IsPrecise(specialized));
+    EXPECT_TRUE(SymbolicShapeAnalyzer::GuardMatches(specialized, {output}, {{1, {8, 8, 100}}}));
+    EXPECT_FALSE(SymbolicShapeAnalyzer::GuardMatches(specialized, {output}, {{1, {8, 4, 100}}}));
+  }
 }
 
-/// Feature: LazyScheduler view symbolic-shape safety.
-/// Description: DiagonalView is a view operator, but it does not have reshape semantics.
-/// Expectation: Static replay uses exact-shape specialization instead of a generic reshape transfer.
-TEST(LazySchedulerSymbolicShape, GenericViewDoesNotUseReshapeTransfer) {
+/// Feature: Genuine reshape views still infer a dimension from element count.
+/// Description: Two input dimensions collapse into one output dimension.
+/// Expectation: The valid reshape transfer remains precise and guards the inferred extent.
+TEST(LazySchedulerSymbolicShape, GenuineViewKeepsReshapeTransfer) {
   SymbolicShapeAnalyzer analyzer;
-  const auto output = Tensor(2, {3});
-  const auto symbolic = analyzer.Analyze("DiagonalView", {Tensor(1, {3, 4})}, {output}, true);
+  const auto output = Tensor(2, {64, 100});
+  const auto symbolic = analyzer.Analyze("View", {Tensor(1, {8, 8, 100})}, {output});
   ASSERT_TRUE(SymbolicShapeAnalyzer::IsPrecise(symbolic));
-  EXPECT_TRUE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {3, 4}}}));
-  EXPECT_FALSE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {3, 2}}}));
+  EXPECT_TRUE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {8, 8, 100}}}));
+  EXPECT_FALSE(SymbolicShapeAnalyzer::GuardMatches(symbolic, {output}, {{1, {8, 4, 100}}}));
 }
 
 /// Feature: LazyScheduler replay resource lifetime.

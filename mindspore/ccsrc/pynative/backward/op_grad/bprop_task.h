@@ -18,9 +18,7 @@
 #define MINDSPORE_CCSRC_PIPELINE_PYNATIVE_BPROP_TASK_H_
 
 #include <functional>
-#ifdef ENABLE_LAZY_SCHEDULER
 #include <memory>
-#endif
 #include <utility>
 #include "runtime/pipeline/task/task.h"
 
@@ -28,19 +26,14 @@ namespace mindspore {
 namespace pynative {
 class BpropTask : public runtime::AsyncTask {
  public:
-#ifdef ENABLE_LAZY_SCHEDULER
   explicit BpropTask(const std::function<void(void)> &task);
   explicit BpropTask(std::function<void(void)> &&task);
-#else
-  explicit BpropTask(const std::function<void(void)> &task) : AsyncTask(runtime::kBpropTask), run_task_(task) {}
-  explicit BpropTask(std::function<void(void)> &&task) : AsyncTask(runtime::kBpropTask), run_task_(std::move(task)) {}
-#endif
   ~BpropTask() override = default;
   void Run() override;
 
  private:
   std::function<void(void)> run_task_;
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
   std::shared_ptr<class LazySchedulerReplayHandle> lazy_scheduler_replay_handle_{nullptr};
 #endif
 };

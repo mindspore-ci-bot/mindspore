@@ -35,17 +35,12 @@ struct ReplayTensorMetadata {
   uint64_t resource_id{0};
   ShapeVector shape{};
   std::string dtype{};
-  ShapeVector strides{};
-  uint64_t storage_offset{0};
-  bool has_storage_info{false};
-  bool is_contiguous{true};
-  bool needs_contiguous{false};
 };
 
 using ReplayRuntimeShapes = std::unordered_map<uint64_t, ShapeVector>;
 using SymbolicEvaluationCache = std::unordered_map<const void *, std::optional<int64_t>>;
 
-// The runtime symbolic domain used by LazyScheduler replay:
+// The symbolic domain used by replay shape guards:
 //   e ::= c | s | phi(e1, ..., ek) | Any.
 // Nodes are immutable and shared so expressions propagated through a long
 // operator trace remain compact.

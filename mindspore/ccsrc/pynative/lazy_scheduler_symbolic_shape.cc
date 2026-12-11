@@ -48,6 +48,15 @@ bool ContainsAny(const std::string &name, const std::vector<std::string> &tokens
 
 bool IsMatMul(const std::string &name) { return name.find("matmul") != std::string::npos || name == "mmext"; }
 
+bool UsesDefaultMatMulLayout(const std::string &name) {
+  return name == "matmulext" || name == "mmext" || name == "matmul";
+}
+
+bool MatchesDefaultMatMulShape(const ShapeVector &lhs, const ShapeVector &rhs, const ShapeVector &output) {
+  return lhs.back() == rhs[rhs.size() - 2] && lhs[lhs.size() - 2] == output[output.size() - 2] &&
+         rhs.back() == output.back();
+}
+
 bool IsConcat(const std::string &name) {
   return name.find("concat") != std::string::npos || name == "cat" || name == "catext";
 }
@@ -61,8 +70,9 @@ bool IsPermutation(const std::string &name) {
 }
 
 bool IsReshape(const std::string &name) {
-  return ContainsAny(name, {"reshape", "flatten", "squeeze", "unsqueeze", "expanddims"}) || name == "view" ||
-         name == "viewext" || name == "view_as" || name == "viewas";
+  // A storage view need not preserve element count (for example SelectExtView).
+  return name == "view" || name == "viewas" ||
+         ContainsAny(name, {"reshape", "flatten", "squeeze", "unsqueeze", "expanddims"});
 }
 
 bool IsSliceOrSplit(const std::string &name) {
@@ -120,21 +130,12 @@ std::optional<size_t> UniqueMatchingDimension(const ShapeVector &shape, int64_t 
   }
   return count == 1 ? std::optional<size_t>(match) : std::nullopt;
 }
-
-std::optional<int64_t> ShapeElementCount(const ShapeVector &shape) {
-  int64_t element_count = 1;
-  for (const auto dimension : shape) {
-    int64_t next_element_count = 0;
-    if (dimension < 0 || __builtin_mul_overflow(element_count, dimension, &next_element_count)) {
-      return std::nullopt;
-    }
-    element_count = next_element_count;
-  }
-  return element_count;
-}
 }  // namespace
 
 struct SymbolicDim::Node {
+  bool IsConstant(int64_t expected) const { return kind == Kind::kConstant && value == expected; }
+  std::optional<int64_t> EvaluateOperation(int64_t left, int64_t right) const;
+
   Kind kind{Kind::kAny};
   int64_t value{0};
   uint64_t resource_id{0};
@@ -142,6 +143,46 @@ struct SymbolicDim::Node {
   std::shared_ptr<const Node> lhs{nullptr};
   std::shared_ptr<const Node> rhs{nullptr};
 };
+
+std::optional<int64_t> SymbolicDim::Node::EvaluateOperation(int64_t left, int64_t right) const {
+  std::optional<int64_t> result;
+  switch (kind) {
+    case Kind::kAdd: {
+      int64_t value = 0;
+      if (!__builtin_add_overflow(left, right, &value)) {
+        result = value;
+      }
+      break;
+    }
+    case Kind::kMultiply: {
+      int64_t value = 0;
+      if (!__builtin_mul_overflow(left, right, &value)) {
+        result = value;
+      }
+      break;
+    }
+    case Kind::kFloorDiv:
+      if (right != 0 && !(left == std::numeric_limits<int64_t>::min() && right == -1)) {
+        result = left / right;
+      }
+      break;
+    case Kind::kBroadcast: {
+      int64_t value = 0;
+      if (ConcreteBroadcastDim(left, right, &value)) {
+        result = value;
+      }
+      break;
+    }
+    case Kind::kGuard:
+      if (right == value) {
+        result = left;
+      }
+      break;
+    default:
+      break;
+  }
+  return result;
+}
 
 SymbolicDim SymbolicDim::Any() { return SymbolicDim(std::make_shared<Node>()); }
 
@@ -176,29 +217,27 @@ SymbolicDim SymbolicDim::Binary(Kind kind, const SymbolicDim &lhs, const Symboli
   if (!lhs.IsPrecise() || !rhs.IsPrecise()) {
     return Any();
   }
-  const bool lhs_constant = lhs.node_->kind == Kind::kConstant;
-  const bool rhs_constant = rhs.node_->kind == Kind::kConstant;
   if (kind == Kind::kAdd) {
-    if (lhs_constant && lhs.node_->value == 0) {
+    if (lhs.node_->IsConstant(0)) {
       return rhs;
     }
-    if (rhs_constant && rhs.node_->value == 0) {
+    if (rhs.node_->IsConstant(0)) {
       return lhs;
     }
   } else if (kind == Kind::kMultiply) {
-    if (lhs_constant && lhs.node_->value == 1) {
+    if (lhs.node_->IsConstant(1)) {
       return rhs;
     }
-    if (rhs_constant && rhs.node_->value == 1) {
+    if (rhs.node_->IsConstant(1)) {
       return lhs;
     }
-  } else if (kind == Kind::kFloorDiv && rhs_constant && rhs.node_->value == 1) {
+  } else if (kind == Kind::kFloorDiv && rhs.node_->IsConstant(1)) {
     return lhs;
   } else if (kind == Kind::kBroadcast) {
-    if (lhs_constant && lhs.node_->value == 1) {
+    if (lhs.node_->IsConstant(1)) {
       return rhs;
     }
-    if (rhs_constant && rhs.node_->value == 1) {
+    if (rhs.node_->IsConstant(1)) {
       return lhs;
     }
   }
@@ -263,41 +302,7 @@ std::optional<int64_t> SymbolicDim::EvaluateNode(const std::shared_ptr<const Nod
     const auto lhs_value = EvaluateNode(node->lhs, runtime_shapes, cache);
     const auto rhs_value = EvaluateNode(node->rhs, runtime_shapes, cache);
     if (lhs_value.has_value() && rhs_value.has_value()) {
-      switch (node->kind) {
-        case Kind::kAdd: {
-          int64_t value = 0;
-          if (!__builtin_add_overflow(*lhs_value, *rhs_value, &value)) {
-            result = value;
-          }
-          break;
-        }
-        case Kind::kMultiply: {
-          int64_t value = 0;
-          if (!__builtin_mul_overflow(*lhs_value, *rhs_value, &value)) {
-            result = value;
-          }
-          break;
-        }
-        case Kind::kFloorDiv:
-          if (*rhs_value != 0 && !(*lhs_value == std::numeric_limits<int64_t>::min() && *rhs_value == -1)) {
-            result = *lhs_value / *rhs_value;
-          }
-          break;
-        case Kind::kBroadcast: {
-          int64_t value = 0;
-          if (ConcreteBroadcastDim(*lhs_value, *rhs_value, &value)) {
-            result = value;
-          }
-          break;
-        }
-        case Kind::kGuard:
-          if (*rhs_value == node->value) {
-            result = lhs_value;
-          }
-          break;
-        default:
-          break;
-      }
+      result = node->EvaluateOperation(*lhs_value, *rhs_value);
     }
   }
   // A preceding Frontend replay may populate a runtime Tensor that was not
@@ -377,9 +382,7 @@ SymbolicShapeList SymbolicShapeAnalyzer::Analyze(const std::string &op_name,
   const auto normalized_name = NormalizeOpName(op_name);
   SymbolicShapeList output_shapes;
   if (IsMatMul(normalized_name)) {
-    const bool default_layout =
-      normalized_name == "matmulext" || normalized_name == "mmext" || normalized_name == "matmul";
-    output_shapes = AnalyzeMatMul(input_shapes, inputs, outputs, default_layout);
+    output_shapes = AnalyzeMatMul(input_shapes, inputs, outputs, UsesDefaultMatMulLayout(normalized_name));
   } else if (IsConcat(normalized_name)) {
     output_shapes = AnalyzeConcat(input_shapes, inputs, outputs);
   } else if (IsReduction(normalized_name) && !input_shapes.empty()) {
@@ -460,14 +463,6 @@ SymbolicShapeList SymbolicShapeAnalyzer::AnalyzeMatMul(const std::vector<Symboli
   const auto &output = outputs[0].shape;
   const size_t output_batch_rank = output.size() - 2;
   SymbolicShape result(output.size(), SymbolicDim::Any());
-  auto guard_contraction_dimensions = [&inputs, &lhs, &rhs, &result](size_t lhs_dimension, size_t rhs_dimension) {
-    auto guarded_output_dimension = result.front();
-    guarded_output_dimension =
-      SymbolicDim::Guard(guarded_output_dimension, inputs[0][lhs_dimension], lhs[lhs_dimension]);
-    guarded_output_dimension =
-      SymbolicDim::Guard(guarded_output_dimension, inputs[1][rhs_dimension], rhs[rhs_dimension]);
-    result.front() = std::move(guarded_output_dimension);
-  };
 
   // Batch dimensions use ordinary broadcasting.
   for (size_t i = 0; i < output_batch_rank; ++i) {
@@ -493,11 +488,9 @@ SymbolicShapeList SymbolicShapeAnalyzer::AnalyzeMatMul(const std::vector<Symboli
     result[i] = expression;
   }
 
-  if (default_layout && lhs.back() == rhs[rhs.size() - 2] && lhs[lhs.size() - 2] == output[output.size() - 2] &&
-      rhs.back() == output.back()) {
+  if (default_layout && MatchesDefaultMatMulShape(lhs, rhs, output)) {
     result[result.size() - 2] = inputs[0][inputs[0].size() - 2];
     result.back() = inputs[1].back();
-    guard_contraction_dimensions(inputs[0].size() - 1, inputs[1].size() - 2);
     return {result};
   }
 
@@ -505,25 +498,13 @@ SymbolicShapeList SymbolicShapeAnalyzer::AnalyzeMatMul(const std::vector<Symboli
   // source. Ambiguous square matrices become Any instead of an unsafe guess.
   const bool lhs_m_matches_penultimate = lhs[lhs.size() - 2] == output[output.size() - 2];
   const bool lhs_m_matches_last = lhs[lhs.size() - 1] == output[output.size() - 2];
-  size_t lhs_m_dimension = 0;
   if (lhs_m_matches_penultimate != lhs_m_matches_last) {
-    lhs_m_dimension = lhs_m_matches_penultimate ? inputs[0].size() - 2 : inputs[0].size() - 1;
-    result[result.size() - 2] = inputs[0][lhs_m_dimension];
+    result[result.size() - 2] = inputs[0][lhs_m_matches_penultimate ? inputs[0].size() - 2 : inputs[0].size() - 1];
   }
   const bool rhs_n_matches_last = rhs[rhs.size() - 1] == output.back();
   const bool rhs_n_matches_penultimate = rhs[rhs.size() - 2] == output.back();
-  size_t rhs_n_dimension = 0;
   if (rhs_n_matches_last != rhs_n_matches_penultimate) {
-    rhs_n_dimension = rhs_n_matches_last ? inputs[1].size() - 1 : inputs[1].size() - 2;
-    result.back() = inputs[1][rhs_n_dimension];
-  }
-  if (result[result.size() - 2].IsPrecise() && result.back().IsPrecise()) {
-    const auto lhs_k_dimension = lhs_m_dimension == inputs[0].size() - 2 ? inputs[0].size() - 1 : inputs[0].size() - 2;
-    const auto rhs_k_dimension = rhs_n_dimension == inputs[1].size() - 1 ? inputs[1].size() - 2 : inputs[1].size() - 1;
-    if (lhs[lhs_k_dimension] != rhs[rhs_k_dimension]) {
-      return AnyOutputs(outputs);
-    }
-    guard_contraction_dimensions(lhs_k_dimension, rhs_k_dimension);
+    result.back() = inputs[1][rhs_n_matches_last ? inputs[1].size() - 1 : inputs[1].size() - 2];
   }
   return {result};
 }
@@ -572,19 +553,6 @@ SymbolicShapeList SymbolicShapeAnalyzer::AnalyzeConcat(const std::vector<Symboli
   SymbolicShape result = inputs[0];
   for (size_t i = 1; i < inputs.size(); ++i) {
     result[axis] = SymbolicDim::Add(result[axis], inputs[i][axis]);
-  }
-  // The output expressions already validate the first input. Concat also
-  // requires every other input extent outside the concat axis to match it;
-  // those dimensions do not otherwise contribute to the output expression.
-  // Preserve the captured relation as an exact guard rather than letting an
-  // invalid shape reach a cached device task.
-  for (size_t input_index = 1; input_index < inputs.size(); ++input_index) {
-    for (size_t dimension = 0; dimension < rank; ++dimension) {
-      if (dimension != axis) {
-        result[axis] = SymbolicDim::Guard(result[axis], inputs[input_index][dimension],
-                                          input_metadata[input_index].shape[dimension]);
-      }
-    }
   }
   return {result};
 }
@@ -660,18 +628,7 @@ SymbolicShapeList SymbolicShapeAnalyzer::AnalyzeReshape(const SymbolicShape &inp
                                                         const std::vector<ReplayTensorMetadata> &outputs) const {
   SymbolicShapeList result;
   result.reserve(outputs.size());
-  const auto input_element_count = ShapeElementCount(input_metadata.shape);
-  SymbolicDim symbolic_input_element_count = SymbolicDim::Constant(1);
-  for (const auto &dimension : input) {
-    symbolic_input_element_count = SymbolicDim::Multiply(symbolic_input_element_count, dimension);
-  }
   for (const auto &output : outputs) {
-    const auto output_element_count = ShapeElementCount(output.shape);
-    if (!input_element_count.has_value() || !output_element_count.has_value() ||
-        *input_element_count != *output_element_count) {
-      result.push_back(AnyShape(output.shape.size()));
-      continue;
-    }
     SymbolicShape shape(output.shape.size(), SymbolicDim::Any());
     std::unordered_set<size_t> used;
     for (size_t output_index = 0; output_index < output.shape.size(); ++output_index) {
@@ -704,9 +661,6 @@ SymbolicShapeList SymbolicShapeAnalyzer::AnalyzeReshape(const SymbolicShape &inp
         }
       }
       shape[unknown[0]] = SymbolicDim::FloorDiv(numerator, denominator);
-    }
-    if (!shape.empty()) {
-      shape.front() = SymbolicDim::Guard(shape.front(), symbolic_input_element_count, *input_element_count);
     }
     result.push_back(shape);
   }

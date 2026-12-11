@@ -19,23 +19,16 @@
 
 namespace mindspore {
 namespace runtime {
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
 namespace {
-thread_local RunGraphTask::LazySchedulerCaptureObserver lazy_scheduler_capture_observer = nullptr;
-thread_local void *lazy_scheduler_capture_context = nullptr;
+thread_local RunGraphTask::CaptureObserver graph_capture_observer = nullptr;
 }  // namespace
 
-std::pair<RunGraphTask::LazySchedulerCaptureObserver, void *> RunGraphTask::ExchangeLazySchedulerCaptureObserver(
-  LazySchedulerCaptureObserver observer, void *context) {
-  auto previous_observer = std::make_pair(lazy_scheduler_capture_observer, lazy_scheduler_capture_context);
-  lazy_scheduler_capture_observer = observer;
-  lazy_scheduler_capture_context = context;
-  return previous_observer;
-}
+void RunGraphTask::SetCaptureObserver(CaptureObserver observer) { graph_capture_observer = observer; }
 
-void RunGraphTask::NotifyLazySchedulerGraphExecution() {
-  if (lazy_scheduler_capture_observer != nullptr) {
-    lazy_scheduler_capture_observer(lazy_scheduler_capture_context);
+void RunGraphTask::NotifyGraphExecution() {
+  if (graph_capture_observer != nullptr) {
+    graph_capture_observer();
   }
 }
 #endif

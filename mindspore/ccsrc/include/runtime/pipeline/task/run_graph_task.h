@@ -32,14 +32,13 @@ class RUNTIME_PIPELINE_EXPORT RunGraphTask : public AsyncTask {
   explicit RunGraphTask(std::function<void()> &&func, const stub::StubNodePtr &stub_output)
       : AsyncTask(kRunGraphTask), func_(std::move(func)), stub_output_(stub_output) {}
   ~RunGraphTask() override = default;
+#ifdef ENABLE_DYGE
+  using CaptureObserver = void (*)();
+  static void SetCaptureObserver(CaptureObserver observer);
+  static void NotifyGraphExecution();
+#endif
   void Run() override;
   void SetException(const std::exception_ptr &e) override;
-#ifdef ENABLE_LAZY_SCHEDULER
-  using LazySchedulerCaptureObserver = void (*)(void *);
-  static std::pair<LazySchedulerCaptureObserver, void *> ExchangeLazySchedulerCaptureObserver(
-    LazySchedulerCaptureObserver observer, void *context);
-  static void NotifyLazySchedulerGraphExecution();
-#endif
 
  protected:
   std::function<void()> func_;

@@ -14,26 +14,33 @@
  * limitations under the License.
  */
 
-#ifndef MINDSPORE_CCSRC_INCLUDE_PYNATIVE_UTILS_RUNTIME_LAZY_SCHEDULER_COST_REGISTRY_H_
-#define MINDSPORE_CCSRC_INCLUDE_PYNATIVE_UTILS_RUNTIME_LAZY_SCHEDULER_COST_REGISTRY_H_
+#ifndef MINDSPORE_CCSRC_PYNATIVE_UTILS_RUNTIME_LAZY_SCHEDULER_COST_REGISTRY_H_
+#define MINDSPORE_CCSRC_PYNATIVE_UTILS_RUNTIME_LAZY_SCHEDULER_COST_REGISTRY_H_
 
-#ifdef ENABLE_LAZY_SCHEDULER
 #include <atomic>
-#include <cstdint>
+#include <cstddef>
+#include <memory>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
 #include "mindapi/base/shape_vector.h"
-#include "include/utils/visible.h"
+#include "include/backend/visible.h"
 
 namespace mindspore {
 namespace runtime {
-class PYNATIVE_UTILS_EXPORT LazySchedulerCostRegistry {
+class BACKEND_EXPORT LazySchedulerCostRegistry {
  public:
   struct OpCost {
     double cpu_us{0.0};
     double npu_us{0.0};
+  };
+
+  struct AclGraphCost {
+    double launch_us{0.0};
+    double prepare_us_per_op{0.0};
+    double min_savings_us{0.0};
+    size_t min_ops{2};
   };
 
   LazySchedulerCostRegistry() = default;
@@ -47,6 +54,10 @@ class PYNATIVE_UTILS_EXPORT LazySchedulerCostRegistry {
                 const std::vector<std::string> &input_dtypes, double cpu_us, double npu_us);
   bool Lookup(const std::string &op_name, const std::vector<ShapeVector> &input_shapes,
               const std::vector<std::string> &input_dtypes, OpCost *cost) const;
+  bool LookupConservativeOpCost(const std::string &op_name, OpCost *cost) const;
+  bool RegisterAclGraphCost(double launch_us, double prepare_us_per_op, size_t min_ops, double min_savings_us);
+  bool LookupAclGraphCost(AclGraphCost *cost) const;
+  void ClearAclGraphCost();
   void Clear();
   uint64_t GetEpoch() const;
 
@@ -58,10 +69,12 @@ class PYNATIVE_UTILS_EXPORT LazySchedulerCostRegistry {
 
   mutable std::shared_mutex mutex_;
   std::unordered_map<std::string, OpCost> cost_table_;
+  std::unordered_map<std::string, OpCost> conservative_op_costs_;
+  AclGraphCost aclgraph_cost_{};
+  bool has_aclgraph_cost_{false};
   std::atomic<uint64_t> epoch_{1};
 };
 }  // namespace runtime
 }  // namespace mindspore
-#endif  // ENABLE_LAZY_SCHEDULER
 
-#endif  // MINDSPORE_CCSRC_INCLUDE_PYNATIVE_UTILS_RUNTIME_LAZY_SCHEDULER_COST_REGISTRY_H_
+#endif  // MINDSPORE_CCSRC_PYNATIVE_UTILS_RUNTIME_LAZY_SCHEDULER_COST_REGISTRY_H_

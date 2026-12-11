@@ -15,29 +15,37 @@
  */
 
 #include "pynative/backward/op_grad/bprop_task.h"
-#ifdef ENABLE_LAZY_SCHEDULER
+
+#include <utility>
 #include "include/pynative/utils/pynative_execute.h"
-#endif
 #include "utils/log_adapter.h"
 #include "pybind_api/gil_scoped_long_running.h"
 #include "tools/profiler/profiler.h"
 
 namespace mindspore {
 namespace pynative {
-#ifdef ENABLE_LAZY_SCHEDULER
 BpropTask::BpropTask(const std::function<void(void)> &task)
     : AsyncTask(runtime::kBpropTask),
-      run_task_(task),
-      lazy_scheduler_replay_handle_(PyNativeExecutor::GetCurrentLazySchedulerReplayHandle()) {}
+      run_task_(task)
+#ifdef ENABLE_DYGE
+      ,
+      lazy_scheduler_replay_handle_(PyNativeExecutor::GetCurrentLazySchedulerReplayHandle())
+#endif
+{
+}
 
 BpropTask::BpropTask(std::function<void(void)> &&task)
     : AsyncTask(runtime::kBpropTask),
-      run_task_(std::move(task)),
-      lazy_scheduler_replay_handle_(PyNativeExecutor::GetCurrentLazySchedulerReplayHandle()) {}
+      run_task_(std::move(task))
+#ifdef ENABLE_DYGE
+      ,
+      lazy_scheduler_replay_handle_(PyNativeExecutor::GetCurrentLazySchedulerReplayHandle())
 #endif
+{
+}
 
 void BpropTask::Run() {
-#ifdef ENABLE_LAZY_SCHEDULER
+#ifdef ENABLE_DYGE
   LazySchedulerReplayThreadContextGuard replay_context_guard(lazy_scheduler_replay_handle_);
 #endif
   runtime::ProfilerRecorder profiler(runtime::ProfilerModule::kPynative, runtime::ProfilerEvent::kPyNativeBpropTask,
