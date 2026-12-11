@@ -13,12 +13,6 @@ mindspore.runtime
 
     mindspore.runtime.dispatch_threads_num
     mindspore.runtime.launch_blocking
-    mindspore.runtime.lazy_scheduler
-    mindspore.runtime.register_lazy_scheduler_op_cost
-    mindspore.runtime.register_lazy_scheduler_op_costs
-    mindspore.runtime.clear_lazy_scheduler_op_costs
-    mindspore.runtime.register_lazy_scheduler_aclgraph_cost
-    mindspore.runtime.clear_lazy_scheduler_aclgraph_cost
     mindspore.runtime.set_cpu_affinity
     mindspore.runtime.set_kernel_launch_capture
     mindspore.runtime.set_kernel_launch_group
