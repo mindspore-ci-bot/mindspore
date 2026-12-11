@@ -15,6 +15,7 @@
  */
 
 #include "kernel/ascend/aclnn/pyboost_impl/customize/nllloss.h"
+#include <tuple>
 #include <memory>
 #include <unordered_map>
 #include "plugin/ascend/res_manager/stream_manager/ascend_stream_manager.h"

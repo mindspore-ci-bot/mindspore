@@ -114,4 +114,3 @@ class ${class_name}PrimAdapter: public PrimitiveFunctionAdapter {
      return res;
    }
 };
-

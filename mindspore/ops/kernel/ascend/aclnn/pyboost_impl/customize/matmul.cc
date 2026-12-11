@@ -15,6 +15,7 @@
  */
 
 #include "kernel/ascend/aclnn/pyboost_impl/customize/matmul.h"
+#include <vector>
 #include <memory>
 #include "plugin/ascend/res_manager/stream_manager/ascend_stream_manager.h"
 #include "mindspore/ccsrc/include/pynative/utils/pyboost/functions/auto_generate/functions.h"

@@ -127,7 +127,7 @@ def test_detached_constructor_rejects_value_dependent_graph():
     frontend = ms.runtime.lazy_scheduler(enable_symint=True, replay_level='frontend',
                                          dynamic_shape_policy='frontend', enable_reorder=False, enable_aclgraph=False)
     with pytest.raises(RuntimeError, match='Detached constructor not available'):
-        capture_template(frontend, lambda x: mint.nonzero(x), root)
+        capture_template(frontend, mint.nonzero, root)
     np.testing.assert_array_equal(frontend.replay().asnumpy(), np.array([[1], [3]], np.int64))
 
 
@@ -150,10 +150,11 @@ def test_detached_inplace_workers_never_submit_to_live_queues(tmp_path, reduce_m
     environment['DETACHED_QUEUE_AUDIT_LIBRARY'] = str(library)
     environment['DETACHED_QUEUE_RUNTIME_LIBRARY'] = str(
         Path(ms.__file__).resolve().parent / 'lib/libmindspore_runtime_pipeline.so')
-    environment['LD_PRELOAD'] = str(library) + (':' + environment['LD_PRELOAD'] if environment.get('LD_PRELOAD') else '')
+    existing_preload = environment.get('LD_PRELOAD')
+    environment['LD_PRELOAD'] = str(library) + (':' + existing_preload if existing_preload else '')
     arguments = ['--reduce-mean'] if reduce_mean else []
     checked = subprocess.run([sys.executable, str(directory / 'detached_queue_audit_worker.py'), *arguments],
-                             env=environment, capture_output=True, text=True, timeout=120)
+                             env=environment, capture_output=True, text=True, timeout=120, check=False)
     assert checked.returncode == 0, checked.stdout + checked.stderr
     assert '"constructor_queue_submissions": 0' in checked.stdout
 

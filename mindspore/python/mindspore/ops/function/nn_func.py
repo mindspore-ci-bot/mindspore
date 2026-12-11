@@ -5702,7 +5702,7 @@ def _check_hinge_embedding_loss_type(inputs_dtype, targets_dtype, inputs, target
 
 def hinge_embedding_loss(inputs, targets, margin=1.0, reduction='mean'):
     r"""
-    Measures Hinge Embedding Loss given an input Tensor `intputs` and a labels Tensor `targets` (containing 1 or -1).
+    Measures Hinge Embedding Loss given an input Tensor `inputs` and a labels Tensor `targets` (containing 1 or -1).
 
     The loss function for :math:`n`-th sample in the mini-batch is
 

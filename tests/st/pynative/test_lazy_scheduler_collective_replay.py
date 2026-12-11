@@ -13,6 +13,8 @@
 # limitations under the License.
 # ============================================================================
 """Run under msrun with at least two Ascend ranks; no model weights required."""
+# White-box coverage of scheduler and replay-handle state.
+# pylint: disable=protected-access
 
 import gc
 import os
@@ -26,8 +28,8 @@ from mindspore.communication.comm_func import all_gather_into_tensor, all_reduce
 from tests.mark_utils import arg_mark
 
 
-@pytest.fixture(scope="module")
-def collective_group():
+@pytest.fixture(scope="module", name="collective_group")
+def setup_collective_group():
     """Initialize the ranks created by msrun, without silently testing TP=1."""
     if int(os.environ.get("MS_WORKER_NUM", os.environ.get("RANK_SIZE", "1"))) < 2:
         pytest.skip("Requires msrun with at least two Ascend workers")

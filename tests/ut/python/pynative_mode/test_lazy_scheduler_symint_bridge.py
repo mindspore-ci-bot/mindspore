@@ -13,6 +13,8 @@
 # limitations under the License.
 # ============================================================================
 """Cross-language SymInt expression semantics; no device initialization required."""
+# White-box coverage of scheduler and replay-handle state.
+# pylint: disable=protected-access
 
 from concurrent.futures import ThreadPoolExecutor
 import operator
@@ -81,7 +83,7 @@ def test_python_export_and_cpp_runtime_agree(function):
                 actual = compiled.evaluate({10: (extent,)})
                 assert actual == expected
                 assert type(actual) is type(expected)
-                assert compiled.is_bool == (type(expected) is bool)
+                assert compiled.is_bool == isinstance(expected, bool)
     assert env.guard_count == 0
 
 

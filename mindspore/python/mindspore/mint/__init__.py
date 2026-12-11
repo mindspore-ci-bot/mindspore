@@ -25,6 +25,7 @@ from mindspore.mint.nn import functional
 from mindspore.mint import linalg
 from mindspore.mint import special
 from mindspore.mint import distributed
+from mindspore.mint._api_scope import wrap_exported_callables as _wrap_exported_callables
 from mindspore.ops import erf
 from mindspore.ops.function.math_func import linspace_ext as linspace
 from mindspore.ops.function.math_func import median_ext as median
@@ -2107,5 +2108,4 @@ __all__.extend(linalg.__all__)
 __all__.extend(special.__all__)
 __all__.extend(distributed.__all__)
 
-from mindspore.mint._api_scope import wrap_exported_callables as _wrap_exported_callables
 _wrap_exported_callables(globals(), __all__)

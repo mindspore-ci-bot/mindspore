@@ -22,7 +22,8 @@ from mindspore import Tensor, mint
 from mindspore.ops.auto_generate.gen_ops_def import inplace_mul
 from mindspore.runtime._detached_specialization import capture_template, DetachedBackendPlan
 
-os.environ['DETACHED_QUEUE_RUNTIME_LIBRARY'] = str(Path(ms.__file__).resolve().parent / 'lib/libmindspore_runtime_pipeline.so')
+runtime_library = Path(ms.__file__).resolve().parent / 'lib/libmindspore_runtime_pipeline.so'
+os.environ['DETACHED_QUEUE_RUNTIME_LIBRARY'] = str(runtime_library)
 ms.set_context(mode=ms.PYNATIVE_MODE, jit_config={'jit_level': 'O0'})
 ms.set_device('Ascend', 0)
 audit = ctypes.CDLL(os.environ['DETACHED_QUEUE_AUDIT_LIBRARY'])
@@ -64,8 +65,8 @@ def initialize():
 jobs = [blueprint.new_job([list(value.shape)]) for value in values]
 
 
-def expected(value):
-    data = value.asnumpy()
+def expected(input_tensor):
+    data = input_tensor.asnumpy()
     return np.mean(data * data, axis=-1, keepdims=True) if reduce_mean else data
 
 

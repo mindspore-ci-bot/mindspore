@@ -13,6 +13,8 @@
 # limitations under the License.
 # ============================================================================
 """Unit tests for LazyScheduler's Python-side process and thread state."""
+# White-box coverage of scheduler and replay-handle state.
+# pylint: disable=protected-access
 
 import threading
 
@@ -26,7 +28,9 @@ from mindspore.runtime.executor import _LazySchedulerCtx, _LazySchedulerRuntimeC
 def test_empty_replay_key_preserves_signature_without_recursive_construction(monkeypatch):
     """The empty-input shortcut preserves identity and does not inspect nonexistent inputs."""
     import mindspore.runtime.executor as executor_module
-    workload = lambda: None
+    def workload():
+        return None
+
     expected = (id(workload), executor_module._lazy_scheduler_value_signature(()),
                 executor_module._lazy_scheduler_value_signature({}))
     def unexpected_signature(_value):
@@ -42,7 +46,9 @@ def test_nonempty_replay_key_still_tracks_input_metadata():
         shape = (2, 4)
         dtype = 'Float32'
     value = TensorLike()
-    workload = lambda *_args, **_kwargs: None
+    def workload(*_args, **_kwargs):
+        return None
+
     first = _LazySchedulerCtx._plan_cache_key(workload, (value,), {'axis': 0})
     value.shape = (4, 2)
     assert _LazySchedulerCtx._plan_cache_key(workload, (value,), {'axis': 0}) != first
@@ -71,7 +77,8 @@ def test_lazy_scheduler_capture_flags_are_thread_local():
             entered.set()
             if not release.wait(timeout=10):
                 raise TimeoutError("test thread did not release the worker")
-        except BaseException as error:  # Propagate worker failures to the test thread.
+        # Let the test thread re-raise every worker failure.
+        except BaseException as error:  # pylint: disable=broad-exception-caught
             errors.append(error)
         finally:
             _lazy_scheduler_state.exit_python_shape_guard_capture()
@@ -180,7 +187,9 @@ def test_lazy_scheduler_plan_cache_is_bounded_lru():
         plan_cache_budget_mb=1,
         dynamic_shape_policy="specialize",
     )
-    workload = lambda value: value
+    def workload(value):
+        return value
+
     for shape_id in range(3):
         scheduler._captured_workload = workload
         scheduler._captured_args = (shape_id,)

@@ -13,6 +13,8 @@
 # limitations under the License.
 # ============================================================================
 """Lowering cost coverage must not introduce false graph boundaries."""
+# White-box coverage of scheduler and replay-handle state.
+# pylint: disable=protected-access
 
 import numpy as np
 import pytest

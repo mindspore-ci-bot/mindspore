@@ -13,6 +13,8 @@
 # limitations under the License.
 # ============================================================================
 """CPU-only contracts for symbolic integers before enabling Tensor integration."""
+# White-box coverage of scheduler and replay-handle state.
+# pylint: disable=protected-access
 
 import importlib.util
 import operator

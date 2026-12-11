@@ -59,8 +59,8 @@ For a fixed shape, the runtime resolves the replay boundary for each entry at ca
 and types on replay. The training path preserves operator order and keeps external tensors and their aliases alive.
 The capture report exposes `selected_device_entries`, `selected_frontend_entries` and `operator_entries`; these
 allow callers to verify the boundaries actually used by a workload. Timing counters distinguish successful replays
-from eager recaptures. A loss curve and its elapsed time should include the first capture, every optimizer update and
-the final device synchronization.
+from eager recaptures. Report the number of measured updates and replays alongside elapsed time. Synchronize the device before
+reading the final elapsed time.
 
 ## Dynamic inference
 

@@ -70,7 +70,6 @@ def _get_cache_prim(cls: Primitive) -> Primitive:
 
     def _get_cache_prim_for_pynative(*args, **kwargs) -> Primitive:
         """Get a primitive singleton by it's all args."""
-        global _PRIM_CACHE
         if _lazy_scheduler_state.current_symint_env() is not None:
             from mindspore.common._symint import contains_symbolic
             if contains_symbolic((args, kwargs)):

@@ -408,9 +408,9 @@ function lizard_check() {
     MS_EXCLUDE_FOLDER "${workspace}/${REPOSITORY_NAME}" "${LOCAL_EXCLUDE_FOLDER}"
 
     # Set additional option
-    local ADDITIONAL_LIZARD_OPTION=""
+    local -a lizard_whitelist=()
     if [ -f "${workspace}/${REPOSITORY_NAME}/.jenkins/check/config/whitelizard.txt" ]; then
-        ADDITIONAL_LIZARD_OPTION="-W ${workspace}/${REPOSITORY_NAME}/.jenkins/check/config/whitelizard.txt"
+        lizard_whitelist=(-W "${workspace}/${REPOSITORY_NAME}/.jenkins/check/config/whitelizard.txt")
     fi
 
     # mkdir lizard_path
@@ -423,7 +423,7 @@ function lizard_check() {
     cd "${workspace}" || return
     local THRESHOLD_LIZARD_CCN=19
     local THRESHOLD_LIZARD_LENGTH=100
-    lizard -l cpp -l python -l java -C ${THRESHOLD_LIZARD_CCN} -L ${THRESHOLD_LIZARD_LENGTH} -x "*/tests/*" -x "*/test/*" -x "*/third_party/*" "${ADDITIONAL_LIZARD_OPTION}" -w ${REPOSITORY_NAME} >"${lizard_path}"/lizard.log
+    lizard -l cpp -l python -l java -C ${THRESHOLD_LIZARD_CCN} -L ${THRESHOLD_LIZARD_LENGTH} -x "*/tests/*" -x "*/test/*" -x "*/third_party/*" "${lizard_whitelist[@]}" -w ${REPOSITORY_NAME} >"${lizard_path}"/lizard.log
 
     if [ "$os_name" == "MINGW" ]; then
         # change \ to / in "${lizard_path}"/lizard.log

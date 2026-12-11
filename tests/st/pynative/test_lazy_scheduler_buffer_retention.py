@@ -13,6 +13,8 @@
 # limitations under the License.
 # ============================================================================
 """Static buffer reuse is bounded, optional and independent of reordering."""
+# White-box coverage of scheduler and replay-handle state.
+# pylint: disable=protected-access
 
 import numpy as np
 import pytest
@@ -28,7 +30,8 @@ def setup_device():
 
 
 @arg_mark(plat_marks=['platform_ascend'], level_mark='level0', card_mark='onecard', essential_mark='essential')
-@pytest.mark.parametrize('enabled,dispatch', [(False, 'queued'), (True, 'queued'), (True, 'inline'), (True, 'streamed')])
+@pytest.mark.parametrize('enabled,dispatch',
+                         [(False, 'queued'), (True, 'queued'), (True, 'inline'), (True, 'streamed')])
 def test_static_retention_views_and_replaced_inputs(enabled, dispatch):
     """
     Feature: Optional budgeted intermediate Device allocation retention.
@@ -78,7 +81,8 @@ def test_oversized_static_retention_keeps_ordinary_device_replay():
     setup_device()
     x = Tensor(np.ones(262144, np.float32)).to('Ascend')
     scheduler = ms.runtime.lazy_scheduler(enable_reorder=False, dynamic_shape_policy='specialize',
-                                          retain_device_buffers=True, device_dispatch='inline', plan_cache_budget_mb=0.25)
+                                          retain_device_buffers=True, device_dispatch='inline',
+                                          plan_cache_budget_mb=0.25)
     scheduler.capture(lambda value: mint.sum(mint.mul(mint.add(value, 1.), 2.)), x)
     assert scheduler.replay().asnumpy() == 1048576.
     plan = scheduler.capture_report()['plan']

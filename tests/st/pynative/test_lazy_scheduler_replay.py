@@ -13,6 +13,8 @@
 # limitations under the License.
 # ============================================================================
 """System tests for explicit LazyScheduler capture/replay."""
+# White-box coverage of scheduler and replay-handle state.
+# pylint: disable=protected-access
 
 import gc
 import threading
@@ -744,7 +746,7 @@ def test_lazy_scheduler_aclgraph_lowers_profiled_legacy_layer_norm_region():
     ms.set_context(mode=ms.PYNATIVE_MODE, jit_config={"jit_level": "O0"})
     ms.set_device("Ascend", 0)
     epsilon = 1e-7
-    x_array = np.linspace(-2.0, 2.0, 32, dtype=np.float32).reshape(2, 4, 4)
+    x_array = np.linspace(-2.0, 2.0, 32, dtype=np.float32).reshape((2, 4, 4))
     x = Tensor(x_array).to("Ascend")
     gamma = Tensor(np.linspace(0.5, 1.5, 4, dtype=np.float32)).to("Ascend")
     beta = Tensor(np.linspace(-0.25, 0.25, 4, dtype=np.float32)).to("Ascend")
@@ -1503,7 +1505,8 @@ def test_lazy_scheduler_capture_excludes_unrelated_thread_work():
                 raise TimeoutError("capture did not release the unrelated worker")
             holder["output"] = mint.mul(unrelated_input, 5.0)
             holder["captured_value"] = holder["output"].asnumpy().copy()
-        except BaseException as error:  # Propagate worker failures to the test thread.
+        # Let the test thread re-raise every worker failure.
+        except BaseException as error:  # pylint: disable=broad-exception-caught
             holder["error"] = error
         finally:
             unrelated_done.set()

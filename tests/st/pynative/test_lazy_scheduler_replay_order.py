@@ -13,6 +13,8 @@
 # limitations under the License.
 # ============================================================================
 """A reordered capture must really change replay order, while retaining semantics."""
+# White-box coverage of scheduler and replay-handle state.
+# pylint: disable=protected-access
 
 import numpy as np
 import pytest

@@ -59,7 +59,7 @@ def test_symint_frontend_replay_native_shape_reshape_arange():
     assert stats['initial_capture_calls'] == 1 and stats['replanning_calls'] == 0
     assert stats['replay_calls'] == 4 and stats['device_replay_entries'] == 0
     assert scheduler.capture_report()['plan']['symint_frontend_entries'] >= 3
-    assert all(type(dim) is int for dim in root.shape)
+    assert all(type(dim) is int for dim in root.shape)  # pylint: disable=unidiomatic-typecheck
 
 
 @arg_mark(plat_marks=['platform_ascend'], level_mark='level0', card_mark='onecard', essential_mark='essential')

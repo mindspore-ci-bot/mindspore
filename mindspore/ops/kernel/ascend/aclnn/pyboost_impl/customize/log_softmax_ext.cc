@@ -15,6 +15,7 @@
  */
 
 #include "kernel/ascend/aclnn/pyboost_impl/customize/log_softmax_ext.h"
+#include <memory>
 #include "plugin/ascend/res_manager/stream_manager/ascend_stream_manager.h"
 #include "include/pynative/utils/pyboost/pyboost_utils.h"
 #include "include/pynative/utils/pyboost/replay_device_task.h"
