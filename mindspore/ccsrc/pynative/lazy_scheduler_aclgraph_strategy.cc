@@ -77,7 +77,6 @@ AclGraphBufferReusePlan PlanAclGraphBufferReuse(const std::vector<AclGraphBuffer
 AclGraphRegionDecision DecideAclGraphRegion(const std::vector<AclGraphCandidateCost> &candidates,
                                             const AclGraphCostModel &model) {
   AclGraphRegionDecision decision;
-  decision.op_count = candidates.size();
   if (!model.valid || !std::isfinite(model.launch_us) || !std::isfinite(model.prepare_us_per_op) ||
       !std::isfinite(model.min_savings_us) || model.launch_us < 0.0 || model.prepare_us_per_op < 0.0 ||
       model.min_savings_us < 0.0 || model.min_ops == 0) {

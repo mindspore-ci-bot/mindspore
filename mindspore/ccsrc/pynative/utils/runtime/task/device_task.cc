@@ -116,15 +116,11 @@ void PyBoostDeviceTask::Run() {
   if (!persistent_) {
     run_func_ = nullptr;
     replay_run_func_ = nullptr;
-    replay_task_ = nullptr;
     replay_dispatch_meta_ = nullptr;
   }
 }
 
 std::shared_ptr<PyBoostDeviceTask> PyBoostDeviceTask::ClonePersistent() const {
-  if (replay_task_ != nullptr) {
-    return replay_task_->ClonePersistent();
-  }
   const auto &persistent_run_func = replay_run_func_ != nullptr ? replay_run_func_ : run_func_;
   if (persistent_run_func == nullptr) {
     return nullptr;

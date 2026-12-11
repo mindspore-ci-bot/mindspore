@@ -49,7 +49,6 @@ struct PYNATIVE_EXPORT AclGraphRegionDecision {
   double device_replay_host_us{0.0};
   double aclgraph_host_us{0.0};
   double predicted_savings_us{0.0};
-  size_t op_count{0};
   size_t backend_task_count{0};
   std::string reason{};
 };

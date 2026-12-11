@@ -194,7 +194,6 @@ class _LazySchedulerCtx:
                  plan_cache_budget_mb, dynamic_shape_policy, replay_level="auto", enable_symint=False,
                  reorder_order=None, retain_device_buffers=False, device_dispatch="queued"):
         _require_lazy_scheduler()
-        self._window_size = window_size
         self._verbose = verbose
         self._enable_aclgraph = enable_aclgraph
         self._enable_reorder = enable_reorder

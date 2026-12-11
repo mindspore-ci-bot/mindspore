@@ -155,7 +155,6 @@ class PYNATIVE_UTILS_EXPORT PyBoostDeviceTask : public AsyncTask {
     replay_run_func_ = std::move(replay_run_func);
     replay_dispatch_meta_ = std::make_unique<PyBoostDispatchMeta>(std::move(replay_dispatch_meta));
   }
-  void SetReplayTask(std::shared_ptr<PyBoostDeviceTask> replay_task) { replay_task_ = std::move(replay_task); }
   void SetPostRunFunc(std::function<void()> post_run_func) { post_run_func_ = std::move(post_run_func); }
   std::shared_ptr<PyBoostDeviceTask> ClonePersistent() const;
   void OverrideStreamId(size_t stream_id) const {
@@ -166,15 +165,12 @@ class PYNATIVE_UTILS_EXPORT PyBoostDeviceTask : public AsyncTask {
   }
   void PrepareForReplay() const;
   void ResetToDefaultStream() const;
-  bool persistent() const { return persistent_; }
-  bool has_replay_task() const { return replay_run_func_ != nullptr || replay_task_ != nullptr; }
 
  private:
   static const PyBoostDispatchMeta &DefaultDispatchMeta();
 
   std::function<void()> run_func_;
   std::function<void()> replay_run_func_{nullptr};
-  std::shared_ptr<PyBoostDeviceTask> replay_task_{nullptr};
   std::function<void()> post_run_func_{nullptr};
   bool persistent_{false};
   std::unique_ptr<PyBoostDispatchMeta> dispatch_meta_{nullptr};

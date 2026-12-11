@@ -72,9 +72,6 @@ void CommonCommRunTask(const std::function<void(void)> &run_func) {
 #ifdef ENABLE_DYGE
   if (IsBackendReplayCaptureActive()) {
     // All communication kernels enter capture through this shared boundary.
-    // This is ordinary backend-task capture, including forward/backward. Do
-    // not use IsReplayCaptureActive(), whose inference-only checks protect
-    // compact custom-forward recording from mutating an active autograd tape.
     // DispatchRun attaches the active op's resource/effect metadata and records
     // a persistent backend task; incomplete metadata retains the normal replay
     // validation/fallback behavior instead of bypassing it with passthrough work.
