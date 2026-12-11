@@ -49,6 +49,7 @@
 #include "include/pynative/forward/pyboost/fallback.h"
 #include "include/utils/pynative/dispatch/ms_dispatch.h"
 #include "include/utils/pynative/dispatch/ms_dispatch_py_obj.h"
+#include "include/utils/pynative/grad_py_object.h"
 #include "mindspore/ops/include/view/view_strides_calculator.h"
 #include "include/pynative/utils/pyboost/pyboost_utils.h"
 #include "include/pynative/utils/runtime/op_runner.h"
@@ -550,9 +551,12 @@ extern PyObject *TensorPython_get_grad(PyObject *self, void *) {
   if (obj->value.has_side_effect()) {
     runtime::Pipeline::Get().WaitFrontend();
   }
-  auto grad = obj->value.GetTensor()->grad();
+  auto grad = std::dynamic_pointer_cast<tensor::Tensor>(obj->value.GetTensor()->grad());
   if (grad == nullptr) {
     Py_RETURN_NONE;
+  }
+  if (auto source = tensor::GetGradPyObject(grad); source != nullptr) {
+    return source;
   }
   return tensor::PackTensor(grad);
   HANDLE_MS_EXCEPTION_END
@@ -578,6 +582,13 @@ extern int TensorPython_set_grad(PyObject *self, PyObject *value, void *) {
     MS_LOG(EXCEPTION) << "The grad dtype and shape should be same as source tensor but got dtype: "
                       << grad_tensor->Dtype() << " vs " << leaf_tensor->Dtype() << " shape: " << grad_tensor->shape()
                       << " vs " << leaf_tensor->shape();
+  }
+  if (!tensor::IsPyObjectPythonTensorStrict(value)) {
+    if (leaf_tensor == grad_tensor || (leaf_tensor->auto_grad_meta_data() != nullptr &&
+                                       leaf_tensor->auto_grad_meta_data() == grad_tensor->auto_grad_meta_data())) {
+      MS_EXCEPTION(ValueError) << "Cannot assign a subclass gradient sharing the source tensor's autograd state";
+    }
+    grad_tensor = tensor::PreserveGradPyObject(grad_tensor, py::reinterpret_borrow<py::object>(value));
   }
   leaf_tensor->set_grad(grad_tensor);
   return 0;
