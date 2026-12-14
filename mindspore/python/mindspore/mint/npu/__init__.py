@@ -17,12 +17,14 @@ from mindspore._c_expression import pyboost_detach as _detach
 from mindspore.ops.auto_generate.gen_ops_prim import NpuRmsNorm as _NpuRmsNorm
 from mindspore.ops.auto_generate.gen_ops_prim import NpuSwiglu as _NpuSwiglu
 from mindspore.ops.auto_generate.gen_ops_prim import NpuSwigluBackward as _NpuSwigluBackward
+from mindspore.ops.auto_generate.gen_ops_prim import NpuSparseFlashAttention as _NpuSparseFlashAttention
 
-__all__ = ['npu_rms_norm', 'npu_swiglu']
+__all__ = ['npu_rms_norm', 'npu_swiglu', 'npu_sparse_flash_attention']
 
 _npu_rms_norm = _NpuRmsNorm()
 _npu_swiglu = _NpuSwiglu()
 _npu_swiglu_backward = _NpuSwigluBackward()
+_npu_sparse_flash_attention = _NpuSparseFlashAttention()
 
 
 def npu_rms_norm(input, gamma, epsilon=1e-6):  # pylint: disable=redefined-builtin
@@ -131,3 +133,57 @@ def npu_swiglu(input, dim=-1):
 def npu_swiglu_backward(grad_output, input, dim=-1):
     r"""Internal first-order gradient helper for :func:`mindspore.mint.npu.npu_swiglu`."""
     return _npu_swiglu_backward(grad_output, input, dim)
+
+
+def npu_sparse_flash_attention(query, key, value, sparse_indices, scale_value, *, block_table=None,
+                               actual_seq_lengths_query=None, actual_seq_lengths_kv=None, query_rope=None,
+                               key_rope=None, sparse_block_size=1, layout_query="BSND", layout_kv="BSND",
+                               sparse_mode=3, pre_tokens=9223372036854775807, next_tokens=9223372036854775807,
+                               attention_mode=0, return_softmax_lse=False, sinks=None):
+    r"""
+    Computes sparse flash attention on Ascend NPU.
+
+    Note:
+        ``value`` may be ``None`` and ``sinks`` may be provided, matching the upstream
+        ``torch_npu.npu_sparse_flash_attention`` interface. When ``sinks`` is provided the
+        ACLNN V2 path is used.
+
+    Args:
+        query (Tensor): Query tensor.
+        key (Tensor): Key tensor.
+        value (Tensor, optional): Value tensor. Default: ``None``.
+        sparse_indices (Tensor): Sparse block indices.
+        scale_value (float): Scale factor.
+
+    Keyword Args:
+        block_table (Tensor, optional): Paged KV block table. Default: ``None``.
+        actual_seq_lengths_query (Tensor, optional): Query sequence lengths. Default: ``None``.
+        actual_seq_lengths_kv (Tensor, optional): Key/value sequence lengths. Default: ``None``.
+        query_rope (Tensor, optional): Query rope part. Default: ``None``.
+        key_rope (Tensor, optional): Key rope part. Default: ``None``.
+        sparse_block_size (int, optional): Sparse block size. Default: ``1``.
+        layout_query (str, optional): Query layout. Default: ``"BSND"``.
+        layout_kv (str, optional): Key/value layout. Default: ``"BSND"``.
+        sparse_mode (int, optional): Sparse mode. Default: ``3``.
+        pre_tokens (int, optional): Previous token count. Default: ``9223372036854775807``.
+        next_tokens (int, optional): Next token count. Default: ``9223372036854775807``.
+        attention_mode (int, optional): Attention mode. Default: ``0``.
+        return_softmax_lse (bool, optional): Whether to return softmax LSE. Default: ``False``.
+        sinks (Tensor, optional): Attention sink values. Default: ``None``. ``sinks`` is supported for the
+            forward pass only; requesting gradients with ``sinks`` is rejected because sinks do not
+            contribute to gradients (aligned with the upstream PTA derivative limitation).
+
+    Returns:
+        tuple[Tensor, Tensor, Tensor], attention output, softmax max and softmax sum.
+
+    Supported Platforms:
+        ``Ascend``
+    """
+    if value is None:
+        value = query[0:0].reshape((0,))
+    layout_query = layout_query.upper()
+    layout_kv = layout_kv.upper()
+    return _npu_sparse_flash_attention(query, key, value, sparse_indices, scale_value, block_table,
+                                       actual_seq_lengths_query, actual_seq_lengths_kv, query_rope, key_rope,
+                                       sparse_block_size, layout_query, layout_kv, sparse_mode, pre_tokens,
+                                       next_tokens, attention_mode, return_softmax_lse, sinks)
