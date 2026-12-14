@@ -80,17 +80,29 @@ struct PyType {
 
 // NumPy data buffers can have byte strides and unaligned elements.
 template <typename T>
-T ReadNumpyValue(const void *data) {
+bool CopyNumpyValue(void *dest, const void *src) {
   static_assert(std::is_trivially_copyable_v<T>);
+  const auto ret = memcpy_s(dest, sizeof(T), src, sizeof(T));
+  if (ret == EOK) {
+    return true;
+  }
+  if (PyGILState_Check()) {
+    PyErr_Format(PyExc_MemoryError, "memcpy_s failed: %d.", ret);
+  } else {
+    MS_LOG(ERROR) << "memcpy_s failed: " << ret;
+  }
+  return false;
+}
+
+template <typename T>
+T ReadNumpyValue(const void *data) {
   T value;
-  std::memcpy(&value, data, sizeof(T));
-  return value;
+  return CopyNumpyValue<T>(&value, data) ? value : T{};
 }
 
 template <typename T>
 void WriteNumpyValue(void *data, const T &value) {
-  static_assert(std::is_trivially_copyable_v<T>);
-  std::memcpy(data, &value, sizeof(T));
+  (void)CopyNumpyValue<T>(data, &value);
 }
 
 // Description of a numpy type.
@@ -1050,17 +1062,26 @@ int NpType_Compare(const void *d1, const void *d2, void *arr) {
 }
 
 template <typename T>
+bool MoveNumpyValue(void *dest, const void *src) {
+  const auto ret = memmove_s(dest, sizeof(T), src, sizeof(T));
+  RETURN_IF_FALSE_WITH_LOG(ret == EOK, "memmove_s failed: " << ret);
+  return true;
+}
+
+template <typename T>
 void NpType_CopySwapN(void *dest, npy_intp dstride, void *src, npy_intp sstride, npy_intp n, int swap, void *arr) {
   static_assert(sizeof(T) == sizeof(int16_t) || sizeof(T) == sizeof(int8_t), "Swap is not supported");
-  char *dst_p = static_cast<char *>(dest);
+  auto *dst_p = static_cast<uint8_t *>(dest);
   const char *src_p = static_cast<const char *>(src);
   if (!src_p) {
     return;
   }
   if (swap && sizeof(T) == sizeof(int16_t)) {
     for (npy_intp i = 0; i < n; i++) {
-      char *r = dst_p + dstride * i;
-      std::memmove(r, src_p + sstride * i, sizeof(T));
+      auto *r = dst_p + dstride * i;
+      if (!MoveNumpyValue<T>(r, src_p + sstride * i)) {
+        return;
+      }
       std::swap(r[0], r[1]);
     }
   } else if (dstride == sizeof(T) && sstride == sizeof(T)) {
@@ -1078,7 +1099,9 @@ void NpType_CopySwapN(void *dest, npy_intp dstride, void *src, npy_intp sstride,
       }
     } else {
       for (npy_intp i = 0; i < n; i++) {
-        std::memmove(dst_p + dstride * i, src_p + sstride * i, sizeof(T));
+        if (!MoveNumpyValue<T>(dst_p + dstride * i, src_p + sstride * i)) {
+          return;
+        }
       }
     }
   }
@@ -1096,7 +1119,7 @@ void NpType_CopySwap(void *dest, void *src, int swap, void *arr) {
     return;
   }
   if (swap && (sizeof(T) == sizeof(int16_t))) {
-    char *p = static_cast<char *>(dest);
+    auto *p = static_cast<uint8_t *>(dest);
     std::swap(p[0], p[1]);
   }
 }
