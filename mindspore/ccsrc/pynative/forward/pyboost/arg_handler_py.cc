@@ -107,8 +107,12 @@ PyObject *StrToEnum(const std::string &op_name, const std::string &arg_name, PyO
                       << ".";
     Py_DECREF(obj_type);
   }
-  auto string_value = PyUnicode_AsUTF8(obj);
-  auto enum_value = mindspore::ops::StringToEnumImpl(op_name, arg_name, string_value);
+  Py_ssize_t length = 0;
+  const char *text = PyUnicode_AsUTF8AndSize(obj, &length);
+  if (text == nullptr) {
+    throw py::error_already_set();
+  }
+  auto enum_value = mindspore::ops::StringToEnumImpl(op_name, arg_name, std::string(text, length));
   return PyLong_FromLong(enum_value);
 }
 
