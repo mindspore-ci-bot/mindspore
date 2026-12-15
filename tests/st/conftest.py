@@ -50,3 +50,9 @@ if os.path.exists("/usr/local/Ascend/driver") and shutil.which("npu-smi"):
                 os.system(cmd)
             except Exception as e:
                 pass
+
+    def pytest_sessionfinish(session, exitstatus):
+        """
+        forcefully reclaim residual resources before pytest exits
+        """
+        gc.collect()
