@@ -13,12 +13,14 @@
 # limitations under the License.
 # ============================================================================
 """Ascend NPU custom operators."""
+import inspect
 from mindspore._c_expression import pyboost_detach as _detach
 from mindspore.ops.auto_generate.gen_ops_prim import NpuRmsNorm as _NpuRmsNorm
 from mindspore.ops.auto_generate.gen_ops_prim import NpuSwiglu as _NpuSwiglu
 from mindspore.ops.auto_generate.gen_ops_prim import NpuSwigluBackward as _NpuSwigluBackward
+from mindspore.ops.functional_overload import npu_grouped_matmul as _npu_grouped_matmul
 
-__all__ = ['npu_rms_norm', 'npu_swiglu']
+__all__ = ['npu_rms_norm', 'npu_swiglu', 'npu_grouped_matmul']
 
 _npu_rms_norm = _NpuRmsNorm()
 _npu_swiglu = _NpuSwiglu()
@@ -131,3 +133,30 @@ def npu_swiglu(input, dim=-1):
 def npu_swiglu_backward(grad_output, input, dim=-1):
     r"""Internal first-order gradient helper for :func:`mindspore.mint.npu.npu_swiglu`."""
     return _npu_swiglu_backward(grad_output, input, dim)
+
+
+def npu_grouped_matmul(*args, **kwargs):
+    return list(_npu_grouped_matmul(*args, **kwargs))
+
+
+def _grouped_matmul_signature():
+    """Expose the public grouped-matmul signature while keeping *args overload forwarding."""
+    keyword_defaults = (
+        ('bias', None), ('scale', None), ('offset', None), ('antiquant_scale', None),
+        ('antiquant_offset', None), ('per_token_scale', None), ('group_list', None),
+        ('activation_input', None), ('activation_quant_scale', None), ('activation_quant_offset', None),
+        ('split_item', 0), ('group_type', None), ('group_list_type', 0), ('act_type', 0),
+        ('tuning_config', None), ('output_dtype', None), ('x_dtype', None), ('weight_dtype', None),
+        ('scale_dtype', None), ('per_token_scale_dtype', None),
+    )
+    parameters = [
+        inspect.Parameter('x', inspect.Parameter.POSITIONAL_OR_KEYWORD),
+        inspect.Parameter('weight', inspect.Parameter.POSITIONAL_OR_KEYWORD),
+    ]
+    parameters += [inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, default=default)
+                   for name, default in keyword_defaults]
+    return inspect.Signature(parameters)
+
+
+npu_grouped_matmul.__doc__ = _npu_grouped_matmul.__doc__
+npu_grouped_matmul.__signature__ = _grouped_matmul_signature()
