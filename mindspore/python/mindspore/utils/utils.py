@@ -51,6 +51,7 @@ class ExitByRequest:
             self.base = Tensor([self.group_size], dtype=mstype.int32)
         self.base1 = Tensor([1], mstype.int32)
         self.true = Tensor(True, mstype.bool_)
+        print("test")
 
     def exit_by_request(self, grad, init_value, exit_value):
         """
