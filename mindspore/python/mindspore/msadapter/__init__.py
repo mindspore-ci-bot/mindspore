@@ -172,7 +172,7 @@ from msadapter import backends, _dynamo, _inductor, _jit_internal, profiler, ver
 from msadapter import __future__  # pylint: disable=unused-import
 from msadapter import _ops
 from msadapter.nn.functional import log_softmax, layer_norm
-from msadapter import compiler
+from msadapter import compiler, func
 # pylint: enable=wrong-import-position,wrong-import-order
 
 long = int64

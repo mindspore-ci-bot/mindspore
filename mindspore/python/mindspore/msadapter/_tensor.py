@@ -5,6 +5,7 @@
 # pylint: disable=protected-access,redefined-outer-name
 import math
 import warnings
+from functools import wraps
 from types import FunctionType, MethodType
 from typing import Sequence, List
 import numpy as np
@@ -15,6 +16,7 @@ import mindspore.ops.function.nn_func as nn_func
 from mindspore._c_expression import typing
 from mindspore._c_expression.typing import Type
 from mindspore import Tensor, ops, mint
+from mindspore.common import dtype as mstype
 from mindspore._c_expression import pyboost_detach
 from mindspore.common.hook_handle import _TensorHookHandle
 
@@ -766,8 +768,6 @@ def new_ones(self, *size, dtype=None, device=None, requires_grad=False, layout=N
         dtype = self.dtype
     if device is None:
         device = self.device
-    if isinstance(size[0], tuple):
-        size = size[0]
     return msadapter.ones(*size, dtype=dtype, device=device, requires_grad=requires_grad)
 
 @register_to_tensor()
@@ -776,8 +776,6 @@ def new_zeros(self, *size, dtype=None, device=None, requires_grad=False, layout=
         dtype = self.dtype
     if device is None:
         device = self.device
-    if isinstance(size[0], tuple):
-        size = size[0]
     return msadapter.zeros(*size, dtype=dtype, device=device, requires_grad=requires_grad)
 
 
@@ -913,6 +911,36 @@ def bitwise_not_(self):
 def clamp_(self, min=None, max=None, *, out=None):
     return self.copy_(clamp(self, min, max, out=out))
 
+
+_native_copy = Tensor.copy_
+_copy_with_slice = ops.operations.CopyWithSlice()
+
+
+@register_to_tensor
+def copy_(self, src, non_blocking=False):
+    """Keep writes to strided CPU buffers in the original storage."""
+    # A contiguous chunk can still cover only part of its parent's storage.
+    if (not HAS_OP_PLUGIN and self.device.type == "cpu" and isinstance(src, Tensor)
+            and src.device.type == "cpu" and self.dtype == src.dtype and self.shape == src.shape
+            and self.dtype in DTYPE_ELEMENT_SIZE_MAP
+            and not self.requires_grad and not src.requires_grad and self.numel()
+            and (not self.is_contiguous() or self.untyped_storage().nbytes() > self.nbytes)):
+        _copy_with_slice(self, src)
+        return self
+    return _native_copy(self, src, non_blocking=non_blocking)
+
+
+_native_clamp_min = getattr(Tensor, "clamp_min", clamp)
+
+
+@register_to_tensor
+def clamp_min(self, min):  # pylint: disable=redefined-builtin
+    """Use the available clamp kernel for CPU builds without ClampMin."""
+    if not callable(_native_clamp_min) or (not HAS_OP_PLUGIN and self.device.type == "cpu"):
+        return clamp(self, min=min)
+    return _native_clamp_min(self, min)
+
+
 @register_to_tensor
 def round_(self, *, decimals=0):
     return self.copy_(round(self, decimals=decimals))
@@ -948,7 +976,41 @@ def is_cpu(self):
 def is_cuda(self):
     return super(Tensor, self).device != 'CPU'
 
+
+def _write_cpu_result(dst, result):
+    """Write the CPU fallback result into the original MSAdapter buffer."""
+    if result.shape != dst.shape:
+        raise RuntimeError(f"In-place operation cannot resize input from {dst.shape} to {result.shape}")
+    if result.dtype != dst.dtype:
+        if (dst.dtype == mstype.bool_ or
+                (result.dtype in mstype.complex_type and dst.dtype not in mstype.complex_type) or
+                (result.dtype in mstype.float_type and dst.dtype in mstype.int_type + mstype.uint_type)):
+            raise RuntimeError(f"In-place operation cannot cast {result.dtype} to {dst.dtype}")
+        result = ops.cast(result, dst.dtype)
+    dst.copy_(result)
+    return dst
+
+
+def _inplace_arithmetic(method):
+    """Guard leaf writes before dispatch and restore in-place semantics on CPU."""
+    @wraps(method)
+    def guarded(self, *args, **kwargs):
+        if msadapter.is_grad_enabled() and self.requires_grad and self.is_leaf:
+            raise RuntimeError("A leaf tensor that requires grad cannot be modified in-place")
+        result = method(self, *args, **kwargs)
+        # Native CPU add_ and div_ return a new tensor. Leave other backends alone.
+        if self.device.type == "cpu" and result is not self:
+            return _write_cpu_result(self, result)
+        return result
+
+    return guarded
+
+
 __TENSOR_PATCH_DICT__ = {
+    "add_": _inplace_arithmetic(Tensor.add_),
+    "div_": _inplace_arithmetic(Tensor.div_),
+    "__iadd__": _inplace_arithmetic(Tensor.__iadd__),
+    "__itruediv__": _inplace_arithmetic(Tensor.__itruediv__),
     "__init__": tensor_init_wrapper(Tensor.__init__),
     "__delattr__": tensor_attr_del_wrapper(Tensor.__delattr__),
     "_base": None, "mean": mean, "clamp": clamp,
