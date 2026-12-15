@@ -32,10 +32,12 @@ def run_mindspore_qwen_sft_determinstic():
     cmd = f"bash {test_path}/{scripts_name} "
     print(f"\nrun cmd is:\n{cmd}")
     ret = os.system(cmd)
-    assert ret == 0, f"msrun failed, please check ms_det.txt"
+    assert ret == 0, "msrun failed, please check ms_det.txt"
 
 
+@pytest.mark.platform_arm_ascend910b_training
 @pytest.mark.env_single
+@pytest.mark.level0
 def test_compare_accuracy():
     """
     Feature: test_compare_accuracy
@@ -45,7 +47,10 @@ def test_compare_accuracy():
     run_mindspore_qwen_sft_determinstic()
     loss_pt = parse_log_file_mm('pta_det.txt')
     loss_ms = parse_log_file_mm('ms_det.txt')
+    assert loss_pt, "PTA loss data is empty"
     assert loss_ms, "MindSpore loss data is empty"
+    assert loss_pt.keys() == loss_ms.keys(), \
+        f"iteration mismatch: pta={sorted(loss_pt)} ms={sorted(loss_ms)}"
     # 开确定性计算，精度对齐
     for i in loss_pt:
         print("loss:", loss_pt[i][2], loss_ms[i][2])

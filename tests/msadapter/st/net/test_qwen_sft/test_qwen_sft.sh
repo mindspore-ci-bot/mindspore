@@ -1,10 +1,10 @@
 #!/bin/bash
+set -o pipefail
 export CUDA_DEVICE_MAX_CONNECTIONS=1
 export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 export HCCL_CONNECT_TIMEOUT=3600
 
-source ../../../../scripts/set_path.sh
-MindSpeed_LLM_PATH=../../../../MindSpeed-Core-MS/MindSpeed-LLM
+MindSpeed_LLM_PATH=${MindSpeed_LLM_PATH:-../../../../st/networks/scripts/LLM/MindSpeed-LLM}
 
 NPUS_PER_NODE=8
 MASTER_ADDR=localhost
@@ -14,10 +14,10 @@ NODE_RANK=0
 WORLD_SIZE=$(($NPUS_PER_NODE*$NNODES))
 
 # please fill these path configurations
-CKPT_LOAD_DIR="/home/workspace/mindspore_dataset/msadapter/test_input/net/test_qwen_sft/ckpt"
-CKPT_SAVE_DIR="/home/workspace/mindspore_dataset/msadapter/test_input/net/test_qwen_sft/save"
-DATA_PATH="/home/workspace/mindspore_dataset/msadapter/test_input/net/test_qwen_sft/dataset/finetune_dataset/alpaca"
-TOKENIZER_PATH="/home/workspace/mindspore_dataset/msadapter/test_input/net/test_qwen_sft/R1"
+MS_DATASET_ROOT=${MS_DATASET_ROOT:-/home/workspace/mindspore_dataset/msadapter/test_input/net}
+CKPT_LOAD_DIR="${MS_DATASET_ROOT}/test_qwen_sft/ckpt"
+DATA_PATH="${MS_DATASET_ROOT}/test_qwen_sft/dataset/finetune_dataset/alpaca"
+TOKENIZER_PATH="${MS_TOKENIZER_PATH:-${MS_DATASET_ROOT}/test_qwen_sft/R1}"
 
 TP=2
 PP=4
@@ -66,7 +66,6 @@ GPT_ARGS="
     --use-fused-rmsnorm \
     --position-embedding-type rope \
     --rotary-base 1000000 \
-    --use-fused-rotary-pos-emb \
     --untie-embeddings-and-output-weights \
     --micro-batch-size ${MBS} \
     --global-batch-size ${GBS} \

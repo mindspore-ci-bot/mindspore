@@ -46,6 +46,7 @@ bool HcomMatMulAllReduceKernel::Init(const std::vector<KernelTensor *> &inputs,
   if (GetHcclDataType() != HCCL_DATA_TYPE_FP16 && GetHcclDataType() != HCCL_DATA_TYPE_BFP16) {
     MS_LOG(EXCEPTION) << "MatMulAllReduce only support data type fp16 or bf16.";
   }
+#ifdef ENABLE_INTERNAL_KERNELS
   lcoc_dtype_ = (GetHcclDataType() == HCCL_DATA_TYPE_FP16) ? Lcal_ms::CoCDataTypeDesc::FP16FP16_FP32_FP16
                                                            : Lcal_ms::CoCDataTypeDesc::BF16BF16_FP32_BF16;
 
@@ -62,6 +63,7 @@ bool HcomMatMulAllReduceKernel::Init(const std::vector<KernelTensor *> &inputs,
 
   matmul_all_reduce_func_ = DlsymFuncObj(MatmulAllReduce, lowlatency_comm_lib_handle_);
   MS_EXCEPTION_IF_NULL(matmul_all_reduce_func_);
+#endif
   return true;
 }
 
@@ -73,6 +75,7 @@ int HcomMatMulAllReduceKernel::Resize(const std::vector<KernelTensor *> &inputs,
     return ret;
   }
 
+#ifdef ENABLE_INTERNAL_KERNELS
   // The dimensions of left and right matrices.
   matmul_info_.m = transpose_a_ ? hccl_kernel_input_shape_list_[0][1] : hccl_kernel_input_shape_list_[0][0];
   matmul_info_.k = transpose_a_ ? hccl_kernel_input_shape_list_[0][0] : hccl_kernel_input_shape_list_[0][1];
@@ -90,6 +93,7 @@ int HcomMatMulAllReduceKernel::Resize(const std::vector<KernelTensor *> &inputs,
 
   workspace_size_list_.clear();
   workspace_size_list_.push_back(get_lcoc_workspace_func_(lcoc_ptr_));
+#endif
   return KRET_OK;
 }
 
@@ -109,6 +113,7 @@ bool HcomMatMulAllReduceKernel::Launch(const std::vector<KernelTensor *> &inputs
   MS_EXCEPTION_IF_NULL(outputs[0]);
   MS_EXCEPTION_IF_NULL(stream_ptr);
 
+#ifdef ENABLE_INTERNAL_KERNELS
   Lcal_ms::CoCInputPkg coc_input_args = {
     inputs[0]->device_ptr(), inputs[1]->device_ptr(), nullptr, nullptr, nullptr, nullptr, nullptr};
   Lcal_ms::CoCOutputPkg coc_output_args = {outputs[0]->device_ptr(), nullptr};
@@ -117,6 +122,7 @@ bool HcomMatMulAllReduceKernel::Launch(const std::vector<KernelTensor *> &inputs
   if (lccl_result != Lcal_ms::LCAL_SUCCESS) {
     MS_LOG(EXCEPTION) << "LCOC MatmulAllReduce failed.";
   }
+#endif
 
   return true;
 }

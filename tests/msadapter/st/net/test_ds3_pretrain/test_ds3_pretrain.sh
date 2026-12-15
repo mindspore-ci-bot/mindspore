@@ -1,28 +1,26 @@
 #!/bin/bash
+set -o pipefail
 export CUDA_DEVICE_MAX_CONNECTIONS=1
 export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
-export HCCL_CONNECT_TIMEOUT=360
+export HCCL_CONNECT_TIMEOUT=3600
 
-source ../../../../scripts/set_path.sh
-MindSpeed_LLM_PATH=../../../../MindSpeed-Core-MS/MindSpeed-LLM
+MindSpeed_LLM_PATH=${MindSpeed_LLM_PATH:-../../../../st/networks/scripts/LLM/MindSpeed-LLM}
 
-GPUS_PER_NODE=8
+NPUS_PER_NODE=8
 MASTER_ADDR=localhost
-MASTER_PORT=6250
-NNODES=1
+MASTER_PORT=6255
 NODE_RANK=0
-WORLD_SIZE=$(($GPUS_PER_NODE*$NNODES))
 
-CKPT_SAVE_DIR="/home/workspace/mindspore_dataset/msadapter/test_input/net/test_ds3_pretrain/ckpt"
-CKPT_LOAD_DIR="/home/workspace/mindspore_dataset/msadapter/test_input/net/test_ds3_pretrain/load"
-DATA_PATH="/home/workspace/mindspore_dataset/msadapter/test_input/net/test_ds3_pretrain/dataset/dataset/enwiki_text_document"
-TOKENIZER_PATH="/home/workspace/mindspore_dataset/msadapter/test_input/net/test_ds3_pretrain/tokenizer"
+# please fill these path configurations
+# CI uses /home/workspace/...; for local runs export MS_DATASET_ROOT and MS_TOKENIZER_PATH beforehand.
+MS_DATASET_ROOT=${MS_DATASET_ROOT:-/home/workspace/mindspore_dataset/msadapter/test_input/net}
+DATA_PATH="${MS_DATASET_ROOT}/test_ds3_pretrain/dataset/dataset/enwiki_text_document"
+TOKENIZER_MODEL="${MS_TOKENIZER_PATH:-${MS_DATASET_ROOT}/test_ds3_pretrain/tokenizer}"
 
-TP=2
+TP=1
 PP=2
-EP=2
+EP=4
 CP=1
-VPP=1
 CP_TYPE='ulysses_cp_algo'
 NUM_LAYERS=4
 SEQ_LEN=4096
@@ -30,93 +28,78 @@ MBS=1
 GBS=8
 
 DISTRIBUTED_ARGS="
+    --local_worker_num $NPUS_PER_NODE \
+    --master_port $MASTER_PORT \
     --node_rank $NODE_RANK \
     --master_addr $MASTER_ADDR \
-    --master_port $MASTER_PORT
-    --worker_num $WORLD_SIZE \
-    --local_worker_num $GPUS_PER_NODE \
-    --log_dir=msrun_log \
+    --master_port $MASTER_PORT \
     --join=True \
-    --cluster_time_out=300 \
-    --bind_core=True \
+    --log_dir=msrun_log_dsv3_pretrain
 "
 
 MLA_ARGS="
-    --multi-latent-attention \
-    --qk-pos-emb-head-dim 64 \
-    --qk-head-dim 128 \
+    --multi-head-latent-attention \
+    --qk-rope-head-dim 64 \
+    --qk-nope-head-dim 128 \
     --q-lora-rank 1536 \
     --kv-lora-rank 512 \
     --v-head-dim 128 \
     --qk-layernorm \
-    --mla-mm-split
 "
 
 MOE_ARGS="
-    --moe-router-num-groups 4 \
-    --seq-aux \
-    --moe-aux-loss-coeff 0.0001 \
-    --moe-grouped-gemm \
-    --moe-permutation-async-comm \
-    --moe-token-dispatcher-type alltoall_seq \
+    --moe-token-dispatcher-type alltoall \
     --first-k-dense-replace 1 \
     --moe-layer-freq 1 \
     --n-shared-experts 1 \
-    --num-experts 16 \
+    --num-experts 8 \
     --moe-router-topk 8 \
-    --moe-ffn-hidden-size 2048 \
-    --moe-router-load-balancing-type none \
-    --moe-router-group-topk 4 \
-    --moe-router-topk-scaling-factor 2.5 \
+    --moe-intermediate-size 2048 \
+    --moe-router-load-balancing-type noaux_tc \
+    --topk-group 4 \
+    --routed-scaling-factor 2.5 \
+    --norm-topk-prob \
     --moe-router-score-function sigmoid \
-    --moe-router-enable-expert-bias \
-"
-
-MTP_ARGS="
-    --mtp-num-layers 1 \
-    --mtp-loss-scaling-factor 0.3 \
 "
 
 ROPE_ARGS="
-    --beta-fast 32 \
-    --beta-slow 1 \
+    --rope-scaling-beta-fast 32 \
+    --rope-scaling-beta-slow 1 \
     --rope-scaling-factor 40 \
     --rope-scaling-mscale 1.0 \
-    --rope-scaling-mscale-all-dim 1.0 \
+    --rope-scaling-mscale-all-dim  1.0 \
     --rope-scaling-original-max-position-embeddings 4096 \
     --rope-scaling-type yarn
 "
 
 GPT_ARGS="
-    --finetune \
     --spec mindspeed_llm.tasks.models.spec.deepseek_spec layer_spec \
-    --noop-layers 2,3 \
-    --recompute-granularity full \
-    --recompute-method uniform \
-    --recompute-num-layers 1 \
+    --mtp-num-layers 1 \
     --no-shared-storage \
     --use-distributed-optimizer \
     --use-flash-attn \
+    --shape-order BNSD \
     --use-mcore-models \
     --tensor-model-parallel-size ${TP} \
     --pipeline-model-parallel-size ${PP} \
     --expert-model-parallel-size ${EP} \
     --sequence-parallel \
+    --output-layer-slice-num 10 \
     --context-parallel-size ${CP} \
     --context-parallel-algo  ${CP_TYPE} \
     --num-layers ${NUM_LAYERS} \
-    --hidden-size 256 \
+    --hidden-size 2048 \
     --ffn-hidden-size 18432 \
     --num-attention-heads 128 \
     --tokenizer-type PretrainedFromHF  \
-    --tokenizer-name-or-path ${TOKENIZER_PATH} \
+    --tokenizer-name-or-path ${TOKENIZER_MODEL} \
     --seq-length ${SEQ_LEN} \
     --max-position-embeddings 163840 \
     --micro-batch-size ${MBS} \
     --global-batch-size ${GBS} \
     --make-vocab-size-divisible-by 1 \
     --lr 1.0e-5 \
-    --train-iters 10 \
+    --train-iters 5 \
     --lr-decay-style cosine \
     --untie-embeddings-and-output-weights \
     --disable-bias-linear \
@@ -125,7 +108,6 @@ GPT_ARGS="
     --hidden-dropout 0.0 \
     --position-embedding-type rope \
     --normalization RMSNorm \
-    --use-fused-rotary-pos-emb \
     --use-rotary-position-embeddings \
     --use-fused-swiglu \
     --use-fused-rmsnorm \
@@ -134,6 +116,7 @@ GPT_ARGS="
     --attention-softmax-in-fp32 \
     --min-lr 1.0e-7 \
     --weight-decay 1e-2 \
+    --lr-warmup-iters 0 \
     --clip-grad 1.0 \
     --adam-beta1 0.9 \
     --adam-beta2 0.999 \
@@ -141,10 +124,12 @@ GPT_ARGS="
     --vocab-size 129280 \
     --padded-vocab-size 129280 \
     --rotary-base 10000 \
+    --no-gradient-accumulation-fusion \
     --norm-epsilon 1e-6 \
     --no-load-optim \
     --no-load-rng \
-    --bf16 \
+    --finetune \
+    --bf16
 "
 
 DATA_ARGS="
@@ -153,13 +138,12 @@ DATA_ARGS="
 "
 
 OUTPUT_ARGS="
-    --log-throughput \
     --log-interval 1 \
-    --save-interval 15 \
+    --save-interval 10 \
     --eval-interval 2000 \
     --eval-iters 0 \
     --no-save-optim \
-    --no-save-rng
+    --no-save-rng \
 "
 
 msrun $DISTRIBUTED_ARGS ${MindSpeed_LLM_PATH}/pretrain_gpt.py \
@@ -168,9 +152,7 @@ msrun $DISTRIBUTED_ARGS ${MindSpeed_LLM_PATH}/pretrain_gpt.py \
     $MLA_ARGS \
     $ROPE_ARGS \
     $MOE_ARGS \
-    $MTP_ARGS \
     $OUTPUT_ARGS \
     --distributed-backend nccl \
     --ai-framework mindspore \
     | tee ds3_pretrain.txt
-#--load ${CKPT_LOAD_DIR}

@@ -1,8 +1,8 @@
 #!/bin/bash
 script_path=$(realpath "${BASH_SOURCE[0]}")
 script_dir=$(dirname "$script_path")
-msadapter_dir=$(dirname $script_dir)
-MindSpeed_Core_MS_PATH=${msadapter_dir}/MindSpeed-Core-MS/MM
+repo_dir=$(dirname $(dirname $script_dir))
+MindSpeed_Core_MS_PATH=${repo_dir}/tests/st/networks/MindSpeed-Core-MS
 
 cd ${MindSpeed_Core_MS_PATH}
 echo "-------------------------set mm commit_id-------------------------"

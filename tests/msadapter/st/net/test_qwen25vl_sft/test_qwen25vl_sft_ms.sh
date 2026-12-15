@@ -1,4 +1,5 @@
 #!/bin/bash
+set -o pipefail
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
 export CUDA_DEVICE_MAX_CONNECTIONS=1
 export ASCEND_SLOG_PRINT_TO_STDOUT=0
@@ -12,8 +13,7 @@ export ASCEND_LAUNCH_BLOCKING=0
 export ACLNN_CACHE_LIMIT=100000
 export PYTORCH_NPU_ALLOC_CONF="expandable_segments:True"
 
-source ../../../../scripts/set_path_mm.sh
-MindSpeed_MM_PATH=../../../../MindSpeed-Core-MS/MM/MindSpeed-MM
+MindSpeed_MM_PATH=${MindSpeed_MM_PATH:-../../../../st/networks/scripts/MM/MindSpeed-MM}
 
 NPUS_PER_NODE=8
 export MASTER_ADDR=localhost
@@ -27,8 +27,6 @@ export LOCAL_WORLD_SIZE=$NPUS_PER_NODE
 MM_DATA="${MindSpeed_MM_PATH}/examples/mindspore/qwen2.5vl/data_72b.json"
 MM_MODEL="${MindSpeed_MM_PATH}/examples/mindspore/qwen2.5vl/model_72b.json"
 MM_TOOL="${MindSpeed_MM_PATH}/mindspeed_mm/tools/tools.json"
-LOAD_PATH="/home/workspace/mindspore_dataset/msadapter/test_input/net/test_qwen25vl_sft/ckpt_model"
-SAVE_PATH="/home/workspace/mindspore_dataset/msadapter/test_input/net/test_qwen25vl_sft/ckpt_model"
 
 TP=2
 PP=2
@@ -99,8 +97,6 @@ OUTPUT_ARGS="
     --eval-iters 5000 \
     --ckpt-format torch \
 "
-    # --load $LOAD_PATH \
-    # --save $SAVE_PATH \
 
 logfile=train_$(date +%Y%m%d)_$(date +%H%M%S)
 mkdir -p logs

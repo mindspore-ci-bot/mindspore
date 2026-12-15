@@ -7,7 +7,7 @@ imagesize           # for st test
 toolz               # for st test
 tqdm                # for st test
 Deprecated>=1.2.0   # for st test from mindformers
-setuptools
+setuptools<81       # keep pkg_resources for Megatron-LM `from pkg_resources import packaging`
 sentencepiece>=0.2.0
 ftfy>=6.1.1
 regex>=2022.10.31
