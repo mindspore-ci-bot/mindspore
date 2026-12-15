@@ -242,9 +242,72 @@ class _TopLevelAmpDenseNet(nn.Cell):
         return self.fc(x)
 
 
+class ShadowedAmpNet(nn.Cell):
+    """Module-level Cell. A function-local class of the same name must not inherit this."""
+
+    def __init__(self):
+        super().__init__()
+        self.fc = nn.Dense(2, 2)
+
+    def construct(self, x):
+        return self.fc(x) + 1.0
+
+
+def _amp_shadowed_local_net():
+    """Build a Cell whose name shadows the module-level ShadowedAmpNet."""
+    class ShadowedAmpNet(nn.Cell):  # pylint: disable=redefined-outer-name
+        def __init__(self):
+            super().__init__()
+            self.fc = nn.Dense(2, 2)
+
+        def construct(self, x):
+            return self.fc(x)
+
+    return ShadowedAmpNet()
+
+
 def _amp_forward(net, amp_level, x):
     wrapped = amp.auto_mixed_precision(net, amp_level=amp_level)
     return wrapped(x)
+
+
+def _copy_parameters(src, dst):
+    """Copy parameter values so later AMP casts do not alias src and dst."""
+    src_params = list(src.get_parameters())
+    dst_params = list(dst.get_parameters())
+    assert len(src_params) == len(dst_params)
+    for p_src, p_dst in zip(src_params, dst_params):
+        p_dst.set_data(ms.Tensor(p_src.asnumpy(), p_src.dtype))
+
+
+def _run_in_pynative(test_fn):
+    """Run test_fn in PyNative mode and restore the previous mode.
+
+    device_target is left unchanged so the case follows the current backend.
+    """
+    saved_mode = ms.get_context("mode")
+    ms.set_context(mode=ms.PYNATIVE_MODE)
+    try:
+        test_fn()
+    finally:
+        ms.set_context(mode=saved_mode)
+
+
+def _assert_local_matches_top(make_local, make_top, x):
+    """O0/O1/O2 outputs of a local Cell and a same-weight top-level Cell should match."""
+    ref = make_local()
+    for level in ("O0", "O1", "O2"):
+        # Recreate nets so a level does not reuse a network already processed by AMP.
+        local = make_local()
+        top = make_top()
+        _copy_parameters(ref, local)
+        _copy_parameters(ref, top)
+        local_y = _amp_forward(local, level, x)
+        top_y = _amp_forward(top, level, x)
+        assert local_y.shape == (2, 2), "local amp_level=%s got shape %s" % (level, local_y.shape)
+        assert top_y.shape == (2, 2), "top-level amp_level=%s got shape %s" % (level, top_y.shape)
+        assert np.allclose(local_y.asnumpy(), top_y.asnumpy(), 0.001, 0.001), \
+            "amp_level=%s local and top-level outputs differ" % level
 
 
 def test_auto_mixed_precision_o1_local_cell_no_name_error():
@@ -252,55 +315,68 @@ def test_auto_mixed_precision_o1_local_cell_no_name_error():
     Feature: auto_mixed_precision O1 with a Cell defined in function scope.
     Description: O1 rewrite used to raise NameError because the generated class
                  inherits the original local class that is not importable.
-    Expectation: O0, O1 and O2 all run without NameError and return a tensor
-                 with the same shape.
+    Expectation: O0, O1 and O2 all run, and each level matches a top-level Cell
+                 with the same weights.
     """
-    ms.set_context(mode=ms.PYNATIVE_MODE, device_target="CPU")
-    x = ms.Tensor(np.ones([2, 2]), ms.float32)
-    for level in ("O0", "O1", "O2"):
-        y = _amp_forward(_amp_local_dense_net(), level, x)
-        assert y.shape == (2, 2), "amp_level=%s got shape %s" % (level, y.shape)
+    def _case():
+        x = ms.Tensor(np.ones([2, 2]), ms.float32)
+        _assert_local_matches_top(_amp_local_dense_net, _TopLevelAmpDenseNet, x)
+
+    _run_in_pynative(_case)
 
 
 def test_auto_mixed_precision_o1_nested_local_cell_no_name_error():
     """
     Feature: auto_mixed_precision O1 with nested locally defined Cells.
     Description: Both the top Cell and a sub Cell are defined in function scope.
-    Expectation: O0, O1 and O2 all run without NameError.
+                 The forward is one Dense, so it is compared with a top-level Dense
+                 that has the same weights.
+    Expectation: O0, O1 and O2 all run, and each level matches that top-level Cell.
     """
-    ms.set_context(mode=ms.PYNATIVE_MODE, device_target="CPU")
-    x = ms.Tensor(np.ones([2, 2]), ms.float32)
-    for level in ("O0", "O1", "O2"):
-        y = _amp_forward(_amp_nested_local_dense_net(), level, x)
-        assert y.shape == (2, 2), "amp_level=%s got shape %s" % (level, y.shape)
+    def _case():
+        x = ms.Tensor(np.ones([2, 2]), ms.float32)
+        _assert_local_matches_top(_amp_nested_local_dense_net, _TopLevelAmpDenseNet, x)
+
+    _run_in_pynative(_case)
 
 
 def test_auto_mixed_precision_local_and_toplevel_cell():
     """
     Feature: auto_mixed_precision on local Cell and module-level Cell.
     Description: Compare O0/O1/O2 for a locally defined Cell and a top-level Cell
-                 with the same structure.
-    Expectation: All levels succeed; O0 results of local and top-level nets match.
+                 with the same structure and the same weights.
+    Expectation: All levels succeed and the outputs match within tolerance.
     """
-    ms.set_context(mode=ms.PYNATIVE_MODE, device_target="CPU")
-    x = ms.Tensor(np.ones([2, 2]), ms.float32)
-    local_net = _amp_local_dense_net()
-    local_o0 = None
-    top_o0 = None
-    for level in ("O0", "O1", "O2"):
-        # Recreate nets and copy the same weights for each level so later
-        # wrappers do not reuse a network already processed by AMP.
-        local = _amp_local_dense_net()
+    def _case():
+        x = ms.Tensor(np.ones([2, 2]), ms.float32)
+        _assert_local_matches_top(_amp_local_dense_net, _TopLevelAmpDenseNet, x)
+
+    _run_in_pynative(_case)
+
+
+def test_auto_mixed_precision_o1_shadowed_local_class_keeps_origin_base():
+    """
+    Feature: auto_mixed_precision O1 when a local Cell shadows a module attribute.
+    Description: The local class and the module attribute share a name but are not
+                 the same object. Importing the attribute would overwrite the class
+                 injected for the rewritten base.
+    Expectation: O1 subclasses the local class, and its output matches a top-level
+                 Dense with the same weights.
+    """
+    def _case():
+        local = _amp_shadowed_local_net()
+        origin_cls = type(local)
+        assert origin_cls is not ShadowedAmpNet
+        assert origin_cls.__name__ == ShadowedAmpNet.__name__
         top = _TopLevelAmpDenseNet()
-        for p_src, p_dst in zip(local_net.get_parameters(), local.get_parameters()):
-            p_dst.set_data(p_src)
-        for p_src, p_dst in zip(local_net.get_parameters(), top.get_parameters()):
-            p_dst.set_data(p_src)
-        local_y = _amp_forward(local, level, x)
-        top_y = _amp_forward(top, level, x)
-        assert local_y.shape == (2, 2), "local amp_level=%s got shape %s" % (level, local_y.shape)
-        assert top_y.shape == (2, 2), "top-level amp_level=%s got shape %s" % (level, top_y.shape)
-        if level == "O0":
-            local_o0 = local_y.asnumpy()
-            top_o0 = top_y.asnumpy()
-    assert np.allclose(local_o0, top_o0, atol=1e-5, rtol=1e-5)
+        _copy_parameters(local, top)
+        wrapped = amp.auto_mixed_precision(local, amp_level="O1")
+        assert origin_cls in type(wrapped).__mro__
+        assert ShadowedAmpNet not in type(wrapped).__mro__
+        x = ms.Tensor(np.ones([2, 2]), ms.float32)
+        local_y = wrapped(x)
+        top_y = _amp_forward(top, "O1", x)
+        assert local_y.shape == (2, 2), "local got shape %s" % (local_y.shape,)
+        assert np.allclose(local_y.asnumpy(), top_y.asnumpy(), 0.001, 0.001)
+
+    _run_in_pynative(_case)

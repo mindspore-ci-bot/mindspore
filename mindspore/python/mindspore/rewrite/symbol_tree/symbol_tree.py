@@ -1599,6 +1599,14 @@ class SymbolTree(Observer, Observable, NodeManager):
         if not hasattr(module, name):
             logger.info(f"module {module.__name__} doesn't have attr '{name}', it may be a local variable.")
             return
+        # hasattr is not enough: a function-local Cell can share this name with a
+        # different module attribute. Importing that attribute overwrites the class
+        # injected by _inject_unimportable_origin_classes, so the generated class
+        # would subclass the wrong object. Use the same identity test as injection.
+        if self._import_conflicts_with_origin_class(module, name):
+            logger.info(f"Skip import of '{name}' from module {module.__name__}: "
+                        f"the module attribute is not the origin Cell class.")
+            return
         # add imports to import_asts of belonging_ast
         import_asts = self._get_imports_list_of_ast(belonging_ast)
         if module.__name__ == "__main__":
@@ -1674,6 +1682,67 @@ class SymbolTree(Observer, Observable, NodeManager):
         node.set_normalized_args(normalized_args)
 
 
+    def _iter_origin_classes(self):
+        """Yield each distinct class of the origin network and its subcells."""
+        seen_cells = set()
+        seen_cls = set()
+
+        def _walk(cell):
+            if cell is None:
+                return
+            cell_id = id(cell)
+            if cell_id in seen_cells:
+                return
+            seen_cells.add(cell_id)
+            cls = type(cell)
+            cls_id = id(cls)
+            if cls_id not in seen_cls:
+                seen_cls.add(cls_id)
+                yield cls
+            cells_fn = getattr(cell, "cells", None)
+            if callable(cells_fn):
+                for sub in cells_fn():
+                    yield from _walk(sub)
+
+        yield from _walk(self.get_origin_network())
+
+    @staticmethod
+    def _need_inject_origin_class(origin_cls):
+        """
+        True when `from origin_cls.__module__ import origin_cls.__name__` would not bind `origin_cls`.
+
+        A class defined inside a function is not a module attribute. The same name
+        may also already point at a different object on that module.
+        """
+        name = getattr(origin_cls, "__name__", None)
+        modname = getattr(origin_cls, "__module__", None)
+        if not isinstance(name, str) or not name or not isinstance(modname, str):
+            return False
+        host = sys.modules.get(modname)
+        if host is None:
+            return True
+        return getattr(host, name, None) is not origin_cls
+
+    def _import_conflicts_with_origin_class(self, module, name):
+        """
+        True when `from module import name` would hide an origin Cell class.
+
+        Injection and import must use one identity test. If the origin class is not
+        the object stored on `module`, `add_import` must not emit the import: the
+        generated import runs first and would replace the injected class.
+        """
+        for cls in self._iter_origin_classes():
+            if getattr(cls, "__name__", None) != name:
+                continue
+            modname = getattr(cls, "__module__", None)
+            if not isinstance(modname, str):
+                continue
+            host = sys.modules.get(modname)
+            same_module = host is module or module.__name__ == modname
+            if same_module and SymbolTree._need_inject_origin_class(cls):
+                return True
+        return False
+
     def _inject_unimportable_origin_classes(self, module):
         """
         Put locally defined Cell classes into the rewritten module before import.
@@ -1682,40 +1751,14 @@ class SymbolTree(Observer, Observable, NodeManager):
         `class LocalNetOpt(LocalNet, nn.Cell)`. A class defined inside a function
         is not an attribute of its module, so `add_import` cannot emit a valid
         import and loading the rewritten file would raise NameError.
+        When a module attribute has the same name but is a different object,
+        `add_import` skips that import so execution does not overwrite this class.
         """
         if module is None:
             return
-        origin = self.get_origin_network()
-        if origin is None:
-            return
-
-        def _need_inject(cls):
-            name = getattr(cls, "__name__", None)
-            modname = getattr(cls, "__module__", None)
-            if not isinstance(name, str) or not name or not isinstance(modname, str):
-                return False
-            host = sys.modules.get(modname)
-            if host is None:
-                return True
-            return getattr(host, name, None) is not cls
-
-        def _walk(cell):
-            if cell is None:
-                return
-            cls = type(cell)
-            cls_id = id(cls)
-            if cls_id in seen:
-                return
-            seen.add(cls_id)
-            if _need_inject(cls):
+        for cls in self._iter_origin_classes():
+            if SymbolTree._need_inject_origin_class(cls):
                 setattr(module, cls.__name__, cls)
-            cells_fn = getattr(cell, "cells", None)
-            if callable(cells_fn):
-                for sub in cells_fn():
-                    _walk(sub)
-
-        seen = set()
-        _walk(origin)
 
     def _get_cls_through_file(self):
         """
