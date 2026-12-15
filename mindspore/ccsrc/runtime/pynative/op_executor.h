@@ -64,6 +64,11 @@ class BACKEND_EXPORT OpExecutor {
 
   static bool NeedSync();
 
+  // Throws FORCE STOP when the fault-recovery framework has stopped this device. Called on every op launch so that a
+  // rank which was not blocked in a device call when aclrtDeviceTaskAbort landed still unwinds into the fault handler
+  // instead of launching work that the (already fired) abort can no longer cover.
+  static void CheckForceStop();
+
   void RegisterCallbackForMemoryPool();
 
   static void DispatchLaunchTask(std::function<void()> &&func);

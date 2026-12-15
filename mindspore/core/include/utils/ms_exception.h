@@ -17,6 +17,7 @@
 #ifndef MINDSPORE_CORE_UTILS_MS_EXCEPTION_H_
 #define MINDSPORE_CORE_UTILS_MS_EXCEPTION_H_
 #include <sys/types.h>
+#include <atomic>
 #include <cstdint>
 #include <exception>
 #include <functional>
@@ -153,11 +154,13 @@ class MS_CORE_API UCEException {
   static bool IsEnableUCE();
   static bool IsEnableHCCE();
   bool get_has_throw_error() const {
-    return force_stop_flag_ || get_uce_flag() || is_reboot_node_ || get_suspect_remote_flag();
+    return get_force_stop_flag() || get_uce_flag() || is_reboot_node_ || get_suspect_remote_flag();
   }
 
-  void set_force_stop_flag(bool flag) { force_stop_flag_ = flag; }
-  bool get_force_stop_flag() const { return force_stop_flag_; }
+  // force_stop_flag_ is written by the fault-recovery thread (StopDevice) and read by every training thread on the
+  // op launch path, so it must be atomic.
+  void set_force_stop_flag(bool flag) { force_stop_flag_.store(flag, std::memory_order_release); }
+  bool get_force_stop_flag() const { return force_stop_flag_.load(std::memory_order_acquire); }
 
   bool get_uce_flag() const { return uce_error_type_ != UCEError::kNoneError; }
   bool get_hcce_flag() const { return uce_error_type_ == UCEError::kCommOpRetryFailError; }
@@ -228,7 +231,7 @@ class MS_CORE_API UCEException {
   UCEException() = default;
   ~UCEException() = default;
   DISABLE_COPY_AND_ASSIGN(UCEException)
-  bool force_stop_flag_{false};
+  std::atomic<bool> force_stop_flag_{false};
   bool arf_env_{false};
   bool is_reboot_node_{false};
   bool is_arf_{false};
