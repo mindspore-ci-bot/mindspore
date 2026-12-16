@@ -461,6 +461,10 @@ def dim(self):
 
 @register_to_tensor
 def clone(self):
+    from msadapter.distributed.tensor import DTensor
+    if isinstance(self, DTensor):
+        local = self._local_tensor.clone()
+        return DTensor(local, self._spec, requires_grad=local.requires_grad)
     if _device_to_ms(self.device.type) == 'CPU' and not HAS_OP_PLUGIN:
         return self.copy()
     return mindspore.mint.clone(self)
