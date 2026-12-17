@@ -39,6 +39,8 @@ def _clone_api(request):
 
 
 class _LayoutTensor(msadapter.Tensor):
+    """Test tensor that preserves shard layout through the clone hook."""
+
     def __new__(cls, local, layout):
         result = msadapter.Tensor._make_subclass(cls, local, local.requires_grad)
         result.local = local

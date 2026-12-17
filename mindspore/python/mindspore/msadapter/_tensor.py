@@ -460,6 +460,7 @@ def dim(self):
     return self.ndim
 
 def _clone_with_dispatch(value, func, fallback):
+    """Dispatch clone to tensor subclasses or use the caller's fallback."""
     if type(value) in (Tensor, StubTensor):
         return fallback(value)
     from msadapter.overrides import has_torch_function, handle_torch_function
